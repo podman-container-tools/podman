@@ -785,13 +785,41 @@ func simplePodWithV1Containers(ctx context.Context, ctrs []*Container, getServic
 		restartPolicy *string
 		stopTimeout   *uint
 	)
+
+	// User namespace configuration must be consistent across all containers
+	// in the generated pod, including whether it is set at all: a container
+	// without a user namespace configured conflicts with one that has.
+	userNsValue, userNsSet := "", false
+	for _, ctr := range ctrs {
+		v, found := ctr.config.Spec.Annotations[define.UserNsAnnotation]
+		if !found {
+			if userNsSet {
+				return nil, fmt.Errorf("two or more containers have differing user namespace configuration, cannot place in same Kubernetes pod: %w", define.ErrInvalidArg)
+			}
+			continue
+		}
+		if userNsSet && userNsValue != v {
+			return nil, fmt.Errorf("two or more containers have differing user namespace configuration, cannot place in same Kubernetes pod: %w", define.ErrInvalidArg)
+		}
+		userNsValue, userNsSet = v, true
+	}
+
 	for _, ctr := range ctrs {
 		ctrNames = append(ctrNames, removeUnderscores(ctr.Name()))
 		for k, v := range ctr.config.Spec.Annotations {
 			if !podmanOnly && define.IsReservedAnnotation(k) {
 				continue
 			}
-			kubeAnnotations[fmt.Sprintf("%s/%s", kubeAnnotationAlias(k), removeUnderscores(ctr.Name()))] = v
+
+			// Certain annotations should be applied to the whole pod.
+			// For others, add container name as a suffix.
+			// Conflicting user namespace configurations across
+			// containers are rejected above.
+			if k == define.UserNsAnnotation {
+				kubeAnnotations[k] = v
+			} else {
+				kubeAnnotations[fmt.Sprintf("%s/%s", kubeAnnotationAlias(k), removeUnderscores(ctr.Name()))] = v
+			}
 		}
 
 		// Convert auto-update labels into kube annotations
