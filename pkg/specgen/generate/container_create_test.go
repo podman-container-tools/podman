@@ -61,27 +61,21 @@ func TestApplyInfraInheritDoesNotOverwriteSeccomp(t *testing.T) {
 
 func TestExtractCDIDevices(t *testing.T) {
 	testCases := []struct {
-		description          string
-		generator            specgen.SpecGenerator
-		containerConfDevices []string
-		defaultHostDevices   []spec.LinuxDevice
-		expectedOptions      []libpod.CtrCreateOption
-		expectedGenerator    specgen.SpecGenerator
+		description        string
+		generator          specgen.SpecGenerator
+		expectedCDIDevices []string
+		expectedGenerator  specgen.SpecGenerator
 	}{
 		{
 			description: "no cdi devices does not update specgen",
 			generator: specgen.SpecGenerator{
 				ContainerStorageConfig: specgen.ContainerStorageConfig{
-					Devices: []spec.LinuxDevice{
-						{Path: "/dev/foo"},
-					},
+					Devices: []spec.LinuxDevice{{Path: "/dev/foo"}},
 				},
 			},
 			expectedGenerator: specgen.SpecGenerator{
 				ContainerStorageConfig: specgen.ContainerStorageConfig{
-					Devices: []spec.LinuxDevice{
-						{Path: "/dev/foo"},
-					},
+					Devices: []spec.LinuxDevice{{Path: "/dev/foo"}},
 				},
 			},
 		},
@@ -89,12 +83,10 @@ func TestExtractCDIDevices(t *testing.T) {
 			description: "cdi device is removed from generator",
 			generator: specgen.SpecGenerator{
 				ContainerStorageConfig: specgen.ContainerStorageConfig{
-					Devices: []spec.LinuxDevice{
-						{Path: "example.com/class=device"},
-					},
+					Devices: []spec.LinuxDevice{{Path: "example.com/class=device"}},
 				},
 			},
-			expectedOptions: []libpod.CtrCreateOption{libpod.WithCDI([]string{"example.com/class=device"})},
+			expectedCDIDevices: []string{"example.com/class=device"},
 			expectedGenerator: specgen.SpecGenerator{
 				ContainerStorageConfig: specgen.ContainerStorageConfig{
 					Devices: []spec.LinuxDevice{},
@@ -105,18 +97,13 @@ func TestExtractCDIDevices(t *testing.T) {
 			description: "cdi device is removed from generator with existing device",
 			generator: specgen.SpecGenerator{
 				ContainerStorageConfig: specgen.ContainerStorageConfig{
-					Devices: []spec.LinuxDevice{
-						{Path: "example.com/class=device"},
-						{Path: "/dev/foo"},
-					},
+					Devices: []spec.LinuxDevice{{Path: "example.com/class=device"}, {Path: "/dev/foo"}},
 				},
 			},
-			expectedOptions: []libpod.CtrCreateOption{libpod.WithCDI([]string{"example.com/class=device"})},
+			expectedCDIDevices: []string{"example.com/class=device"},
 			expectedGenerator: specgen.SpecGenerator{
 				ContainerStorageConfig: specgen.ContainerStorageConfig{
-					Devices: []spec.LinuxDevice{
-						{Path: "/dev/foo"},
-					},
+					Devices: []spec.LinuxDevice{{Path: "/dev/foo"}},
 				},
 			},
 		},
@@ -124,9 +111,21 @@ func TestExtractCDIDevices(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.description, func(t *testing.T) {
-			options := ExtractCDIDevices(&tc.generator)
-			require.EqualValues(t, len(tc.expectedOptions), len(options))
+			cdiDevices := extractCDIDevices(&tc.generator)
+			require.Equal(t, tc.expectedCDIDevices, cdiDevices)
 			require.EqualValues(t, tc.expectedGenerator, tc.generator)
 		})
 	}
+}
+
+func TestExtractCDIDevicesOptions(t *testing.T) {
+	s := specgen.SpecGenerator{
+		ContainerStorageConfig: specgen.ContainerStorageConfig{
+			Devices: []spec.LinuxDevice{{Path: "/dev/foo"}},
+		},
+	}
+	require.Empty(t, ExtractCDIDevices(&s))
+
+	s.Devices = append(s.Devices, spec.LinuxDevice{Path: "example.com/class=device"})
+	require.Len(t, ExtractCDIDevices(&s), 1)
 }
