@@ -35,6 +35,13 @@ import (
 	"go.podman.io/common/pkg/hooks/exec"
 	"go.podman.io/common/pkg/timezone"
 	cutil "go.podman.io/common/pkg/util"
+	dockerTransport "go.podman.io/image/v5/docker"
+	"go.podman.io/image/v5/docker/reference"
+	imgImage "go.podman.io/image/v5/image"
+	"go.podman.io/image/v5/manifest"
+	"go.podman.io/image/v5/pkg/shortnames"
+	"go.podman.io/image/v5/signature"
+	imgTypes "go.podman.io/image/v5/types"
 	"go.podman.io/podman/v6/internal/protectedroot"
 	"go.podman.io/podman/v6/libpod/define"
 	"go.podman.io/podman/v6/libpod/events"
@@ -47,6 +54,7 @@ import (
 	"go.podman.io/podman/v6/pkg/systemd/notifyproxy"
 	"go.podman.io/podman/v6/pkg/util"
 	"go.podman.io/storage"
+	drivers "go.podman.io/storage/drivers"
 	"go.podman.io/storage/pkg/archive"
 	"go.podman.io/storage/pkg/chrootarchive"
 	"go.podman.io/storage/pkg/directory"
@@ -804,6 +812,144 @@ func (c *Container) save() error {
 	return nil
 }
 
+const verityDigestAnnotation = "io.containers.composefs.digest"
+
+func (c *Container) validateImageSecurity(ctx context.Context) error {
+	if c.config.SignaturePolicy == "" && !c.config.VerityEnforce {
+		return nil
+	}
+
+	if c.config.RootfsImageID == "" {
+		return fmt.Errorf("image security validation requires an image, but container has no image ID")
+	}
+
+	img, _, err := c.runtime.LibimageRuntime().LookupImage(c.config.RootfsImageID, nil)
+	if err != nil {
+		return fmt.Errorf("looking up image for security validation: %w", err)
+	}
+
+	ref, err := img.StorageReference()
+	if err != nil {
+		return fmt.Errorf("getting image storage reference: %w", err)
+	}
+	src, err := ref.NewImageSource(ctx, c.runtime.SystemContext())
+	if err != nil {
+		return fmt.Errorf("getting image source: %w", err)
+	}
+	defer src.Close()
+
+	unparsed := imgImage.UnparsedInstance(src, nil)
+
+	// If required, validate the signature. Do this first before relying on information from the manifest.
+	if c.config.SignaturePolicy != "" {
+		requireSigned := c.config.SignaturePolicy == "require"
+		logrus.Debugf("Validating manifest signature of %s, requireSigned=%v", c.config.RootfsImageID, requireSigned)
+		if err := validateManifestSignature(ctx, c.runtime.SystemContext(), unparsed, c.config.RawImageName, requireSigned); err != nil {
+			return err
+		}
+	}
+
+	// If enforcing verity, pass down the expected verity digests.
+	if c.config.VerityEnforce {
+		// Read the manifest cached in the same UnparsedImage used for signature verification.
+		rawManifest, mimeType, err := unparsed.Manifest(ctx)
+		if err != nil {
+			return fmt.Errorf("reading manifest for verity validation: %w", err)
+		}
+		parsedManifest, err := manifest.FromBlob(rawManifest, mimeType)
+		if err != nil {
+			return fmt.Errorf("parsing manifest for verity validation: %w", err)
+		}
+		digests, err := extractVerityDigests(parsedManifest.LayerInfos())
+		if err != nil {
+			return err
+		}
+		logrus.Debugf("Expected verity digests: %v", digests)
+
+		c.validatedVerityDigests = digests
+	}
+
+	return nil
+}
+
+func validateManifestSignature(ctx context.Context, sc *imgTypes.SystemContext, unparsed imgTypes.UnparsedImage, imageName string, requireSigned bool) error {
+	// Use the invocation's identity, never aliases from writable image storage.
+	imageName = strings.TrimPrefix(imageName, "docker://")
+	if imageName == "" || shortnames.IsShortName(imageName) {
+		return fmt.Errorf("manifest signature verification requires a fully qualified image name, got %q", imageName)
+	}
+	named, err := reference.ParseDockerRef(imageName)
+	if err != nil {
+		return fmt.Errorf("parsing image name %q: %w", imageName, err)
+	}
+	dockerRef, err := dockerTransport.NewReference(named)
+	if err != nil {
+		return fmt.Errorf("creating docker reference for %q: %w", imageName, err)
+	}
+
+	// Replacing the policy reference does not enforce a digest from that reference.
+	if canonical, ok := named.(reference.Canonical); ok {
+		rawManifest, _, err := unparsed.Manifest(ctx)
+		if err != nil {
+			return fmt.Errorf("reading manifest for digest verification: %w", err)
+		}
+		matches, err := manifest.MatchesDigest(rawManifest, canonical.Digest())
+		if err != nil {
+			return fmt.Errorf("checking manifest digest: %w", err)
+		}
+		if !matches {
+			return fmt.Errorf("manifest does not match requested digest %s", canonical.Digest())
+		}
+	}
+
+	policy, err := signature.DefaultPolicy(sc)
+	if err != nil {
+		return fmt.Errorf("loading signature policy: %w", err)
+	}
+	pc, err := signature.NewPolicyContext(policy)
+	if err != nil {
+		return fmt.Errorf("creating policy context: %w", err)
+	}
+	defer pc.Destroy()
+
+	if requireSigned {
+		pc.RequireSignatureVerification(true)
+	}
+
+	policyImage := imgImage.UnparsedInstanceWithReference(unparsed, dockerRef)
+	allowed, err := pc.IsRunningImageAllowed(ctx, policyImage)
+	if !allowed {
+		return fmt.Errorf("manifest signature verification failed: %w", err)
+	}
+	return nil
+}
+
+func extractVerityDigests(layers []manifest.LayerInfo) ([][]string, error) {
+	if len(layers) == 0 {
+		return nil, fmt.Errorf("verity enforcement: image has no layer data")
+	}
+	digests := make([][]string, len(layers))
+	for i, layer := range layers {
+		val, ok := layer.Annotations[verityDigestAnnotation]
+		if !ok || val == "" {
+			return nil, fmt.Errorf("verity enforcement: layer %d missing %s annotation", i, verityDigestAnnotation)
+		}
+		parts := strings.Split(val, ",")
+		allowed := make([]string, 0, len(parts))
+		for _, p := range parts {
+			d := strings.TrimSpace(p)
+			if d != "" {
+				allowed = append(allowed, d)
+			}
+		}
+		if len(allowed) == 0 {
+			return nil, fmt.Errorf("verity enforcement: layer %d has empty %s annotation", i, verityDigestAnnotation)
+		}
+		digests[i] = allowed
+	}
+	return digests, nil
+}
+
 // Checks the container is in the right state, then initializes the container in preparation to start the container.
 // If recursive is true, each of the container's dependencies will be started.
 // Otherwise, this function will return with error if there are dependencies of this container that aren't running.
@@ -835,6 +981,10 @@ func (c *Container) prepareToStart(ctx context.Context, recursive bool) (retErr 
 			}
 		}
 	}()
+
+	if err := c.validateImageSecurity(ctx); err != nil {
+		return err
+	}
 
 	if err := c.prepare(ctx); err != nil {
 		return err
@@ -2634,7 +2784,21 @@ func (c *Container) mount() (protectedroot.PathRoot, error) {
 		return protectedroot.PathRoot{}, fmt.Errorf("cannot mount container %s as it is being removed: %w", c.ID(), define.ErrCtrStateInvalid)
 	}
 
-	mountPointPath, err := c.runtime.storageService.MountContainerImage(c.ID())
+	var opts drivers.MountOpts
+	if c.validatedVerityDigests != nil {
+		if c.runtime.store.GraphDriverName() != "overlay" {
+			return protectedroot.PathRoot{}, fmt.Errorf("verity enforcement requires the overlay storage driver, but current driver is %q", c.runtime.store.GraphDriverName())
+		}
+		n := len(c.validatedVerityDigests)
+		// +1 for the container's own rw layer at index 0
+		layerOpts := make([]drivers.LayerMountOpts, n+1)
+		for i, allowed := range c.validatedVerityDigests {
+			layerOpts[n-i].AllowedFsVerity = allowed
+		}
+		opts.Options = []string{"verity=require"}
+		opts.LayerOpts = layerOpts
+	}
+	mountPointPath, err := c.runtime.storageService.MountContainerImageWithOptions(c.ID(), opts)
 	if err != nil {
 		return protectedroot.PathRoot{}, fmt.Errorf("mounting storage for container %s: %w", c.ID(), err)
 	}
