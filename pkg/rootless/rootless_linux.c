@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include <sched.h>
 #include <stdio.h>
+#include "rlimit.h"
 #include <unistd.h>
 #include <sys/syscall.h>
 #include <stdlib.h>
@@ -730,6 +731,9 @@ static void __attribute__((constructor)) init()
   cleanup_dir DIR *d = NULL;
   int argc;
 
+  /* Save the inherited limit before Go raises it.  */
+  podman_save_original_nofile ();
+
   pause = getenv ("_PODMAN_PAUSE");
   if (pause && pause[0])
     {
@@ -1260,6 +1264,11 @@ reexec_userns_join (int pid_to_join, char *state_dir)
       _exit (EXIT_FAILURE);
     }
 
+  if (podman_restore_original_nofile () < 0)
+    {
+      fprintf (stderr, "cannot restore original RLIMIT_NOFILE: %m\n");
+      _exit (EXIT_FAILURE);
+    }
   execvp ("/proc/self/exe", argv);
   fprintf (stderr, "failed to reexec: %m\n");
 
@@ -1458,6 +1467,11 @@ reexec_in_user_namespace (int ready, char *state_dir)
       _exit (EXIT_FAILURE);
     }
 
+  if (podman_restore_original_nofile () < 0)
+    {
+      fprintf (stderr, "cannot restore original RLIMIT_NOFILE: %m\n");
+      _exit (EXIT_FAILURE);
+    }
   execvp ("/proc/self/exe", argv);
   fprintf (stderr, "failed to reexec: %m\n");
 

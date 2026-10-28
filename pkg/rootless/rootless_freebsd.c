@@ -1,3 +1,4 @@
+#include "rlimit.h"
 #include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,6 +19,9 @@ is_fd_inherited(int fd)
 
 static void __attribute__((constructor)) init()
 {
+  /* Save the inherited limit before Go raises it.  */
+  podman_save_original_nofile ();
+
   /* Store how many FDs were open before the Go runtime kicked in.  */
   DIR* d = opendir ("/dev/fd");
   if (d)

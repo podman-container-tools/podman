@@ -354,6 +354,26 @@ function nrand() {
 }
 
 # bats test_tags=ci:parallel
+@test "podman update --ulimit host applies to exec after restart" {
+    local ctrname="c-$(safename)"
+    local nofile='/^Max open files/ { print $4, $5 }'
+    run_podman run --rm --network none --ulimit host $IMAGE awk "$nofile" /proc/self/limits
+    local host_limits="$output"
+
+    run_podman run -d --network none --name "$ctrname" --ulimit nofile=128:256 $IMAGE sleep 300
+    run_podman update --ulimit host "$ctrname"
+    run_podman exec "$ctrname" awk "$nofile" /proc/1/limits /proc/self/limits
+    is "$output" "128 256
+128 256" "PID 1 and exec keep the original limits before restart"
+
+    run_podman restart -t 0 "$ctrname"
+    run_podman exec "$ctrname" awk "$nofile" /proc/1/limits /proc/self/limits
+    is "$output" "$host_limits
+$host_limits" "PID 1 and exec use the host limits after restart"
+    run_podman rm -f -t 0 "$ctrname"
+}
+
+# bats test_tags=ci:parallel
 @test "podman update - set ulimits" {
     local ctrname="c-h-$(safename)"
 
