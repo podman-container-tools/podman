@@ -190,7 +190,7 @@ func MountContainer(w http.ResponseWriter, r *http.Request) {
 		utils.InternalServerError(w, err)
 		return
 	}
-	utils.WriteResponse(w, http.StatusOK, m)
+	utils.WriteResponse(w, http.StatusOK, m.PathWithoutProtection())
 }
 
 func ShowMountedContainers(w http.ResponseWriter, r *http.Request) {
