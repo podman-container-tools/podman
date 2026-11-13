@@ -49,7 +49,7 @@ var _ = Describe("Podman secret", func() {
 
 		session = podmanTest.Podman([]string{"secret", "create", "-d", "file", "--driver-opts", "opt1=val1", "a", secretFilePath})
 		session.WaitWithDefaultTimeout()
-		Expect(session).Should(ExitWithError(125, "Error: a: secret name in use"))
+		Expect(session).Should(ExitWithError(125, "Error: a: secret already exists"))
 
 		session = podmanTest.Podman([]string{"secret", "create", "-d", "file", "--driver-opts", "opt1=val1", "--replace", "a", secretFilePath})
 		session.WaitWithDefaultTimeout()
@@ -80,7 +80,7 @@ var _ = Describe("Podman secret", func() {
 		// Try to create the same secret again without --ignore, should fail
 		session = podmanTest.Podman([]string{"secret", "create", "ignore-test", secretFilePath})
 		session.WaitWithDefaultTimeout()
-		Expect(session).Should(ExitWithError(125, "Error: ignore-test: secret name in use"))
+		Expect(session).Should(ExitWithError(125, "Error: ignore-test: secret already exists"))
 
 		// Try to create the same secret again with --ignore, should succeed and return existing ID
 		session = podmanTest.Podman([]string{"secret", "create", "--ignore", "ignore-test", secretFilePath})
@@ -102,12 +102,12 @@ var _ = Describe("Podman secret", func() {
 		badName := "foo/bar"
 		session := podmanTest.Podman([]string{"secret", "create", badName, secretFilePath})
 		session.WaitWithDefaultTimeout()
-		Expect(session).To(ExitWithError(125, fmt.Sprintf("Error: secret name %q can not include '=', '/', ',', or the '\\0' (NULL) and be between 1 and 253 characters: invalid secret name", badName)))
+		Expect(session).To(ExitWithError(125, fmt.Sprintf("Error: secret name %q can not include '=', '/', ',', or the '\\0' (NULL) and be between 1 and 253 characters", badName)))
 
 		badName = "foo=bar"
 		session = podmanTest.Podman([]string{"secret", "create", badName, secretFilePath})
 		session.WaitWithDefaultTimeout()
-		Expect(session).To(ExitWithError(125, fmt.Sprintf("Error: secret name %q can not include '=', '/', ',', or the '\\0' (NULL) and be between 1 and 253 characters: invalid secret name", badName)))
+		Expect(session).To(ExitWithError(125, fmt.Sprintf("Error: secret name %q can not include '=', '/', ',', or the '\\0' (NULL) and be between 1 and 253 characters", badName)))
 	})
 
 	It("podman secret inspect", func() {

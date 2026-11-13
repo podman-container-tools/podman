@@ -372,7 +372,7 @@ function _podman_system_service {
     wait_for_file $PODMAN_TMPDIR/myunix.sock
 
     secretname=s-$(random_string)
-    datamsg="secret data must be larger than 0 and less than 512000 bytes"
+    datamsg="secret data must be larger than 0 and less than 512000 bytes: invalid argument"
     bodymsg="request body is larger than 4194304 bytes"
     curlopts=(-s -w '%{http_code}'
         --unix-socket $PODMAN_TMPDIR/myunix.sock

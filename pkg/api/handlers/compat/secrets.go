@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 
 	"go.podman.io/podman/v6/libpod"
 	"go.podman.io/podman/v6/pkg/api/handlers/utils"
@@ -183,15 +182,7 @@ func CreateSecret(w http.ResponseWriter, r *http.Request) {
 	ic := abi.ContainerEngine{Libpod: runtime}
 	report, err := ic.SecretCreate(r.Context(), createParams.Name, bytes.NewReader(createParams.Data), createParams.Opts)
 	if err != nil {
-		switch {
-		case strings.Contains(err.Error(), "secret name in use"):
-			utils.Error(w, http.StatusConflict, err)
-		case strings.Contains(err.Error(), "secret data must be larger than 0"):
-			utils.Error(w, http.StatusBadRequest, err)
-		default:
-			utils.InternalServerError(w, err)
-		}
-
+		utils.SecretCreateError(w, err)
 		return
 	}
 	utils.WriteResponse(w, http.StatusCreated, report)
