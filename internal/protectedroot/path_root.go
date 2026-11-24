@@ -15,6 +15,11 @@ import (
 // The path field is unexported to avoid trivial protection bypasses. The
 // zero value with an empty string inside is invalid and methods will panic if
 // used on it. Constructors should be used to create valid instances of the type.
+//
+// PathRoot methods suffixed with Concurrent only compile on platforms where
+// they can guarantee TOCTOU safety. Methods suffixed with Racy are available
+// on all platforms: they use the TOCTOU-safe implementation where available
+// and otherwise fall back to SecureJoin-based static path traversal protection.
 type PathRoot struct {
 	path string
 }
@@ -82,6 +87,21 @@ func (pr PathRoot) OpenOSRoot() (*os.Root, error) {
 	pr.ensureInitialized()
 
 	return os.OpenRoot(pr.path)
+}
+
+// OpenRacy opens the file for reading, confined to the root. On Linux it
+// delegates to OpenConcurrent; elsewhere it falls back to Join and only
+// protects against static path traversal. The caller must close the returned
+// file.
+func (pr PathRoot) OpenRacy(name string) (*os.File, error) {
+	return pr.openRacy(name)
+}
+
+// ReadFileRacy reads the entire file, confined to the root. On Linux it
+// delegates to ReadFileConcurrent; elsewhere it falls back to Join and only
+// protects against static path traversal.
+func (pr PathRoot) ReadFileRacy(name string) ([]byte, error) {
+	return pr.readFileRacy(name)
 }
 
 // PathWithoutProtection returns the underlying path as a plain string.
