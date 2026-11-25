@@ -7,6 +7,17 @@ adjust+:
   when: revdeps == yes
   enabled: true
 
+prepare:
+  # TODO: These will not be needed after https://github.com/teemtee/tmt/pull/5362
+  - how: artifact
+    order: 40
+    provide:
+      - copr.repository:rhcontainerbot/podman-next
+      - copr.repository:@cockpit/main-builds
+    # Higher priority value than the default 50 from the testing-farm artifacts
+    default-repository-priority: 75
+    when: initiator == packit
+
 discover:
     how: fmf
     url: https://github.com/cockpit-project/cockpit-podman

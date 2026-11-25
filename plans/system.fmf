@@ -8,12 +8,22 @@ prepare:
     - how: shell
       script: modprobe null_blk nr_devices=1
       order: 5
-    - when: distro == centos-stream or distro == rhel
+    - when: initiator == packit and distro == centos-stream,rhel
+      # TODO: This should use how=feature epel instead. Might not work as expected between centos-rhel
+      #  https://tmt.readthedocs.io/en/stable/plugins/prepare.html#feature
       how: shell
       script: |
         dnf -y install https://dl.fedoraproject.org/pub/epel/epel-release-latest-$(rpm --eval '%{?rhel}').noarch.rpm
         dnf -y config-manager --set-enabled epel
-      order: 10
+      order: 40
+
+    # TODO: These will not be needed after https://github.com/teemtee/tmt/pull/5362
+    - how: artifact
+      order: 40
+      provide: copr.repository:rhcontainerbot/podman-next
+      # Higher priority value than the default 50 from the testing-farm artifacts
+      default-repository-priority: 75
+      when: initiator == packit
 
 adjust+:
     - enabled: false
