@@ -16,8 +16,16 @@ import (
 	"go.podman.io/podman/v6/pkg/domain/utils"
 )
 
+// maxSecretData is the size at which the secrets manager rejects secret data
+// (maxSecretSize in go.podman.io/common/pkg/secrets).
+const maxSecretData = 512000
+
 func (ic *ContainerEngine) SecretCreate(_ context.Context, name string, reader io.Reader, options entities.SecretCreateOptions) (*entities.SecretCreateReport, error) {
-	data, _ := io.ReadAll(reader)
+	// Read at most maxSecretData bytes, because data of size >= maxSecretData fails in the secrets manager.
+	data, err := io.ReadAll(io.LimitReader(reader, maxSecretData))
+	if err != nil {
+		return nil, err
+	}
 	secretsPath := ic.Libpod.GetSecretsStorageDir()
 	manager, err := ic.Libpod.SecretsManager()
 	if err != nil {
