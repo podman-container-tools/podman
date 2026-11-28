@@ -94,6 +94,7 @@ type PodmanExecOptions struct {
 	Wrapper          []string  // A command to run, receiving the Podman command line. default: none
 	FullOutputWriter io.Writer // Receives the full output (stdout+stderr) of the command, in _approximately_ correct order. default: GinkgoWriter
 	ExtraFiles       []*os.File
+	Stdin            io.Reader // default: none (/dev/null)
 }
 
 // PodmanExecBaseWithOptions execs podman with the specified args, and in an environment defined by options
@@ -133,6 +134,7 @@ func (p *PodmanTest) PodmanExecBaseWithOptions(args []string, options PodmanExec
 	}
 
 	command.ExtraFiles = options.ExtraFiles
+	command.Stdin = options.Stdin
 
 	var fullOutputWriter io.Writer = GinkgoWriter
 	if options.FullOutputWriter != nil {

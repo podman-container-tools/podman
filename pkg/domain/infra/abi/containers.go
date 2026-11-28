@@ -896,21 +896,23 @@ func makeExecConfig(options entities.ExecOptions, rt *libpod.Runtime, noSession 
 		execConfig.ConsoleSize = options.ConsoleSize
 	}
 
-	// Only set up exit command for regular exec sessions, not no-session mode
-	if !noSession {
-		// Make an exit command
-		storageConfig := rt.StorageConfig()
-		runtimeConfig, err := rt.GetConfig()
-		if err != nil {
-			return nil, fmt.Errorf("retrieving Libpod configuration to build exec exit command: %w", err)
-		}
-		// TODO: Add some ability to toggle syslog
-		exitCommandArgs, err := specgenutil.CreateExitCommandArgs(storageConfig, runtimeConfig, logrus.IsLevelEnabled(logrus.DebugLevel), false, false, true)
-		if err != nil {
-			return nil, fmt.Errorf("constructing exit command for exec session: %w", err)
-		}
-		execConfig.ExitCommand = exitCommandArgs
+	// The exit command is only consumed by conmon-mediated exec sessions;
+	// skip building it for the direct, no-session path.
+	if noSession {
+		return execConfig, nil
 	}
+
+	storageConfig := rt.StorageConfig()
+	runtimeConfig, err := rt.GetConfig()
+	if err != nil {
+		return nil, fmt.Errorf("retrieving Libpod configuration to build exec exit command: %w", err)
+	}
+	// TODO: Add some ability to toggle syslog
+	exitCommandArgs, err := specgenutil.CreateExitCommandArgs(storageConfig, runtimeConfig, logrus.IsLevelEnabled(logrus.DebugLevel), false, false, true)
+	if err != nil {
+		return nil, fmt.Errorf("constructing exit command for exec session: %w", err)
+	}
+	execConfig.ExitCommand = exitCommandArgs
 
 	return execConfig, nil
 }
@@ -969,7 +971,7 @@ func (ic *ContainerEngine) ContainerExec(ctx context.Context, nameOrID string, o
 	return define.TranslateExecErrorToExitCode(ec, err), err
 }
 
-func (ic *ContainerEngine) ContainerExecNoSession(_ context.Context, nameOrID string, options entities.ExecOptions, streams define.AttachStreams) (int, error) {
+func (ic *ContainerEngine) ContainerExecNoSession(ctx context.Context, nameOrID string, options entities.ExecOptions, streams define.AttachStreams) (int, error) {
 	ec := define.ExecErrorCodeGeneric
 	err := checkExecPreserveFDs(options)
 	if err != nil {
@@ -994,7 +996,8 @@ func (ic *ContainerEngine) ContainerExecNoSession(_ context.Context, nameOrID st
 		return ec, err
 	}
 
-	ec, err = ctr.ExecNoSession(execConfig, &streams, nil)
+	// ExecNoSessionCtr handles terminal setup (raw mode and resizes).
+	ec, err = terminal.ExecNoSessionCtr(ctx, ctr.Container, execConfig, &streams)
 	// Translate exit codes for consistency with regular exec
 	return define.TranslateExecErrorToExitCode(ec, err), err
 }

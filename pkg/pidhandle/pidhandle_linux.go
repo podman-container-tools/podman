@@ -34,6 +34,7 @@ var (
 	openByHandleAt  = unix.OpenByHandleAt
 	nameToHandleAt  = unix.NameToHandleAt
 	pidfdSendSignal = unix.PidfdSendSignal
+	waitid          = unix.Waitid
 )
 
 // The pidData prefix used when the pidfd and name_to_handle is supported
@@ -194,6 +195,32 @@ func (h *pidfdHandle) IsAlive() (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// Waits for the child process to exit and reaps it, returning its exit code.
+//
+// The wait itself is done on the pidfd, so it is tied to this exact process:
+// if the process was already reaped elsewhere, this fails with ECHILD rather
+// than waiting on an unrelated child that reused the PID. The pidfd only
+// waits (WNOWAIT); the zombie is then reaped by PID to obtain its exit status,
+// which x/sys/unix's opaque Siginfo does not expose.
+func (h *pidfdHandle) Wait() (int, error) {
+	if h.pidfd > -1 {
+		var info unix.Siginfo
+		var err error
+		for {
+			err = waitid(unix.P_PIDFD, h.pidfd, &info, unix.WEXITED|unix.WNOWAIT, nil)
+			if !errors.Is(err, unix.EINTR) {
+				break
+			}
+		}
+		// EINVAL: P_PIDFD is not supported (Linux < 5.4), so fall back to
+		// waiting by PID alone.
+		if err != nil && !errors.Is(err, unix.EINVAL) {
+			return -1, err
+		}
+	}
+	return h.normalHandle.Wait()
 }
 
 // Returns a serialized representation of the PIDHandle.
