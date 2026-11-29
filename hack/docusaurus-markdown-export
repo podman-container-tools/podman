@@ -3,7 +3,8 @@
 # docusaurus-markdown-export
 #
 # Turns already-preprocessed man-page markdown (after hack/markdown-preprocess)
-# into Docusaurus-ready .md files plus a CLI command-tree manifest.
+# into Docusaurus-ready .md files plus a CLI command-tree manifest derived from
+# docs/source/Commands.rst and each man page's ## COMMANDS table.
 #
 """Export Podman man-page markdown as Docusaurus CLI docs."""
 
@@ -54,8 +55,8 @@ ALLOWED_HTML_TAGS = frozenset(
 MAN_FILE_RE = re.compile(r"^(?P<slug>.+)\.(?P<section>1|5|7)\.md$")
 HEADER_RE = re.compile(r"^%\s+(\S+)\s+(\d+)", re.MULTILINE)
 NAME_RE = re.compile(
-    r"(?:##\s*NAME|(?:\r?\n|^)NAME\r?\n[=-]+)\s*\r?\n+([^\r\n]+)",
-    re.IGNORECASE,
+    r"(?:^#{1,2}\s*NAME|(?:\r?\n|^)NAME\r?\n[=-]+)\s*\r?\n+([^\r\n]+)",
+    re.IGNORECASE | re.MULTILINE,
 )
 NAME_SPLIT_RE = re.compile(r"\s+-\s+")
 SETEXT_RE = re.compile(r"^([A-Z0-9_ -]+)\r?\n([=-]{3,})\s*$", re.MULTILINE)
@@ -64,11 +65,11 @@ TABLE_AFTER_RE = re.compile(r"(\|[^\r\n]+\|)\r?\n([^|\r\n])", re.MULTILINE)
 MAN_LINK_RE = re.compile(
     r"\[([^\]]+)\]\(((?!https?://)[^)]*?)(podman(?:sh|-[a-zA-Z0-9_.-]+)?)\.(1|5|7)(?:\.md|\.md\.in)?(?:#([a-zA-Z0-9_-]+))?\)"
 )
-CMD_LINK_RE = re.compile(
-    r"\[([^\]]+)\]\(((?!https?://)[^)]*?)(podman-[a-zA-Z0-9_.-]+)\.(1|5|7)(?:\.md|\.md\.in)?(?:#([a-zA-Z0-9_-]+))?\)"
+COMMANDS_RST_RE = re.compile(
+    r":doc:`([^<]+?)\s*<markdown/([^>.]+)\.(1|5|7)>`"
 )
 COMMANDS_SECTION_RE = re.compile(
-    r"^##\s+COMMANDS\s*\r?\n([\s\S]*?)(?=^##\s+|\Z)", re.MULTILINE | re.IGNORECASE
+    r"^#{1,2}\s+COMMANDS\s*\r?\n([\s\S]*?)(?=^#{1,2}\s+|\Z)", re.MULTILINE | re.IGNORECASE
 )
 CONTAINERS_CONF_RE = re.compile(
     r"\[([^\]]+)\]\(((?!https?://)[^)]*?)containers\.conf\.5(?:\.md|\.md\.in)?\)"
@@ -90,6 +91,11 @@ def parse_args() -> argparse.Namespace:
         "--markdown-dir",
         default=None,
         help="Preprocessed man-page directory (default: docs/source/markdown next to this script, or CWD)",
+    )
+    parser.add_argument(
+        "--commands-rst",
+        default=None,
+        help="Path to docs/source/Commands.rst (default: <markdown-dir>/../Commands.rst if present)",
     )
     parser.add_argument(
         "--output-dir",
@@ -232,91 +238,20 @@ def command_label(slug: str, parent_slug: str = "") -> str:
     return slug.replace("-", " ")
 
 
-TOP_LEVEL_COMMAND_CATEGORIES = (
-    "podman",
-    "podmansh",
-    "podman-artifact",
-    "podman-container",
-    "podman-farm",
-    "podman-generate",
-    "podman-healthcheck",
-    "podman-image",
-    "podman-kube",
-    "podman-machine",
-    "podman-machine-os",
-    "podman-manifest",
-    "podman-network",
-    "podman-pod",
-    "podman-quadlet",
-    "podman-secret",
-    "podman-system",
-    "podman-volume",
-)
-
-LOGICAL_PARENT_SUBCOMMANDS: dict[str, list[tuple[str, str]]] = {
-    "podman-container": [
-        ("podman-attach", "attach"),
-        ("podman-commit", "commit"),
-        ("podman-cp", "cp"),
-        ("podman-create", "create"),
-        ("podman-exec", "exec"),
-        ("podman-export", "export"),
-        ("podman-init", "init"),
-        ("podman-kill", "kill"),
-        ("podman-logs", "logs"),
-        ("podman-mount", "mount"),
-        ("podman-pause", "pause"),
-        ("podman-port", "port"),
-        ("podman-ps", "ps"),
-        ("podman-rename", "rename"),
-        ("podman-restart", "restart"),
-        ("podman-rm", "rm"),
-        ("podman-run", "run"),
-        ("podman-start", "start"),
-        ("podman-stats", "stats"),
-        ("podman-stop", "stop"),
-        ("podman-top", "top"),
-        ("podman-unmount", "unmount"),
-        ("podman-unpause", "unpause"),
-        ("podman-update", "update"),
-        ("podman-wait", "wait"),
-    ],
-    "podman-generate": [
-        ("podman-kube-generate", "kube"),
-    ],
-    "podman-image": [
-        ("podman-build", "build"),
-        ("podman-history", "history"),
-        ("podman-images", "images"),
-        ("podman-import", "import"),
-        ("podman-load", "load"),
-        ("podman-login", "login"),
-        ("podman-logout", "logout"),
-        ("podman-pull", "pull"),
-        ("podman-push", "push"),
-        ("podman-rmi", "rmi"),
-        ("podman-save", "save"),
-        ("podman-search", "search"),
-        ("podman-tag", "tag"),
-        ("podman-untag", "untag"),
-    ],
-    "podman-kube": [
-        ("podman-compose", "compose"),
-    ],
-    "podman-system": [
-        ("podman-auto-update", "auto update"),
-        ("podman-completion", "completion"),
-        ("podman-diff", "diff"),
-        ("podman-events", "events"),
-        ("podman-info", "info"),
-        ("podman-inspect", "inspect"),
-        ("podman-remote", "remote"),
-        ("podman-rootless", "rootless"),
-        ("podman-troubleshooting", "troubleshooting"),
-        ("podman-unshare", "unshare"),
-        ("podman-version", "version"),
-    ],
-}
+def parse_commands_rst(commands_rst: Path) -> list[tuple[str, str]]:
+    """Return ordered (slug, label) pairs from docs/source/Commands.rst."""
+    if not commands_rst.is_file():
+        return []
+    text = commands_rst.read_text(encoding="utf-8")
+    seen: set[str] = set()
+    entries: list[tuple[str, str]] = []
+    for raw_label, slug, _section in COMMANDS_RST_RE.findall(text):
+        key = slug.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        entries.append((key, raw_label.strip()))
+    return entries
 
 
 def extract_command_rows(content: str, known_slugs: set[str]) -> list[dict[str, str]]:
@@ -326,17 +261,19 @@ def extract_command_rows(content: str, known_slugs: set[str]) -> list[dict[str, 
         return []
 
     children: list[dict[str, str]] = []
+    seen: set[str] = set()
     for line in section.group(1).splitlines():
         if not line.lstrip().startswith("|"):
             continue
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
         if len(cells) < 2:
             continue
-        target_match = CMD_LINK_RE.search(" | ".join(cells))
+        target_match = MAN_LINK_RE.search(" | ".join(cells))
         if not target_match:
             continue
         target = target_match.group(3).replace("\\-", "-")
-        if target not in known_slugs:
+        target_key = target.lower()
+        if target_key not in known_slugs or target_key in seen:
             continue
 
         label_match = LABEL_LINK_RE.match(cells[0])
@@ -347,129 +284,105 @@ def extract_command_rows(content: str, known_slugs: set[str]) -> list[dict[str, 
             label = label[7:]
         label = label.replace("-", " ")
         if label:
+            seen.add(target_key)
             children.append({"slug": target, "label": label})
     return children
 
 
-def build_command_tree(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Build the 2nd-level command tree with automatic categorization for new files."""
+def build_command_tree(
+    items: list[dict[str, Any]],
+    commands_rst: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Build the CLI command tree from Commands.rst and each page's ## COMMANDS table."""
     by_slug: dict[str, dict[str, Any]] = {item["slug"].lower(): item for item in items}
 
-    top_level_set: set[str] = set(TOP_LEVEL_COMMAND_CATEGORIES)
-    prefix_parents: set[str] = set()
-    for slug in by_slug:
-        if slug.startswith("podman-"):
-            parts = slug.split("-")
-            if len(parts) >= 3:
-                prefix_parents.add(f"{parts[0]}-{parts[1]}")
-    top_level_set.update(slug for slug in prefix_parents if slug in by_slug)
-
-    children_by_parent: dict[str, list[tuple[dict[str, Any], str]]] = {}
-    children_seen: dict[str, set[str]] = {}
-    claimed_slugs: set[str] = set()
-
-    def add_child(parent_slug: str, child_item: dict[str, Any], custom_label: str = "") -> None:
-        entries = children_by_parent.setdefault(parent_slug, [])
-        seen = children_seen.setdefault(parent_slug, set())
-        child_key = child_item["slug"].lower()
-        if child_key not in seen:
-            label = custom_label or command_label(child_item["slug"], parent_slug)
-            entries.append((child_item, label))
-            seen.add(child_key)
-        claimed_slugs.add(child_key)
-
-    # 1. Match by prefix (`podman-<parent>-<subcommand>`) and file patterns (`*.unit`, section 7)
-    for item in items:
-        slug = item["slug"].lower()
-        if slug in top_level_set:
-            continue
-
-        if slug.startswith("podman-machine-os-") and "podman-machine-os" in by_slug:
-            add_child("podman-machine-os", item)
-            continue
-
-        if (slug.endswith(".unit") or slug.startswith("podman-quadlet-")) and "podman-quadlet" in by_slug:
-            if slug == "podman-quadlet-basic-usage":
-                label = "basic usage"
-            elif slug.endswith(".unit"):
-                label = command_label(item["slug"])
-            else:
-                label = command_label(item["slug"], "podman-quadlet")
-            add_child("podman-quadlet", item, label)
-            continue
-
-        if slug.startswith("podman-"):
-            parts = slug.split("-")
-            if len(parts) >= 3:
-                candidate_parent = f"{parts[0]}-{parts[1]}"
-                if candidate_parent != slug and candidate_parent in top_level_set and candidate_parent in by_slug:
-                    add_child(candidate_parent, item)
-                    continue
-
-        if str(item.get("section")) == "7" and "podman-system" in by_slug:
-            add_child("podman-system", item, command_label(item["slug"]))
-
-    # 2. Merge logical subcommands from official COMMANDS tables
-    for parent_slug, extras in LOGICAL_PARENT_SUBCOMMANDS.items():
-        if parent_slug not in by_slug:
-            continue
-        for child_slug, child_label in extras:
-            target = by_slug.get(child_slug.lower())
-            if target:
-                add_child(parent_slug, target, child_label)
-
-    # 3. Also inspect parsed `## COMMANDS` tables on non-root parent pages so any newly added
-    #    subcommand row in a Podman PR is automatically attached to its parent category.
-    for parent_slug in list(top_level_set):
-        if parent_slug in ("podman", "podmansh", "podman-remote"):
-            continue
-        parent_item = by_slug.get(parent_slug)
-        if not parent_item:
-            continue
-        for row in parent_item.get("command_children", []):
-            child_slug = row["slug"].lower()
-            if child_slug in top_level_set or child_slug in claimed_slugs:
-                continue
-            target = by_slug.get(child_slug)
-            if target:
-                add_child(parent_slug, target, row["label"])
-
-    # 4. Any brand-new standalone command not claimed by any parent is promoted to top level
-    for item in items:
-        slug = item["slug"].lower()
-        if slug not in top_level_set and slug not in claimed_slugs:
-            top_level_set.add(slug)
-
-    top_level_slugs = [slug for slug in top_level_set if slug in by_slug]
-    top_level_slugs.sort(key=lambda s: (0 if s == "podman" else 1 if s == "podmansh" else 2, s))
-
-    result: list[dict[str, Any]] = []
-    for slug in top_level_slugs:
-        parent = by_slug[slug]
-        raw_children = sorted(children_by_parent.get(slug, []), key=lambda pair: pair[1])
-        subcommands = [
-            {
-                "slug": child["slug"],
-                "title": child["title"],
-                "label": label,
-                "section": child["section"],
-                "description": child["description"],
-                "filename": child["filename"],
-                "subcommands": [],
-            }
-            for child, label in raw_children
+    # 1. Determine the ordered top-level commands from docs/source/Commands.rst.
+    #    If Commands.rst is unavailable, fall back to podman(1)'s ## COMMANDS table.
+    top_entries: list[tuple[str, str]] = []
+    if commands_rst is not None:
+        top_entries = [
+            (slug, label)
+            for slug, label in parse_commands_rst(commands_rst)
+            if slug in by_slug
         ]
-        result.append(
-            {
-                "slug": parent["slug"],
-                "title": parent["title"],
-                "label": command_label(parent["slug"]),
-                "section": parent["section"],
-                "description": parent["description"],
-                "filename": parent["filename"],
-                "subcommands": subcommands,
-            }
-        )
+    if not top_entries:
+        if "podman" in by_slug:
+            top_entries.append(("podman", "Podman"))
+            for row in by_slug["podman"].get("command_children", []):
+                child_key = row["slug"].lower()
+                if child_key in by_slug and child_key != "podman":
+                    top_entries.append((child_key, row["label"]))
+
+    top_slug_set = {slug for slug, _ in top_entries}
+    reached: set[str] = set(top_slug_set)
+
+    def build_node(
+        slug: str,
+        label: str,
+        ancestors: frozenset[str],
+        expand_children: bool = True,
+    ) -> dict[str, Any]:
+        item = by_slug[slug]
+        subcommands: list[dict[str, Any]] = []
+        if expand_children:
+            next_ancestors = ancestors | {slug}
+            for row in item.get("command_children", []):
+                child_key = row["slug"].lower()
+                if child_key not in by_slug or child_key in next_ancestors:
+                    continue
+                reached.add(child_key)
+                subcommands.append(
+                    build_node(
+                        child_key,
+                        row["label"] or command_label(by_slug[child_key]["slug"], slug),
+                        next_ancestors,
+                    )
+                )
+        return {
+            "slug": item["slug"],
+            "title": item["title"],
+            "label": label,
+            "section": item["section"],
+            "description": item["description"],
+            "filename": item["filename"],
+            "subcommands": subcommands,
+        }
+
+    # Build top-level nodes (podman(1) lists all top-level commands, so do not nest them under it).
+    result: list[dict[str, Any]] = [
+        build_node(slug, label, frozenset(), expand_children=(slug != "podman"))
+        for slug, label in top_entries
+    ]
+
+    # Attach Quadlet unit/usage pages not listed in podman-quadlet's COMMANDS table under podman-quadlet.
+    quadlet_node = next((node for node in result if node["slug"].lower() == "podman-quadlet"), None)
+    if quadlet_node is not None:
+        existing_quadlet_children = {c["slug"].lower() for c in quadlet_node["subcommands"]}
+        for item in items:
+            slug = item["slug"].lower()
+            if slug in reached:
+                continue
+            if slug.endswith(".unit") or slug.startswith("podman-quadlet-"):
+                if slug not in existing_quadlet_children:
+                    label = (
+                        "basic usage"
+                        if slug == "podman-quadlet-basic-usage"
+                        else command_label(item["slug"], "" if slug.endswith(".unit") else "podman-quadlet")
+                    )
+                    quadlet_node["subcommands"].append(
+                        build_node(slug, label, frozenset({"podman-quadlet"}), expand_children=False)
+                    )
+                    existing_quadlet_children.add(slug)
+                reached.add(slug)
+        quadlet_node["subcommands"].sort(key=lambda c: c["label"])
+
+    # Append any remaining standalone man pages (e.g. podmansh, podman-remote) so none are orphaned.
+    for item in items:
+        slug = item["slug"].lower()
+        if slug not in reached:
+            reached.add(slug)
+            result.append(build_node(slug, command_label(item["slug"]), frozenset()))
+
     return result
 
 
@@ -507,13 +420,19 @@ def load_man_pages(markdown_dir: Path, strict: bool = False) -> list[dict[str, A
                 "body": body,
             }
         )
-    known_slugs = {item["slug"] for item in items}
+    known_slugs = {item["slug"].lower() for item in items}
     for item in items:
         item["command_children"] = extract_command_rows(item["body"], known_slugs)
     return items
 
 
-def export_docs(markdown_dir: Path, output_dir: Path, revision: str, strict: bool = False) -> int:
+def export_docs(
+    markdown_dir: Path,
+    output_dir: Path,
+    revision: str,
+    strict: bool = False,
+    commands_rst: Path | None = None,
+) -> int:
     items = load_man_pages(markdown_dir, strict=strict)
     if not items:
         raise SystemExit(f"No man-page markdown found in {markdown_dir}")
@@ -531,11 +450,15 @@ def export_docs(markdown_dir: Path, output_dir: Path, revision: str, strict: boo
         safe_slug = SAFE_SLUG_RE.sub("-", item["slug"].lower())
         (commands_dir / f"{safe_slug}.md").write_text(page, encoding="utf-8", newline="\n")
 
+    rst_path = commands_rst if commands_rst is not None else (markdown_dir.parent / "Commands.rst")
     meta_items = [{k: v for k, v in item.items() if k != "body"} for item in items]
+    command_tree = build_command_tree(meta_items, commands_rst=rst_path)
+    if strict and not command_tree:
+        raise SystemExit("Generated command tree is empty")
     manifest = {
         "revision": revision or "unknown",
         "generatedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "commands": build_command_tree(meta_items),
+        "commands": command_tree,
         "totalCount": len(items),
     }
     (output_dir / "manifest.json").write_text(
@@ -564,9 +487,10 @@ def main() -> None:
             raise SystemExit(f"error: {msg}")
         print(f"warning: {msg}", file=sys.stderr)
 
+    commands_rst = Path(args.commands_rst) if args.commands_rst else None
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-    export_docs(markdown_dir, output_dir, args.revision, strict=args.strict)
+    export_docs(markdown_dir, output_dir, args.revision, strict=args.strict, commands_rst=commands_rst)
 
 
 if __name__ == "__main__":
