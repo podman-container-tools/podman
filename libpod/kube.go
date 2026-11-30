@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"math/rand"
 	"os"
 	"reflect"
@@ -110,6 +111,21 @@ func (p *Pod) GenerateForKube(ctx context.Context, getService, podmanOnly bool) 
 	}
 
 	return pod, servicePorts, nil
+}
+
+// KubeRestartRetries returns the restart retries used for the backoffLimit of a generated Job:
+// the pod's own count when pod is set, else the count of the first container. Zero means no limit.
+func KubeRestartRetries(pod *Pod, ctrs []*Container) uint {
+	if pod != nil {
+		if pod.config.RestartRetries == nil {
+			return 0
+		}
+		return *pod.config.RestartRetries
+	}
+	if len(ctrs) > 0 {
+		return ctrs[0].config.RestartRetries
+	}
+	return 0
 }
 
 func (p *Pod) getInfraContainer() (*Container, error) {
@@ -236,7 +252,7 @@ func GenerateForKubeDeployment(_ context.Context, pod *YAMLPod, options entities
 
 // GenerateForKubeJob returns a YAMLDeployment from a YAMLPod that is then used to create a kubernetes Job
 // kind YAML.
-func GenerateForKubeJob(_ context.Context, pod *YAMLPod, options entities.GenerateKubeOptions) (*YAMLJob, error) {
+func GenerateForKubeJob(_ context.Context, pod *YAMLPod, options entities.GenerateKubeOptions, restartRetries uint) (*YAMLJob, error) {
 	// Restart policy for Job cannot be set to Always
 	if options.Type == define.K8sKindJob && pod.Spec.RestartPolicy == v1.RestartPolicyAlways {
 		return nil, fmt.Errorf("k8s Jobs can not have restartPolicy set to Always; only Never and OnFailure policies allowed")
@@ -266,9 +282,16 @@ func GenerateForKubeJob(_ context.Context, pod *YAMLPod, options entities.Genera
 	completions, parallelism := int32(1), int32(1)
 	jobSpec.Completions = &completions
 	jobSpec.Parallelism = &parallelism
-	// Set the restart policy to never as k8s requires a job to have a restart policy
-	// of onFailure or never set in the kube yaml
+	// k8s requires a job to have a restart policy of onFailure or never set in the kube yaml
+	onFailure := pod.Spec.RestartPolicy == v1.RestartPolicyOnFailure
 	jobSpec.Template.Spec.RestartPolicy = v1.RestartPolicyNever
+	if onFailure {
+		jobSpec.Template.Spec.RestartPolicy = v1.RestartPolicyOnFailure
+		if restartRetries > 0 {
+			backoffLimit := int32(min(restartRetries, math.MaxInt32))
+			jobSpec.BackoffLimit = &backoffLimit
+		}
+	}
 
 	// Create the Deployment object
 	job := YAMLJob{

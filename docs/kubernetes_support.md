@@ -194,7 +194,7 @@ Note: **N/A** means that the option cannot be supported in a single-node Podman 
 | activeDeadlineSeconds   | no                               |
 | selector                | no (automatically set by k8s)    |
 | template                | ✅                               |
-| backoffLimit | ✅ (OnFailure only; per-container, not pod-wide; unset = unlimited; no delay) |
+| backoffLimit | ✅ (OnFailure only; per-container, not pod-wide; unset = Kubernetes default of 6, unlimited only under podman play; no delay; set by kube generate from on-failure:N) |
 | completionMode          | no                               |
 | completions             | no (set to 1 with kube generate) |
 | manualSelector          | no                               |

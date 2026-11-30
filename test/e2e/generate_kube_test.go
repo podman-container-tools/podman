@@ -1680,6 +1680,63 @@ USER test1`
 		Expect(kube).Should(ExitWithError(125, "k8s Jobs can not have restartPolicy set to Always; only Never and OnFailure policies allowed"))
 	})
 
+	It("on pod and container with --type=job and --restart=on-failure:N", func() {
+		tests := []struct {
+			name    string
+			pod     bool
+			restart []string
+			policy  v1.RestartPolicy
+			backoff int32 // 0: backoffLimit is not set
+		}{
+			{"pod-retries", true, []string{"on-failure:3"}, v1.RestartPolicyOnFailure, 3},
+			{"pod-no-retries", true, []string{"on-failure"}, v1.RestartPolicyOnFailure, 0},
+			{"pod-zero-retries", true, []string{"on-failure:0"}, v1.RestartPolicyOnFailure, 0},
+			{"pod-never", true, []string{"no"}, v1.RestartPolicyNever, 0},
+			{"ctr-retries", false, []string{"on-failure:2"}, v1.RestartPolicyOnFailure, 2},
+			{"ctr-no-retries", false, []string{"on-failure"}, v1.RestartPolicyOnFailure, 0},
+			{"ctr-zero-retries", false, []string{"on-failure:0"}, v1.RestartPolicyOnFailure, 0},
+			{"ctr-clamped", false, []string{"on-failure:3000000000"}, v1.RestartPolicyOnFailure, 2147483647},
+			{"ctr-never", false, []string{"no"}, v1.RestartPolicyNever, 0},
+			{"ctr-first", false, []string{"on-failure:5", "on-failure:2"}, v1.RestartPolicyOnFailure, 5},
+			{"ctr-second-first", false, []string{"on-failure:2", "on-failure:5"}, v1.RestartPolicyOnFailure, 2},
+		}
+
+		for _, tt := range tests {
+			target := []string{}
+			if tt.pod {
+				session := podmanTest.Podman([]string{"pod", "create", "--restart", tt.restart[0], tt.name})
+				session.WaitWithDefaultTimeout()
+				Expect(session).Should(ExitCleanly())
+
+				session = podmanTest.Podman([]string{"create", "--pod", tt.name, CITEST_IMAGE, "top"})
+				session.WaitWithDefaultTimeout()
+				Expect(session).Should(ExitCleanly())
+				target = append(target, tt.name)
+			} else {
+				for i, restart := range tt.restart {
+					ctrName := tt.name + strconv.Itoa(i)
+					session := podmanTest.Podman([]string{"create", "--name", ctrName, "--restart", restart, CITEST_IMAGE, "top"})
+					session.WaitWithDefaultTimeout()
+					Expect(session).Should(ExitCleanly())
+					target = append(target, ctrName)
+				}
+			}
+
+			kube := podmanTest.Podman(append([]string{"kube", "generate", "--type", "job"}, target...))
+			kube.WaitWithDefaultTimeout()
+			Expect(kube).Should(ExitCleanly())
+
+			job := new(v1.Job)
+			Expect(yaml.Unmarshal(kube.Out.Contents(), job)).To(Succeed(), tt.name)
+			Expect(job.Spec.Template.Spec.RestartPolicy).To(Equal(tt.policy), tt.name)
+			if tt.backoff == 0 {
+				Expect(job.Spec.BackoffLimit).To(BeNil(), tt.name)
+			} else {
+				Expect(job.Spec.BackoffLimit).To(HaveValue(Equal(tt.backoff)), tt.name)
+			}
+		}
+	})
+
 	It("on pod with invalid name", func() {
 		podName := "test_pod"
 		session := podmanTest.Podman([]string{"pod", "create", podName})

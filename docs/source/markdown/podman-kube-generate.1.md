@@ -33,7 +33,7 @@ Note that if the pod being generated was created with the **--infra-name** flag 
 
 Note that both Deployment and DaemonSet can only have `restartPolicy` set to `Always`.
 
-Note that Job can only have `restartPolicy` set to `OnFailure` or `Never`. By default, podman sets it to `Never` when generating a kube yaml using `kube generate`.
+Note that Job can only have `restartPolicy` set to `OnFailure` or `Never`. By default, podman sets it to `Never` when generating a kube yaml using `kube generate`. If the container, or the pod, was created with **--restart=on-failure**, podman sets it to `OnFailure`, and a retry count, as in **--restart=on-failure:3**, becomes `backoffLimit`. For a pod, the pod's own **--restart** setting is used, not its containers'. When several containers are passed, the count of the first container applies.
 
 ## OPTIONS
 
