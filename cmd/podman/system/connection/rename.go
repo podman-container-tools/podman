@@ -35,6 +35,9 @@ func rename(_ *cobra.Command, args []string) error {
 		if _, found := cfg.Connection.Connections[args[0]]; !found {
 			return fmt.Errorf("%q destination is not defined. See \"podman system connection add ...\" to create a connection", args[0])
 		}
+		if args[0] == args[1] {
+			return nil
+		}
 
 		cfg.Connection.Connections[args[1]] = cfg.Connection.Connections[args[0]]
 		delete(cfg.Connection.Connections, args[0])
