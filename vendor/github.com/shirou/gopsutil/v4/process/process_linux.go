@@ -17,7 +17,6 @@ import (
 	"strings"
 
 	"github.com/tklauser/go-sysconf"
-	"golang.org/x/sys/unix"
 
 	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/internal/common"
@@ -25,8 +24,6 @@ import (
 )
 
 var pageSize = uint64(os.Getpagesize())
-
-const prioProcess = 0 // linux/resource.h
 
 var clockTicks = 100 // default value
 
@@ -113,11 +110,12 @@ func (p *Process) CmdlineSliceWithContext(ctx context.Context) ([]string, error)
 }
 
 func (p *Process) createTimeWithContext(ctx context.Context) (int64, error) {
-	_, _, _, createTime, _, _, _, err := p.fillFromStatWithContext(ctx)
+	_, _, _, startTime, _, _, _, err := p.fillFromStatWithContext(ctx)
 	if err != nil {
 		return 0, err
 	}
-	return createTime, nil
+	bootTime, _ := common.BootTimeWithContext(ctx, enableBootTimeCache)
+	return int64((startTime * 1000 / uint64(clockTicks)) + uint64(bootTime*1000)), nil
 }
 
 func (p *Process) CwdWithContext(ctx context.Context) (string, error) {
@@ -140,12 +138,12 @@ func (p *Process) ForegroundWithContext(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	fields := strings.Fields(string(contents))
-	if len(fields) < 8 {
+	fields := splitProcStat(contents)
+	if len(fields) < 9 {
 		return false, fmt.Errorf("insufficient data in %s", statPath)
 	}
-	pgid := fields[4]
-	tpgid := fields[7]
+	pgid := fields[5]
+	tpgid := fields[8]
 	return pgid == tpgid, nil
 }
 
@@ -246,9 +244,12 @@ func (p *Process) RlimitUsageWithContext(ctx context.Context, gatherUsed bool) (
 		case RLIMIT_SIGPENDING:
 			rs.Used = p.sigInfo.PendingProcess
 		case RLIMIT_NICE:
-			// The rlimit for nice is a little unusual, in that 0 means the niceness cannot be decreased beyond the current value, but it can be increased.
-			// So effectively: if rs.Soft == 0 { rs.Soft = rs.Used }
-			rs.Used = uint64(nice)
+			// RLIMIT_NICE encodes the niceness the same way as the soft and hard
+			// limits do: the ceiling for the nice value is 20-rlim_cur (see man
+			// 2 getrlimit), so report the current niceness in that encoding to
+			// keep Used comparable with Soft and Hard. Use Nice() for the
+			// niceness itself.
+			rs.Used = uint64(20 - nice)
 		case RLIMIT_RTPRIO:
 			rs.Used = uint64(rtprio)
 		}
@@ -699,7 +700,8 @@ func (p *Process) fillSliceFromCmdlineWithContext(ctx context.Context) ([]string
 		return nil, nil
 	}
 
-	cmdline = bytes.TrimRight(cmdline, "\x00")
+	// Remove only the final terminator, preserving empty arguments.
+	cmdline = bytes.TrimSuffix(cmdline, []byte{0})
 
 	parts := bytes.Split(cmdline, []byte{0})
 	var strParts []string
@@ -758,9 +760,9 @@ func (p *Process) fillFromStatmWithContext(ctx context.Context) (*MemoryInfoStat
 	if err != nil {
 		return nil, nil, err
 	}
-	fields := strings.Split(string(contents), " ")
-	if len(fields) < 6 {
-		return nil, nil, fmt.Errorf("malformed statm file: expected at least 6 fields, got %d", len(fields))
+	fields := strings.Fields(string(contents))
+	if len(fields) < 7 {
+		return nil, nil, fmt.Errorf("malformed statm file: expected at least 7 fields, got %d", len(fields))
 	}
 
 	vms, err := strconv.ParseUint(fields[0], 10, 64)
@@ -788,7 +790,11 @@ func (p *Process) fillFromStatmWithContext(ctx context.Context) (*MemoryInfoStat
 	if err != nil {
 		return nil, nil, err
 	}
-	dirty, err := strconv.ParseUint(fields[5], 10, 64)
+	data, err := strconv.ParseUint(fields[5], 10, 64)
+	if err != nil {
+		return nil, nil, err
+	}
+	dirty, err := strconv.ParseUint(fields[6], 10, 64)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -799,6 +805,7 @@ func (p *Process) fillFromStatmWithContext(ctx context.Context) (*MemoryInfoStat
 		Shared: shared * pageSize,
 		Text:   text * pageSize,
 		Lib:    lib * pageSize,
+		Data:   data * pageSize,
 		Dirty:  dirty * pageSize,
 	}
 
@@ -1034,11 +1041,11 @@ func (p *Process) fillFromStatusWithContext(ctx context.Context) error {
 	return nil
 }
 
-func (p *Process) fillFromTIDStat(tid int32) (uint64, int32, *cpu.TimesStat, int64, uint32, int32, *PageFaultsStat, error) {
+func (p *Process) fillFromTIDStat(tid int32) (uint64, int32, *cpu.TimesStat, uint64, uint32, int32, *PageFaultsStat, error) {
 	return p.fillFromTIDStatWithContext(context.Background(), tid)
 }
 
-func (p *Process) fillFromTIDStatWithContext(ctx context.Context, tid int32) (uint64, int32, *cpu.TimesStat, int64, uint32, int32, *PageFaultsStat, error) {
+func (p *Process) fillFromTIDStatWithContext(ctx context.Context, tid int32) (uint64, int32, *cpu.TimesStat, uint64, uint32, int32, *PageFaultsStat, error) {
 	pid := p.Pid
 	var statPath string
 
@@ -1100,13 +1107,15 @@ func (p *Process) fillFromTIDStatWithContext(ctx context.Context, tid int32) (ui
 		Iowait: iotime / float64(clockTicks),
 	}
 
-	bootTime, _ := common.BootTimeWithContext(ctx, enableBootTimeCache)
-	t, err := strconv.ParseUint(fields[22], 10, 64)
+	// start time of the process in clock ticks after boot
+	startTime, err := strconv.ParseUint(fields[22], 10, 64)
 	if err != nil {
 		return 0, 0, nil, 0, 0, 0, nil, err
 	}
-	createTime := int64((t * 1000 / uint64(clockTicks)) + uint64(bootTime*1000))
 
+	// Field 18 is the scheduling priority. It carries the real-time priority
+	// only for real-time tasks, where the kernel reports it as -1-<rtprio>;
+	// for normal tasks it is 20+nice, which means "no real-time priority".
 	rtpriority, err := strconv.ParseInt(fields[18], 10, 32)
 	if err != nil {
 		return 0, 0, nil, 0, 0, 0, nil, err
@@ -1117,10 +1126,13 @@ func (p *Process) fillFromTIDStatWithContext(ctx context.Context, tid int32) (ui
 		rtpriority = 0
 	}
 
-	//	p.Nice = mustParseInt32(fields[18])
-	// use syscall instead of parse Stat file
-	snice, _ := unix.Getpriority(prioProcess, int(pid))
-	nice := int32(snice) // FIXME: is this true?
+	// Field 19 is the niceness, in the range -20..19. Parse it instead of
+	// calling unix.Getpriority: that syscall returns the niceness encoded as
+	// 20-nice (see man 2 getpriority) and only resolves the whole thread group.
+	nice, err := strconv.ParseInt(fields[19], 10, 32)
+	if err != nil {
+		return 0, 0, nil, 0, 0, 0, nil, err
+	}
 
 	minFault, err := strconv.ParseUint(fields[10], 10, 64)
 	if err != nil {
@@ -1146,10 +1158,10 @@ func (p *Process) fillFromTIDStatWithContext(ctx context.Context, tid int32) (ui
 		ChildMajorFaults: cMajFault,
 	}
 
-	return terminal, int32(ppid), cpuTimes, createTime, uint32(rtpriority), nice, faults, nil
+	return terminal, int32(ppid), cpuTimes, startTime, uint32(rtpriority), int32(nice), faults, nil
 }
 
-func (p *Process) fillFromStatWithContext(ctx context.Context) (uint64, int32, *cpu.TimesStat, int64, uint32, int32, *PageFaultsStat, error) {
+func (p *Process) fillFromStatWithContext(ctx context.Context) (uint64, int32, *cpu.TimesStat, uint64, uint32, int32, *PageFaultsStat, error) {
 	return p.fillFromTIDStatWithContext(ctx, -1)
 }
 
