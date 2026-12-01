@@ -17,6 +17,8 @@ podman-farm-build.1.md
 podman-farm-list.1.md
 podman-image-sign.1.md
 podman-image-trust.1.md
+podman-image-trust-set.1.md
+podman-image-trust-show.1.md
 podman-images.1.md
 podman-init.1.md
 podman-init.1.md
