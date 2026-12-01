@@ -3070,11 +3070,7 @@ func (c *Container) generatePasswdAndGroup() (string, string, error) {
 		switch {
 		case ro && needsWrite:
 			logrus.Debugf("Making /etc/passwd for container %s", c.ID())
-			originPasswdFile, err := c.state.Mountpoint.Join("/etc/passwd")
-			if err != nil {
-				return "", "", fmt.Errorf("creating path to container %s /etc/passwd: %w", c.ID(), err)
-			}
-			orig, err := os.ReadFile(originPasswdFile)
+			orig, err := c.state.Mountpoint.ReadFileRacy("/etc/passwd")
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				return "", "", err
 			}
@@ -3088,12 +3084,7 @@ func (c *Container) generatePasswdAndGroup() (string, string, error) {
 			passwdPath = passwdFile
 		case !ro && needsWrite:
 			logrus.Debugf("Modifying container %s /etc/passwd", c.ID())
-			containerPasswd, err := c.state.Mountpoint.Join("/etc/passwd")
-			if err != nil {
-				return "", "", fmt.Errorf("looking up location of container %s /etc/passwd: %w", c.ID(), err)
-			}
-
-			f, err := os.OpenFile(containerPasswd, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+			f, err := c.state.Mountpoint.OpenFileRacy("/etc/passwd", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 			if err != nil {
 				return "", "", fmt.Errorf("container %s: %w", c.ID(), err)
 			}
@@ -3116,11 +3107,7 @@ func (c *Container) generatePasswdAndGroup() (string, string, error) {
 		switch {
 		case ro && needsWrite:
 			logrus.Debugf("Making /etc/group for container %s", c.ID())
-			originGroupFile, err := c.state.Mountpoint.Join("/etc/group")
-			if err != nil {
-				return "", "", fmt.Errorf("creating path to container %s /etc/group: %w", c.ID(), err)
-			}
-			orig, err := os.ReadFile(originGroupFile)
+			orig, err := c.state.Mountpoint.ReadFileRacy("/etc/group")
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				return "", "", err
 			}
@@ -3134,12 +3121,7 @@ func (c *Container) generatePasswdAndGroup() (string, string, error) {
 			groupPath = groupFile
 		case !ro && needsWrite:
 			logrus.Debugf("Modifying container %s /etc/group", c.ID())
-			containerGroup, err := c.state.Mountpoint.Join("/etc/group")
-			if err != nil {
-				return "", "", fmt.Errorf("looking up location of container %s /etc/group: %w", c.ID(), err)
-			}
-
-			f, err := os.OpenFile(containerGroup, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+			f, err := c.state.Mountpoint.OpenFileRacy("/etc/group", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 			if err != nil {
 				return "", "", fmt.Errorf("container %s: %w", c.ID(), err)
 			}
