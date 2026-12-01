@@ -681,10 +681,15 @@ func Reverse(s []byte) []byte {
 	return s
 }
 
-// parseIPv6HexString parse array of bytes to IPv6 string
+// parseIPv6HexString parse array of bytes to IPv6 string.
+// The kernel prints the address as four 32-bit words in host byte order,
+// so the bytes of each word only need reversing on little-endian hosts.
 func parseIPv6HexString(src []byte) (net.IP, error) {
 	if len(src) != 16 {
 		return nil, errors.New("invalid IPv6 string")
+	}
+	if !common.IsLittleEndian() {
+		return net.IP(src), nil
 	}
 
 	buf := make([]byte, 0, 16)
@@ -777,16 +782,27 @@ func processUnix(file string, kind netConnectionKindType, inodes map[string][]in
 	var ret []connTmp
 	// skip first line
 	for _, line := range lines[1:] {
-		tokens := strings.Fields(string(line))
+		lineStr := string(line)
+		tokens := strings.Fields(lineStr)
 		if len(tokens) < 7 {
 			continue
 		}
 		st, err := strconv.ParseInt(tokens[4], 10, 32)
 		if err != nil {
-			return nil, err
+			// The kernel prints socket paths verbatim, so a path containing a
+			// newline shows up as an extra line. Skip it instead of failing.
+			continue
 		}
 
 		inode := tokens[6]
+
+		// Skip the seven metadata fields without splitting the socket path.
+		path := lineStr
+		for _, token := range tokens[:7] {
+			_, path, _ = strings.Cut(path, token)
+		}
+		// The kernel adds one separator space; any further spaces belong to the path.
+		path = strings.TrimPrefix(path, " ")
 
 		var pairs []inodeMap
 		pairs, exists := inodes[inode]
@@ -798,10 +814,6 @@ func processUnix(file string, kind netConnectionKindType, inodes map[string][]in
 		for _, pair := range pairs {
 			if filterPid > 0 && filterPid != pair.pid {
 				continue
-			}
-			var path string
-			if len(tokens) == 8 {
-				path = tokens[len(tokens)-1]
 			}
 			ret = append(ret, connTmp{
 				fd:       pair.fd,
