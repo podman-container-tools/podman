@@ -21,6 +21,7 @@ import (
 	"github.com/rootless-containers/rootlesskit/v3/pkg/port"
 	"github.com/rootless-containers/rootlesskit/v3/pkg/port/builtin/msg"
 	opaquepkg "github.com/rootless-containers/rootlesskit/v3/pkg/port/builtin/opaque"
+	"github.com/sirupsen/logrus"
 )
 
 // probeTimeout bounds every backend-probe subprocess so a stuck or slow
@@ -49,6 +50,10 @@ type childDriver struct {
 	// real transparent connection.
 	routingSetup sync.Once
 	routingReady bool
+
+	// dialFallbackWarned ensures that the transparent dial fallback is
+	// reported at the warning level only once.
+	dialFallbackWarned sync.Once
 }
 
 func (d *childDriver) RunChildDriver(opaque map[string]string, quit <-chan struct{}, detachedNetNSPath string) error {
@@ -267,6 +272,10 @@ func (d *childDriver) handleConnectRequest(c *net.UnixConn, req *msg.Request) er
 		targetConn, err = transparentDial(dialProto, targetAddr, req.SourceIP, req.SourcePort)
 		if err != nil {
 			fmt.Fprintf(d.logWriter, "transparent dial failed, falling back: %v\n", err)
+			d.dialFallbackWarned.Do(func() {
+				logrus.WithError(err).Warn("port/builtin: source IP transparent: transparent dial failed, falling back to non-transparent mode; " +
+					"client source IPs will not be preserved for this connection (further occurrences are logged only at the debug level)")
+			})
 		}
 	}
 fallback:
@@ -336,6 +345,24 @@ func (d *childDriver) setupTransparentRouting() bool {
 		// Table 100: treat all addresses as local (for delivery to transparent sockets)
 		{"ip", "route", "add", "local", "default", "dev", "lo", "table", "100"},
 		{"ip", "-6", "route", "add", "local", "default", "dev", "lo", "table", "100"},
+		// Let the reverse-path check (fib_validate_source) of the packets
+		// delivered via table 100 (e.g., the SYN-ACK from a container on a
+		// bridge) resolve the source address (e.g., the container's address)
+		// via the main table, rather than via table 100, where every address
+		// is "local" and hence a martian (unless accept_local=1).
+		//
+		// The reverse-path lookup uses fwmark 100 when src_valid_mark=1,
+		// which may be inherited from the host on creating the netns (e.g.,
+		// Tailscale sets net.ipv4.conf.all.src_valid_mark=1).
+		// https://github.com/rootless-containers/rootlesskit/issues/663
+		//
+		// The reverse-path lookup is performed with "iif lo", like the
+		// lookups for locally generated packets, e.g., the SYN-ACK from a
+		// userspace proxy (see below). suppress_prefixlength 0 ignores the
+		// default route of the main table, so that the lookup for the
+		// transparent (client) addresses falls through to table 100.
+		{"ip", "rule", "add", "fwmark", "100", "iif", "lo", "lookup", "main", "suppress_prefixlength", "0", "priority", "99"},
+		{"ip", "-6", "rule", "add", "fwmark", "100", "iif", "lo", "lookup", "main", "suppress_prefixlength", "0", "priority", "99"},
 		// Route fwmark-100 packets via table 100
 		{"ip", "rule", "add", "fwmark", "100", "lookup", "100", "priority", "100"},
 		{"ip", "-6", "rule", "add", "fwmark", "100", "lookup", "100", "priority", "100"},
