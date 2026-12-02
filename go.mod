@@ -16,7 +16,7 @@ require (
 	github.com/containers/ocicrypt v1.3.2
 	github.com/containers/psgo v1.10.0
 	github.com/containers/winquit v1.1.0
-	github.com/coreos/go-systemd/v22 v22.7.0
+	github.com/coreos/go-systemd/v22 v22.8.0
 	github.com/crc-org/vfkit v0.6.4
 	github.com/cyphar/filepath-securejoin v0.7.0
 	github.com/digitalocean/go-qemu v0.0.0-20250212194115-ee9b0668d242
