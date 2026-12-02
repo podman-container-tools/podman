@@ -127,6 +127,15 @@ var _ = Describe("podman system connection", func() {
 			Entry("with a separate flag value after connection", []string{"system", "connection", "--log-level", "error", "add"}),
 		)
 
+		It("preserves a connection renamed to its current name", func() {
+			const uri = "ssh://root@podman.test:2222/run/podman/podman.sock"
+			podmanTest.PodmanExitCleanly("system", "connection", "add", "--default", "demo", uri)
+			podmanTest.PodmanExitCleanly("system", "connection", "rename", "demo", "demo")
+
+			session := podmanTest.PodmanExitCleanly(systemConnectionListCmd...)
+			Expect(session.OutputToString()).To(Equal("demo " + uri + " true true"))
+		})
+
 		It("add UDS", func() {
 			cmd := []string{
 				"system", "connection", "add",
