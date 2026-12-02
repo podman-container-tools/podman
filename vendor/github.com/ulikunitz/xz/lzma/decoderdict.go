@@ -86,6 +86,8 @@ func (d *decoderDict) writeMatch(dist int64, length int) error {
 	if length > d.buf.Available() {
 		return ErrNoSpace
 	}
+	// Grow before taking indices and slices into the dictionary.
+	d.buf.grow(length)
 	d.head += int64(length)
 
 	i := d.buf.front - int(dist)

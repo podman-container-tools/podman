@@ -409,6 +409,15 @@ func (g ginkgoErrors) AddReportEntryNotDuringRunPhase(cl CodeLocation) error {
 	}
 }
 
+func (g ginkgoErrors) InterceptSpecStateNotDuringRunPhase(cl CodeLocation) error {
+	return GinkgoError{
+		Heading:      "Ginkgo detected an issue with your spec structure",
+		Message:      formatter.F(`It looks like you are calling {{bold}}InterceptSpecState{{/}} outside of a running spec.  Make sure you call {{bold}}InterceptSpecState{{/}} inside a runnable node such as It or BeforeEach and not inside the body of a container such as Describe or Context.`),
+		CodeLocation: cl,
+		DocLink:      "testing-helpers-that-call-skip-or-fail",
+	}
+}
+
 /* By errors */
 func (g ginkgoErrors) ByNotDuringRunPhase(cl CodeLocation) error {
 	return GinkgoError{

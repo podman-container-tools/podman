@@ -136,6 +136,8 @@ var (
 	additionalHelperBinariesDir string
 
 	defaultContainerEnv = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
+
+	defaultSysctls = []string{"net.ipv4.ping_group_range=0 0"}
 )
 
 func parseSubnetPool(subnet string, size int) SubnetPool { //nolint:unparam // Suppress "size always receives 24".
@@ -216,7 +218,7 @@ func defaultConfig() (*Config, error) {
 			DNSSearches:         configfile.Slice{},
 			DNSServers:          configfile.Slice{},
 			DefaultCapabilities: configfile.NewSlice(DefaultCapabilities),
-			DefaultSysctls:      configfile.Slice{},
+			DefaultSysctls:      configfile.NewSlice(defaultSysctls),
 			Devices:             configfile.Slice{},
 			EnableKeyring:       true,
 			EnableLabeling:      selinux.GetEnabled(),

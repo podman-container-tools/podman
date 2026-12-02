@@ -63,18 +63,28 @@ func (f *lzmaFilter) UnmarshalBinary(data []byte) error {
 func (f lzmaFilter) reader(r io.Reader, c *ReaderConfig) (fr io.Reader,
 	err error) {
 
-	config := new(lzma.Reader2Config)
+	readerConfig := ReaderConfig{}
 	if c != nil {
-		config.DictCap = c.DictCap
+		readerConfig = *c
 	}
-	dc := int(f.dictCap)
-	if dc < 1 {
+	readerConfig.fill()
+	config := lzma.Reader2Config{DictCap: readerConfig.DictCap}
+	if err := config.Verify(); err != nil {
+		return nil, err
+	}
+	if f.dictCap < 1 || f.dictCap > lzma.MaxDictCap {
 		return nil, errors.New("xz: LZMA2 filter parameter " +
 			"dictionary capacity overflow")
 	}
-	if dc > config.DictCap {
-		config.DictCap = dc
+	if f.dictCap > int64(config.DictCap) {
+		return nil, &lzma.ErrDictSize{
+			ConfigDictCap:  config.DictCap,
+			HeaderDictSize: uint32(f.dictCap),
+			Message: fmt.Sprintf("xz: block dictionary size %d exceeds configured dictionary capacity %d",
+				f.dictCap, config.DictCap),
+		}
 	}
+	config.DictCap = int(f.dictCap)
 
 	fr, err = config.NewReader2(r)
 	if err != nil {

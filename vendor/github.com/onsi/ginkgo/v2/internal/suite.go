@@ -559,6 +559,55 @@ func (suite *Suite) AddReportEntry(entry ReportEntry) error {
 	return nil
 }
 
+func (suite *Suite) InterceptSpecState(cl types.CodeLocation, f func()) (state types.SpecState, failure types.Failure, err error) {
+	if suite.phase != PhaseRun {
+		return types.SpecStatePassed, types.Failure{}, types.GinkgoErrors.InterceptSpecStateNotDuringRunPhase(cl)
+	}
+
+	priorState, priorFailure := suite.failer.Drain()
+	completed := false
+
+	defer func() {
+		// recover only works when called directly by the deferred function - do not move it into a helper
+		e := recover()
+
+		state, failure = suite.failer.Drain()
+
+		// only the panic that Skip, Fail, and AbortSuite emit is intercepted: any other panic is a genuine
+		// bug in f and must reach runNode to be reported as one.  (e == nil without completing f is a
+		// panic(nil) under GODEBUG=panicnil=1, or a runtime.Goexit)
+		if (e != nil && !IsFailurePanic(e)) || (e == nil && !completed) {
+			// whatever f recorded before the panic still counts, behind any earlier failure
+			suite.failer.Restore(state, failure)
+			suite.failer.Restore(priorState, priorFailure)
+			// recorded here so that the reported location is the panic site rather than the re-panic below
+			suite.failer.Panic(types.NewCodeLocationWithStackTrace(2), e)
+			state, failure = types.SpecStatePassed, types.Failure{}
+			if e != nil {
+				// a runtime.Goexit keeps unwinding on its own once this returns: re-panicking would turn it into a crash
+				panic(e)
+			}
+			return
+		}
+
+		// a failure recorded before the call is the spec's first failure and is never erased
+		suite.failer.Restore(priorState, priorFailure)
+
+		if state != types.SpecStatePassed {
+			entry, entryErr := NewReportEntry("InterceptSpecState", cl, types.ReportEntryVisibilityFailureOrVerbose,
+				fmt.Sprintf("Intercepted %s at %s\n%s", state, failure.Location, failure.Message))
+			if entryErr == nil {
+				entryErr = suite.AddReportEntry(entry)
+			}
+			err = entryErr
+		}
+	}()
+
+	f()
+	completed = true
+	return
+}
+
 func (suite *Suite) generateProgressReport(fullReport bool) types.ProgressReport {
 	timelineLocation := suite.generateTimelineLocation()
 

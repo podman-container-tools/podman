@@ -83,16 +83,16 @@ type sourceAttempt struct {
 // newImageSource creates a new ImageSource for the specified image reference.
 // The caller must call .Close() on the returned ImageSource.
 // The caller must ensure !ref.isUnknownDigest.
-func newImageSource(ctx context.Context, sys *types.SystemContext, ref dockerReference) (*dockerImageSource, error) {
+func newImageSource(ctx context.Context, ref dockerReference, options private.NewImageSourceOptions) (*dockerImageSource, error) {
 	if ref.isUnknownDigest {
 		return nil, fmt.Errorf("reading images from docker: reference %q without a tag or digest is not supported", ref.StringWithinTransport())
 	}
 
-	registryConfig, err := loadRegistryConfiguration(sys)
+	registryConfig, err := loadRegistryConfiguration(options.Sys)
 	if err != nil {
 		return nil, err
 	}
-	registry, err := sysregistriesv2.FindRegistry(sys, ref.ref.Name())
+	registry, err := sysregistriesv2.FindRegistry(options.Sys, ref.ref.Name())
 	if err != nil {
 		return nil, fmt.Errorf("loading registries configuration: %w", err)
 	}
@@ -118,16 +118,16 @@ func newImageSource(ctx context.Context, sys *types.SystemContext, ref dockerRef
 	}
 	attempts := []sourceAttempt{}
 	for i, pullSource := range pullSources {
-		if sys != nil && sys.DockerLogMirrorChoice {
+		if options.Sys != nil && options.Sys.DockerLogMirrorChoice {
 			logrus.Infof("Trying to access %q", pullSource.Reference)
 		} else {
 			logrus.Debugf("Trying to access %q", pullSource.Reference)
 		}
-		s, err := newImageSourceAttempt(ctx, sys, ref, pullSource, registryConfig)
+		s, err := newImageSourceAttempt(ctx, options.Sys, ref, pullSource, registryConfig)
 		if err == nil {
 			if i+1 < len(pullSources) {
 				s.remainingSources = pullSources[i+1:]
-				s.fallbackSys = sys
+				s.fallbackSys = options.Sys
 				s.fallbackRegConfig = registryConfig
 			}
 			return s, nil
@@ -330,44 +330,28 @@ func (s *dockerImageSource) ensureManifestIsLoaded(ctx context.Context) error {
 	return nil
 }
 
-// splitHTTP200ResponseToPartial splits a 200 response in multiple streams as specified by the chunks
-func splitHTTP200ResponseToPartial(streams chan io.ReadCloser, errs chan error, body io.ReadCloser, chunks []private.ImageSourceChunk) {
+// splitHTTP200ResponseToPartial serves an offset-0 prefix of length requestedPrefixLength
+// from a 200 response body (math.MaxUint64 means the whole body).
+func splitHTTP200ResponseToPartial(streams chan io.ReadCloser, errs chan error, body io.ReadCloser, requestedPrefixLength uint64) {
 	defer close(streams)
 	defer close(errs)
-	currentOffset := uint64(0)
 
 	body = makeBufferedNetworkReader(body, 64, 16384)
 	defer body.Close()
-	for _, c := range chunks {
-		if c.Offset != currentOffset {
-			if c.Offset < currentOffset {
-				errs <- fmt.Errorf("invalid chunk offset specified %v (expected >= %v)", c.Offset, currentOffset)
-				break
-			}
-			toSkip := c.Offset - currentOffset
-			if _, err := io.Copy(io.Discard, io.LimitReader(body, int64(toSkip))); err != nil {
-				errs <- err
-				break
-			}
-			currentOffset += toSkip
-		}
-		var reader io.Reader
-		if c.Length == math.MaxUint64 {
-			reader = body
-		} else {
-			reader = io.LimitReader(body, int64(c.Length))
-		}
-		s := signalCloseReader{
-			closed:        make(chan struct{}),
-			stream:        io.NopCloser(reader),
-			consumeStream: true,
-		}
-		streams <- s
 
-		// Wait until the stream is closed before going to the next chunk
-		<-s.closed
-		currentOffset += c.Length
+	var reader io.Reader
+	if requestedPrefixLength == math.MaxUint64 {
+		reader = body
+	} else {
+		reader = io.LimitReader(body, int64(requestedPrefixLength))
 	}
+	s := signalCloseReader{
+		closed:        make(chan struct{}),
+		stream:        io.NopCloser(reader),
+		consumeStream: true,
+	}
+	streams <- s
+	<-s.closed
 }
 
 // handle206Response reads a 206 response and send each part as a separate ReadCloser to the streams chan.
@@ -561,11 +545,17 @@ func fetchBlobAt(ctx context.Context, client *dockerClient, physRef dockerRefere
 
 	switch res.StatusCode {
 	case http.StatusOK:
-		// if the server replied with a 200 status code, convert the full body response to a series of
-		// streams as it would have been done with 206.
+		if len(chunks) != 1 || chunks[0].Offset != 0 {
+			// The server ignored the ranges; don't download most of the blob only to discard it.
+			// The caller can request the whole blob once, and use it for all the chunks.
+			res.Body.Close()
+			return nil, nil, private.FullBlobResponseError{}
+		}
+		// The caller asked for (a prefix of) the blob, so the full body response is as good as a 206:
+		// convert it to a series of streams as it would have been done with 206.
 		streams := make(chan io.ReadCloser)
 		errs := make(chan error)
-		go splitHTTP200ResponseToPartial(streams, errs, res.Body, chunks)
+		go splitHTTP200ResponseToPartial(streams, errs, res.Body, chunks[0].Length)
 		return streams, errs, nil
 	case http.StatusPartialContent:
 		mediaType, params, err := parseMediaType(res.Header.Get("Content-Type"))
@@ -723,8 +713,10 @@ func (s *dockerImageSource) getBlobAtWithMirrorFallback(ctx context.Context, inf
 
 	if client, physRef, ok := s.retireStaleOverride(failedClient); ok {
 		streams, errs, err := tryGetBlobAt(ctx, client, physRef, info, chunks, headers, len(s.remainingSources) > 0)
-		if err == nil {
-			return streams, errs, nil
+		if err == nil || isFullBlobResponse(err) {
+			// Active override already points at this source; return success or bare
+			// FullBlobResponseError so the caller can fetch against the same source.
+			return streams, errs, err
 		}
 		s.retireCurrentOverride()
 	}
@@ -744,25 +736,34 @@ func (s *dockerImageSource) getBlobAtWithMirrorFallback(ctx context.Context, inf
 		}
 
 		streams, errs, err := tryGetBlobAt(ctx, fallbackEndpoint.client, fallbackEndpoint.ref, info, chunks, headers, len(s.remainingSources) > 0)
-		if err != nil {
-			fallbackEndpoint.client.Close()
-			logrus.Debugf("Accessing %q failed: %v", pullSource.Reference, err)
-			attempts = append(attempts, sourceAttempt{ref: pullSource.Reference, err: err})
-			if !isMirrorTransientError(err) && !isMirrorFallbackError(err) {
-				// non-transient errors are unlikely to be resolved by trying another source: stop probing further.
-				// break here to log the attempts and return originalErr below.
-				break
+		if err == nil || isFullBlobResponse(err) {
+			// Keep this source for later requests. On FullBlobResponseError return the bare
+			// error so fullBlobFallback can fetch offset-0 against it (do not wrap).
+			s.retireCurrentOverride()
+			s.mirrorOverride = &mirrorSource{client: fallbackEndpoint.client, ref: fallbackEndpoint.ref}
+			if err != nil {
+				logrus.Debugf("Partial blob fetch from fallback source %q returned full blob, switching to it for future requests", pullSource.Reference)
+			} else {
+				logrus.Debugf("Partial blob fetch succeeded from fallback source %q, switching to it for future requests", pullSource.Reference)
 			}
-			continue
+			return streams, errs, err
 		}
 
-		s.retireCurrentOverride()
-		s.mirrorOverride = &mirrorSource{client: fallbackEndpoint.client, ref: fallbackEndpoint.ref}
-		logrus.Debugf("Partial blob fetch succeeded from fallback source %q, switching to it for future requests", pullSource.Reference)
-
-		return streams, errs, nil
+		fallbackEndpoint.client.Close()
+		logrus.Debugf("Accessing %q failed: %v", pullSource.Reference, err)
+		attempts = append(attempts, sourceAttempt{ref: pullSource.Reference, err: err})
+		if !isMirrorTransientError(err) && !isMirrorFallbackError(err) {
+			// non-transient errors are unlikely to be resolved by trying another source: stop probing further.
+			// break here to log the attempts and return originalErr below.
+			break
+		}
 	}
 	return nil, nil, formatFallbackError(attempts, originalErr)
+}
+
+func isFullBlobResponse(err error) bool {
+	_, ok := errors.AsType[private.FullBlobResponseError](err)
+	return ok
 }
 
 // GetSignaturesWithFormat returns the image's signatures.  It may use a remote (= slow) service.
