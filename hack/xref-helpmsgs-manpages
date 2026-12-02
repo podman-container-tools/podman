@@ -335,6 +335,9 @@ sub xref_by_man {
             # Special case: these are actually global options
             next if $k =~ /^--(cni-config-dir|runtime)$/ && $man =~ /-build/;
 
+            # Special case: create and run inherit --runtime locally and define it directly on remote clients
+            next if $k eq '--runtime' && "@subcommand" =~ /^(container )?(create|run)$/;
+
             # Special case: weirdness with Cobra and global/local options
             next if $k eq '--namespace' && $man =~ /-ps/;
 

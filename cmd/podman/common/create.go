@@ -514,6 +514,10 @@ func DefineCreateFlags(cmd *cobra.Command, cf *entities.ContainerCreateOptions, 
 		_ = cmd.RegisterFlagCompletionFunc(decryptionKeysFlagName, completion.AutocompleteNone)
 
 		if registry.IsRemote() {
+			runtimeFlagName := "runtime"
+			createFlags.StringVar(&cf.OCIRuntime, runtimeFlagName, "", "Name of an OCI runtime configured on the server")
+			_ = cmd.RegisterFlagCompletionFunc(runtimeFlagName, completion.AutocompleteNone)
+
 			_ = createFlags.MarkHidden("env-host")
 			_ = createFlags.MarkHidden(decryptionKeysFlagName)
 		} else {

@@ -728,7 +728,7 @@ var _ = Describe("Verify podman containers.conf usage", func() {
 	})
 
 	It("podman containers.conf runtime", func() {
-		SkipIfRemote("--runtime option is not available for remote commands")
+		SkipIfRemote("the global --runtime flag is only available locally")
 		conffile := filepath.Join(podmanTest.TempDir, "container.conf")
 		err := os.WriteFile(conffile, []byte("[engine]\nruntime=\"testruntime\"\n"), 0o755)
 		Expect(err).ToNot(HaveOccurred())
@@ -738,6 +738,24 @@ var _ = Describe("Verify podman containers.conf usage", func() {
 		result.WaitWithDefaultTimeout()
 		Expect(result).Should(ExitCleanly())
 		Expect(result.OutputToString()).To(ContainSubstring("Path to the OCI-compatible binary used to run containers. (default \"testruntime\")"))
+	})
+
+	It("podman create selects a configured OCI runtime", func() {
+		const runtimeName = "test-runtime-alias"
+		runtimePath := podmanTest.PodmanExitCleanly("info", "--format", "{{.Host.OCIRuntime.Path}}").OutputToString()
+		conffile := filepath.Join(podmanTest.TempDir, "containers.conf")
+		config := fmt.Sprintf("[engine.runtimes]\n%s = [%q]\n", runtimeName, runtimePath)
+		Expect(os.WriteFile(conffile, []byte(config), 0o644)).To(Succeed())
+		Expect(os.Setenv("CONTAINERS_CONF_OVERRIDE", conffile)).To(Succeed())
+		if IsRemote() {
+			podmanTest.RestartRemoteService()
+		}
+
+		cid := podmanTest.PodmanExitCleanly("create", "-q", "--runtime", runtimeName, ALPINE, "true").OutputToString()
+		// AfterEach unsets CONTAINERS_CONF_OVERRIDE before cleaning up containers, so remove it here explicitly.
+		defer podmanTest.PodmanExitCleanly("rm", cid)
+		inspect := podmanTest.PodmanExitCleanly("inspect", "--format", "{{.OCIRuntime}}", cid)
+		Expect(inspect.OutputToString()).To(Equal(runtimeName))
 	})
 
 	It("podman default_rootless_network_cmd", func() {

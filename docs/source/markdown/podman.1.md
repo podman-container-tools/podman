@@ -139,6 +139,7 @@ Default state dir configured in `containers-storage.conf(5)`.
 #### **--runtime**=*value*
 
 Name of the OCI runtime as specified in containers.conf or absolute path to the OCI compatible binary used to run containers.
+Remote clients can use **--runtime** on **podman create** and **podman run**.
 
 #### **--runtime-flag**=*flag*
 

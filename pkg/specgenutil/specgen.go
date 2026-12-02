@@ -954,6 +954,9 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 	if s.OOMScoreAdj == nil || c.OOMScoreAdj != nil {
 		s.OOMScoreAdj = c.OOMScoreAdj
 	}
+	if c.OCIRuntime != "" {
+		s.OCIRuntime = c.OCIRuntime
+	}
 	if c.Restart != "" {
 		policy, retries, err := util.ParseRestartPolicy(c.Restart)
 		if err != nil {

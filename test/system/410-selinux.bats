@@ -113,7 +113,7 @@ function check_label() {
 # bats test_tags=ci:parallel
 @test "podman selinux: inspect kvm labels" {
     skip_if_no_selinux
-    skip_if_remote "runtime flag is not passed over remote"
+    skip_if_remote "this test uses a client-side runtime executable"
 
     ctrname=c-$(safename)
     tmpdir=$PODMAN_TMPDIR/kata-test
