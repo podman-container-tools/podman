@@ -31,6 +31,7 @@ type Server interface {
 	Address() string
 	RegisterAlive(node int, alive func() bool)
 	GetSuiteDone() chan any
+	SuiteDidBegin() bool
 	GetOutputDestination() io.Writer
 	SetOutputDestination(io.Writer)
 }

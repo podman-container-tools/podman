@@ -52,6 +52,13 @@ func newServerHandler(parallelTotal int, reporter reporters.Reporter) *ServerHan
 	}
 }
 
+// suiteDidBegin reports whether any process has called SpecSuiteWillBegin, i.e. reached RunSpecs and started the suite
+func (handler *ServerHandler) suiteDidBegin() bool {
+	handler.lock.Lock()
+	defer handler.lock.Unlock()
+	return handler.numSuiteDidBegins > 0
+}
+
 func (handler *ServerHandler) SpecSuiteWillBegin(report types.Report, _ *Void) error {
 	handler.lock.Lock()
 	defer handler.lock.Unlock()

@@ -285,6 +285,11 @@ func RunSpecs(t GinkgoTestingT, description string, args ...any) bool {
 		default:
 			outputInterceptor = internal.NewOutputInterceptor()
 		}
+		if suiteConfig.ParallelProcess == 1 {
+			if warning := internal.SuiteEntrypointWarning(internal.SuiteEntrypoint, t); warning != "" {
+				fmt.Fprintln(os.Stderr, warning)
+			}
+		}
 		client = parallel_support.NewClient(suiteConfig.ParallelHost)
 		if !client.Connect() {
 			client = nil
@@ -358,6 +363,9 @@ func extractSuiteConfiguration(args []any) (Labels, SemVerConstraints, Component
 		}
 	}
 	exitIfErrors(configErrors)
+
+	// formatter.F (used for deprecation and configuration messages) is process-global and independent of the reporters' own formatters
+	formatter.ApplyNoColor(reporterConfig.NoColor)
 
 	configErrors = types.VetConfig(flagSet, suiteConfig, reporterConfig)
 	if len(configErrors) > 0 {
@@ -472,6 +480,42 @@ func AbortSuite(message string, callerSkip ...int) {
 }
 
 /*
+InterceptSpecState runs f and returns the outcome that Skip, Fail, or AbortSuite - or anything that calls them, such as a failed Gomega assertion
+or GinkgoT().Fatal() - recorded while f ran.  The intercepted outcome is not applied to the current spec: Ginkgo continues running the spec
+and AbortSuite does not abort the suite.  It is intended for testing helpers that wrap these calls:
+
+	func SkipIfEnvSet(env string) {
+		if os.Getenv(env) != "" {
+			Skip(env + " is set")
+		}
+	}
+
+	It("skips when the variable is set", func() {
+		GinkgoT().Setenv("FOO", "bar")
+		state, failure := InterceptSpecState(func() { SkipIfEnvSet("FOO") })
+		Expect(state).To(Equal(types.SpecStateSkipped))
+		Expect(failure.Message).To(Equal("FOO is set"))
+	})
+
+If nothing was recorded the returned state is types.SpecStatePassed and the types.Failure is zero.  A failure recorded before InterceptSpecState was called is
+preserved and still fails the spec.  Every intercepted outcome other than a pass is also added to the spec as a ReportEntry named "InterceptSpecState"
+(with ReportEntryVisibilityFailureOrVerbose) so it remains visible.
+
+Only the outcomes recorded by Skip, Fail, and AbortSuite are intercepted.  Any other panic raised by f propagates and fails the spec as usual, and
+timeouts and interrupts are not intercepted.  Ginkgo's failure state is global: a failure recorded by another goroutine (e.g. one that uses
+GinkgoRecover) while f runs is intercepted too, so do not call InterceptSpecState from several goroutines at once - they would steal each other's outcomes.
+
+You can call InterceptSpecState in any Setup or Subject node closure.
+
+You can learn more about InterceptSpecState here: https://onsi.github.io/ginkgo/#testing-helpers-that-call-skip-or-fail
+*/
+func InterceptSpecState(f func()) (types.SpecState, types.Failure) {
+	state, failure, err := global.Suite.InterceptSpecState(types.NewCodeLocation(1), f)
+	exitIfErr(err)
+	return state, failure
+}
+
+/*
 ignorablePanic is used by Gomega to signal to GinkgoRecover that Goemga is handling
 the error associated with this panic.  It i used when Eventually/Consistently are passed a func(g Gomega) and the resulting function launches a goroutines that makes a failed assertion.  That failed assertion is registered by Gomega and then panics.  Ordinarily the panic is captured by Gomega.  In the case of a goroutine Gomega can't capture the panic - so we piggy back on GinkgoRecover so users have a single defer GinkgoRecover() pattern to follow.  To do that we need to tell Ginkgo to ignore this panic and not register it as a panic on the global Failer.
 */
@@ -493,6 +537,11 @@ func GinkgoRecover() {
 	e := recover()
 	if e != nil {
 		if _, ok := e.(ignorablePanic); ok {
+			return
+		}
+		// Skip, Fail, and AbortSuite have already recorded their outcome.  Recording a panic as well is a no-op
+		// unless the outcome was drained in between (by InterceptSpecState or the end of the node), in which case it would mis-report it
+		if internal.IsFailurePanic(e) {
 			return
 		}
 		global.Failer.Panic(types.NewCodeLocationWithStackTrace(1), e)

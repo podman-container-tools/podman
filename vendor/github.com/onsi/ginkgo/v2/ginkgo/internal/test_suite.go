@@ -57,6 +57,9 @@ type TestSuite struct {
 	PathToCompiledTest string
 	CompilationError   error
 
+	// GoTestEntrypoint is the name of the Test function that calls RunSpecs, when the CLI could determine it at compile time
+	GoTestEntrypoint string
+
 	HasProgrammaticFocus bool
 	State                TestSuiteState
 }

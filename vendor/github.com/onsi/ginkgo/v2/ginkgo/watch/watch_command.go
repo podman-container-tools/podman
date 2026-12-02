@@ -33,6 +33,7 @@ func BuildWatchCommand() command.Command {
 		Documentation: "Any arguments after -- will be passed to the test.",
 		DocLink:       "watching-for-changes",
 		Command: func(args []string, additionalArgs []string) {
+			formatter.ApplyNoColor(reporterConfig.NoColor)
 			var errors []error
 			cliConfig, goFlagsConfig, errors = types.VetAndInitializeCLIAndGoConfig(cliConfig, goFlagsConfig)
 			command.AbortIfErrors("Ginkgo detected configuration issues:", errors)
