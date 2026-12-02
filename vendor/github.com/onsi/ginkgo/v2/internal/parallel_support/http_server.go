@@ -79,6 +79,10 @@ func (server *httpServer) GetSuiteDone() chan any {
 	return server.handler.done
 }
 
+func (server *httpServer) SuiteDidBegin() bool {
+	return server.handler.suiteDidBegin()
+}
+
 func (server *httpServer) GetOutputDestination() io.Writer {
 	return server.handler.outputDestination
 }

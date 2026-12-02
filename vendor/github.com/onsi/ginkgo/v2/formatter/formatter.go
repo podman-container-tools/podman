@@ -24,6 +24,13 @@ const (
 
 var SingletonFormatter = New(ColorModeTerminal)
 
+// ApplyNoColor strips styling from the package-level F/Fi/Fiw when noColor is true.  It never re-enables color.
+func ApplyNoColor(noColor bool) {
+	if noColor {
+		SingletonFormatter.ColorMode = ColorModeNone
+	}
+}
+
 func F(format string, args ...any) string {
 	return SingletonFormatter.F(format, args...)
 }
