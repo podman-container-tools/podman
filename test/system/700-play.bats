@@ -565,6 +565,31 @@ EOF
 }
 
 # bats test_tags=ci:parallel
+@test "podman kube play preserves PVC ownership on first mount" {
+    local volume="pvc-$(safename)"
+    local annotation expected
+    while read -r annotation expected; do
+        run_podman kube play - <<EOF
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: $volume
+  annotations:
+    volume.podman.io/$annotation: "1000"
+EOF
+        run_podman volume inspect --format '{{.NeedsChown}}' "$volume"
+        assert "$output" == "false" "explicit $annotation disables first-mount chown"
+
+        run_podman run --rm -v "$volume:/vol" "$IMAGE" stat -c '%u:%g' /vol
+        assert "$output" == "$expected" "volume ownership with explicit $annotation"
+        run_podman volume rm "$volume"
+    done <<EOF
+uid 1000:0
+gid 0:1000
+EOF
+}
+
+# bats test_tags=ci:parallel
 @test "podman play Yaml deprecated --no-trunc annotation" {
    skip "FIXME: I can't figure out what this test is supposed to do"
    RANDOMSTRING=$(random_string 65)
