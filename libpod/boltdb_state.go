@@ -103,33 +103,6 @@ func (s *BoltState) Close() error {
 	return nil
 }
 
-// UpdateContainer updates a container's state from the database
-func (s *BoltState) UpdateContainer(ctr *Container) error {
-	if !s.valid {
-		return define.ErrDBClosed
-	}
-
-	if !ctr.valid {
-		return define.ErrCtrRemoved
-	}
-
-	ctrID := []byte(ctr.ID())
-
-	db, err := s.getDBCon()
-	if err != nil {
-		return err
-	}
-	defer s.deferredCloseDBCon(db)
-
-	return db.View(func(tx *bolt.Tx) error {
-		ctrBucket, err := getCtrBucket(tx)
-		if err != nil {
-			return err
-		}
-		return s.getContainerStateDB(ctrID, ctr, ctrBucket)
-	})
-}
-
 // AllContainers retrieves all the containers in the database
 // If `loadState` is set, the containers' state will be loaded as well.
 func (s *BoltState) AllContainers(loadState bool) ([]*Container, error) {
@@ -345,39 +318,6 @@ func (s *BoltState) GetNetworks(ctr *Container) (map[string]types.PerNetworkOpti
 	}
 
 	return networks, nil
-}
-
-// GetContainerConfig returns a container config from the database by full ID
-func (s *BoltState) GetContainerConfig(id string) (*ContainerConfig, error) {
-	if len(id) == 0 {
-		return nil, define.ErrEmptyID
-	}
-
-	if !s.valid {
-		return nil, define.ErrDBClosed
-	}
-
-	config := new(ContainerConfig)
-
-	db, err := s.getDBCon()
-	if err != nil {
-		return nil, err
-	}
-	defer s.deferredCloseDBCon(db)
-
-	err = db.View(func(tx *bolt.Tx) error {
-		ctrBucket, err := getCtrBucket(tx)
-		if err != nil {
-			return err
-		}
-
-		return s.getContainerConfigFromDB([]byte(id), config, ctrBucket)
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	return config, nil
 }
 
 // UpdateVolume updates the volume's state from the database.
