@@ -881,6 +881,64 @@ USER bin`, BB)
 		Expect(ulimitCtr).Should(BeNumerically(">=", l.Max))
 	})
 
+	It("podman run --sched-policy", func() {
+		// The policy is field 41 of /proc/PID/stat, see proc_pid_stat(5).
+		type schedPolicyTest struct {
+			policy   string
+			expected string
+		}
+		tests := []schedPolicyTest{
+			{"other", "0"}, // SCHED_OTHER
+			{"batch", "3"}, // SCHED_BATCH
+			{"idle", "5"},  // SCHED_IDLE
+		}
+		// SCHED_EXT needs sched_ext in the kernel and is not supported by
+		// runc. It can be set without a sched_ext scheduler loaded: the
+		// process then runs as with SCHED_OTHER but still reports SCHED_EXT.
+		if _, err := os.Stat("/sys/kernel/sched_ext"); err == nil && podmanTest.OCIRuntime != "runc" {
+			tests = append(tests, schedPolicyTest{"ext", "7"}) // SCHED_EXT
+		}
+		for _, tt := range tests {
+			session := podmanTest.Podman([]string{"run", "--rm", "--sched-policy", tt.policy, ALPINE, "awk", "{print $41}", "/proc/self/stat"})
+			session.WaitWithDefaultTimeout()
+			Expect(session).Should(ExitCleanly())
+			Expect(session.OutputToString()).To(Equal(tt.expected), "policy %s", tt.policy)
+		}
+	})
+
+	It("podman create --sched-policy is reported by inspect", func() {
+		// Creating a container does not call the OCI runtime, so this also
+		// covers "ext" with a runtime or kernel without sched_ext support.
+		for _, policy := range []string{"batch", "ext"} {
+			name := "sched_policy_" + policy
+			session := podmanTest.Podman([]string{"create", "--name", name, "--sched-policy", policy, ALPINE, "true"})
+			session.WaitWithDefaultTimeout()
+			Expect(session).Should(ExitCleanly())
+
+			inspect := podmanTest.Podman([]string{"inspect", name})
+			inspect.WaitWithDefaultTimeout()
+			Expect(inspect).Should(ExitCleanly())
+			data := inspect.InspectContainerToJSON()
+			Expect(data[0].HostConfig.SchedPolicy).To(Equal(policy))
+		}
+
+		session := podmanTest.Podman([]string{"create", "--name", "sched_policy_unset", ALPINE, "true"})
+		session.WaitWithDefaultTimeout()
+		Expect(session).Should(ExitCleanly())
+
+		inspect := podmanTest.Podman([]string{"inspect", "sched_policy_unset"})
+		inspect.WaitWithDefaultTimeout()
+		Expect(inspect).Should(ExitCleanly())
+		data := inspect.InspectContainerToJSON()
+		Expect(data[0].HostConfig.SchedPolicy).To(BeEmpty())
+	})
+
+	It("podman run --sched-policy with an invalid policy", func() {
+		session := podmanTest.Podman([]string{"run", "--rm", "--sched-policy", "bogus", ALPINE, "true"})
+		session.WaitWithDefaultTimeout()
+		Expect(session).To(ExitWithError(125, `invalid scheduling policy "bogus", value must be one of other, batch, idle, ext`))
+	})
+
 	It("podman run with cidfile", func() {
 		cidFile := filepath.Join(tempdir, "cidfile")
 		session := podmanTest.Podman([]string{"run", "--name", "cidtest", "--cidfile", cidFile, CITEST_IMAGE, "ls"})
