@@ -227,6 +227,7 @@ type ContainerCreateOptions struct {
 	RetryDelay           string `json:"retry_delay,omitempty"`
 	Rm                   bool
 	RootFS               bool
+	SchedPolicy          string
 	Secrets              []string
 	SecurityOpt          []string `json:"security_opt,omitempty"`
 	SdNotifyMode         string
