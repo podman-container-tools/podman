@@ -240,6 +240,14 @@ func DefineCreateFlags(cmd *cobra.Command, cf *entities.ContainerCreateOptions, 
 		)
 		_ = cmd.RegisterFlagCompletionFunc(oomScoreAdjFlagName, completion.AutocompleteNone)
 
+		schedPolicyFlagName := "sched-policy"
+		createFlags.StringVar(
+			&cf.SchedPolicy,
+			schedPolicyFlagName, "",
+			`Scheduling policy of the container process ("other"|"batch"|"idle"|"ext")`,
+		)
+		_ = cmd.RegisterFlagCompletionFunc(schedPolicyFlagName, AutocompleteSchedPolicy)
+
 		archFlagName := "arch"
 		createFlags.StringVar(
 			&cf.Arch,

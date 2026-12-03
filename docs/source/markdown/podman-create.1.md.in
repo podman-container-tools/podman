@@ -346,6 +346,8 @@ the container when it exits. The default is **false**.
 
 @@option rootfs
 
+@@option sched-policy
+
 @@option sdnotify
 
 @@option seccomp-policy
