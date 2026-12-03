@@ -17,10 +17,10 @@ import (
 	"unsafe"
 
 	"github.com/moby/sys/capability"
+	"github.com/moby/sys/mountinfo"
 	"github.com/sirupsen/logrus"
 	"go.podman.io/podman/v6/pkg/errorhandling"
 	"go.podman.io/storage/pkg/idtools"
-	pmount "go.podman.io/storage/pkg/mount"
 	"go.podman.io/storage/pkg/unshare"
 	"golang.org/x/sys/unix"
 )
@@ -227,21 +227,9 @@ func becomeRootInUserNS(stateDir string) (_ bool, _ int, retErr error) {
 	}
 
 	if _, inContainer := os.LookupEnv("container"); !inContainer {
-		if mounts, err := pmount.GetMounts(); err == nil {
-			for _, m := range mounts {
-				if m.Mountpoint == "/" {
-					isShared := false
-					for o := range strings.SplitSeq(m.Optional, ",") {
-						if strings.HasPrefix(o, "shared:") {
-							isShared = true
-							break
-						}
-					}
-					if !isShared {
-						logrus.Warningf("%q is not a shared mount, this could cause issues or missing mounts with rootless containers", m.Mountpoint)
-					}
-					break
-				}
+		if m, err := mountinfo.MountOf("/"); err == nil {
+			if _, isShared := m.PeerGroup(); !isShared {
+				logrus.Warningf("%q is not a shared mount, this could cause issues or missing mounts with rootless containers", m.Mountpoint)
 			}
 		}
 	}

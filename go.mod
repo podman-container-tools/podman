@@ -44,6 +44,7 @@ require (
 	github.com/moby/moby/api v1.57.0
 	github.com/moby/moby/client v0.6.3
 	github.com/moby/sys/capability v0.5.0
+	github.com/moby/sys/mountinfo v0.8.0
 	github.com/moby/sys/user v0.5.1
 	github.com/moby/term v0.5.2
 	github.com/nxadm/tail v1.4.11
@@ -141,7 +142,6 @@ require (
 	github.com/moby/go-archive v0.3.3 // indirect
 	github.com/moby/patternmatcher v0.6.1 // indirect
 	github.com/moby/sys/devices v0.1.1 // indirect
-	github.com/moby/sys/mountinfo v0.8.0 // indirect
 	github.com/moby/sys/sequential v0.7.0 // indirect
 	github.com/moby/sys/userns v0.2.1 // indirect
 	github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd // indirect
