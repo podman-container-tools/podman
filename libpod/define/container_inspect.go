@@ -481,6 +481,10 @@ type InspectContainerHostConfig struct {
 	// OOMScoreAdj is an adjustment that will be made to the container's OOM
 	// score.
 	OomScoreAdj int `json:"OomScoreAdj"`
+	// SchedPolicy is the scheduling policy requested for the container's
+	// process, e.g. "batch" or "ext".
+	// It is empty if no policy was requested.
+	SchedPolicy string `json:"SchedPolicy,omitempty"`
 	// PidMode represents the configuration of the container's PID
 	// namespace.
 	// Populated as follows:
