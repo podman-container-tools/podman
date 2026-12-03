@@ -376,6 +376,8 @@ container is using it. Implies --rm on the new container. The default is *false*
 
 @@option runtime.container
 
+@@option sched-policy
+
 @@option sdnotify
 
 @@option seccomp-policy

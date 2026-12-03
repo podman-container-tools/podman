@@ -348,6 +348,8 @@ the container when it exits. The default is **false**.
 
 @@option runtime.container
 
+@@option sched-policy
+
 @@option sdnotify
 
 @@option seccomp-policy

@@ -27,6 +27,7 @@ import (
 	"go.podman.io/podman/v6/pkg/domain/utils"
 	"go.podman.io/podman/v6/pkg/inspect"
 	"go.podman.io/podman/v6/pkg/signal"
+	"go.podman.io/podman/v6/pkg/specgen"
 	systemdDefine "go.podman.io/podman/v6/pkg/systemd/define"
 	"go.podman.io/podman/v6/pkg/util"
 )
@@ -1194,6 +1195,12 @@ func AutocompleteRestartOption(_ *cobra.Command, _ []string, _ string) ([]string
 		define.RestartPolicyOnFailure, define.RestartPolicyUnlessStopped,
 	}
 	return restartOptions, cobra.ShellCompDirectiveNoFileComp
+}
+
+// AutocompleteSchedPolicy - Autocomplete scheduling policy options for create and run command.
+// -> "other", "batch", "idle", "ext"
+func AutocompleteSchedPolicy(_ *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
+	return specgen.SchedPolicyValues, cobra.ShellCompDirectiveNoFileComp
 }
 
 // AutocompleteSecurityOption - Autocomplete security options options.
