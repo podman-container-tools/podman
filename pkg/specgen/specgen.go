@@ -590,6 +590,11 @@ type ContainerResourceConfig struct {
 	// processes to kill for the container's process.
 	// Optional.
 	OOMScoreAdj *int `json:"oom_score_adj,omitempty"`
+	// SchedPolicy is the scheduling policy of the container's process.
+	// Must be one of "other", "batch", "idle" or "ext".
+	// If empty, the policy is inherited from the OCI runtime.
+	// Optional.
+	SchedPolicy string `json:"sched_policy,omitempty"`
 	// Weight per cgroup per device, can override BlkioWeight
 	WeightDevice map[string]spec.LinuxWeightDevice `json:"weightDevice,omitempty"`
 	// IO read rate limit per cgroup per device, bytes per second
