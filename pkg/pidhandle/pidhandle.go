@@ -33,6 +33,12 @@ type PIDHandle interface {
 	KillProcessGroup(signal unix.Signal) error
 	// Returns true in case the process is still alive.
 	IsAlive() (bool, error)
+	// Waits for the process to exit, reaps it, and returns its exit code
+	// (128+signal if it was killed by a signal). The process must be a
+	// child of the caller, either directly or by having been reparented
+	// to it as a child subreaper (see the subreaper package); otherwise
+	// unix.ECHILD is returned.
+	Wait() (int, error)
 	// Returns a serialized representation of the PIDHandle.
 	// This string can be passed to NewPIDHandleFromString to recreate
 	// a PIDHandle that reliably refers to the same process as the original.
@@ -123,6 +129,35 @@ func (h *pidHandle) IsAlive() (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// Waits for the child process to exit and reaps it, returning its exit code.
+//
+// Unlike Kill, this needs no identity check: a child cannot have its PID
+// recycled until it has been reaped, and reaping is what this does.
+func (h *pidHandle) Wait() (int, error) {
+	if h.pidData == noSuchProcessID {
+		return -1, unix.ECHILD
+	}
+	var ws unix.WaitStatus
+	for {
+		_, err := unix.Wait4(h.pid, &ws, 0, nil)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, unix.EINTR) {
+			return -1, err
+		}
+	}
+	return exitCodeFromWaitStatus(ws), nil
+}
+
+// exitCodeFromWaitStatus converts a wait status into a shell-style exit code.
+func exitCodeFromWaitStatus(ws unix.WaitStatus) int {
+	if ws.Signaled() {
+		return 128 + int(ws.Signal())
+	}
+	return ws.ExitStatus()
 }
 
 // Returns a serialized representation of the PIDHandle.

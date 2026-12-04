@@ -3,6 +3,7 @@
 package libpod
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -139,6 +140,11 @@ func (r *MissingRuntime) ExecContainerHTTP(_ *Container, _ string, _ *ExecOption
 	_ *HTTPAttachStreams, _ <-chan bool, _ chan<- bool, _ <-chan bool, _ *resize.TerminalSize,
 ) (int, chan error, error) {
 	return -1, nil, r.printError()
+}
+
+// ExecContainerNoSession is not available as the runtime is missing
+func (r *MissingRuntime) ExecContainerNoSession(_ context.Context, _ *Container, _ string, _ *ExecOptions, _ *define.AttachStreams, _ <-chan resize.TerminalSize) (int, error) {
+	return -1, r.printError()
 }
 
 // ExecContainerDetached is not available as the runtime is missing
