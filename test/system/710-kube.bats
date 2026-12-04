@@ -251,4 +251,27 @@ metadata.name              | =  | ${pname}-job
     run_podman pod rm $pname
 }
 
+@test "podman kube generate - job backoffLimit" {
+    local cname=c-$(safename)
+
+    run_podman container create --name $cname --restart on-failure:3 $IMAGE false
+    run_podman kube generate --type job $cname
+
+    json=$(yaml2json <<<"$output")
+    jq . <<<"$json"
+
+    assert "$(jq -r .spec.template.spec.restartPolicy <<<"$json")" = "OnFailure" "restartPolicy"
+    assert "$(jq -r .spec.backoffLimit <<<"$json")" = "3" "backoffLimit"
+
+    # Round trip: play the generated job and check the restart policy is kept
+    local yaml=$PODMAN_TMPDIR/job.yaml
+    echo "$output" > $yaml
+    run_podman rm $cname
+    run_podman kube play $yaml
+    run_podman container inspect ${cname}-pod-job-pod-${cname} --format '{{.HostConfig.RestartPolicy.Name}}:{{.HostConfig.RestartPolicy.MaximumRetryCount}}'
+    assert "$output" = "on-failure:3" "restart policy after kube play"
+
+    run_podman kube down $yaml
+}
+
 # vim: filetype=sh
