@@ -33,6 +33,10 @@ func SpecGenToOCI(ctx context.Context, s *specgen.SpecGenerator, rt *libpod.Runt
 		return nil, fmt.Errorf("unsupported image OS: %s", imageOs)
 	}
 
+	if s.SchedPolicy != "" {
+		return nil, fmt.Errorf("setting the scheduling policy is not supported on FreeBSD: %w", define.ErrInvalidArg)
+	}
+
 	g, err := generate.New(imageOs)
 	if err != nil {
 		return nil, err

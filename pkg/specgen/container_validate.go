@@ -16,6 +16,8 @@ var (
 	SystemDValues = []string{"true", "false", "always"}
 	// ImageVolumeModeValues describes the only values that ImageVolumeMode can be
 	ImageVolumeModeValues = []string{"ignore", define.TypeTmpfs, "anonymous"}
+	// SchedPolicyValues describes the only values that SchedPolicy can be
+	SchedPolicyValues = []string{"other", "batch", "idle", "ext"}
 )
 
 func exclusiveOptions(opt1, opt2 string) error {
@@ -93,6 +95,15 @@ func (s *SpecGenerator) Validate() error {
 	}
 	if len(s.SeccompProfilePath) > 0 && len(s.SeccompProfile) > 0 {
 		return exclusiveOptions("SeccompProfilePath", "SeccompProfile")
+	}
+
+	//
+	// ContainerResourceConfig
+	//
+	// schedpolicy must be one of other, batch, idle, or ext if given
+	if len(s.SchedPolicy) > 0 && !slices.Contains(SchedPolicyValues, strings.ToLower(s.SchedPolicy)) {
+		return fmt.Errorf("invalid scheduling policy %q, value must be one of %s: %w",
+			s.SchedPolicy, strings.Join(SchedPolicyValues, ", "), ErrInvalidSpecConfig)
 	}
 
 	//
