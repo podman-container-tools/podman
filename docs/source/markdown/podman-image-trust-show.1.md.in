@@ -44,6 +44,25 @@ Require a sigstore signature ("sigstoreSigned").
 Trust may be updated using the command **podman image trust set** for an existing trust scope.
 
 ## OPTIONS
+#### **--format**=*format*
+
+Change the default output format.  This can be of a supported type like 'json'
+or a Go template.  `--format json` produces the same output as `--json`, and
+`--format` cannot be used together with `--json` or `--raw`.
+
+Valid placeholders for the Go template are listed below:
+
+| **Placeholder** | **Description**                                                                                                  |
+|-----------------|------------------------------------------------------------------------------------------------------------------|
+| .GPGId          | GPG key identities, or `N/A` for `sigstoreSigned`                                                                |
+| .Name           | `* (default)` for the default entry, otherwise the registry or repository scope                                  |
+| .RepoName       | `default` for the default entry, otherwise the registry or repository scope                                      |
+| .SignatureStore | Sigstore or lookaside URL, if configured                                                                         |
+| .Transport      | `all` for the default entry, `repository` for the docker transport, otherwise the transport name from policy.json |
+| .Type           | Trust type: `accept`, `reject`, `signed`, or `sigstoreSigned`                                                    |
+
+With the `table` prefix, `.Name` and `.RepoName` both use the column header `NAME`.
+
 #### **--help**, **-h**
   Print usage statement.
 
@@ -162,6 +181,18 @@ $ podman image trust show --json
     "type": "accept"
   }
 ]
+```
+
+Display trust as a custom table:
+```
+$ podman image trust show --format "table {{.Transport}} {{.Name}} {{.Type}}"
+TRANSPORT      NAME                        TYPE
+all            * (default)                 reject
+repository     docker.io                   reject
+repository     docker.io/library           accept
+repository     registry.access.redhat.com  signed
+repository     registry.redhat.io          signed
+docker-daemon                              accept
 ```
 
 ## SEE ALSO

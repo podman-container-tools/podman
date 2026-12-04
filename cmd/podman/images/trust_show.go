@@ -1,6 +1,7 @@
 package images
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -27,7 +28,21 @@ var (
 	}
 )
 
-var showTrustOptions entities.ShowTrustOptions
+var (
+	showTrustOptions entities.ShowTrustOptions
+	showFormat       string
+)
+
+// trustReporter lists the fields that --format offers for completion and
+// table headers. Keys is left out because 'image trust show' never fills it.
+type trustReporter struct {
+	Transport      string
+	Name           string
+	RepoName       string
+	Type           string
+	GPGId          string
+	SignatureStore string
+}
 
 func init() {
 	registry.Commands = append(registry.Commands, registry.CliCommand{
@@ -41,21 +56,31 @@ func init() {
 	showFlags.BoolVar(&showTrustOptions.Raw, "raw", false, "Output raw policy file")
 	showFlags.StringVar(&showTrustOptions.RegistryPath, "registrypath", "", "")
 	showFlags.BoolVarP(&noHeading, "noheading", "n", false, "Do not print column headings")
+	showFlags.StringVar(&showFormat, "format", "", "Change the output format to JSON or a Go template")
+	_ = showTrustCommand.RegisterFlagCompletionFunc("format", common.AutocompleteFormat(&trustReporter{}))
 	_ = showFlags.MarkHidden("registrypath")
 }
 
 func showTrust(cmd *cobra.Command, args []string) error {
-	trust, err := registry.ImageEngine().ShowTrust(cmd.Context(), args, showTrustOptions)
+	formatSet := cmd.Flags().Changed("format")
+	if formatSet && showTrustOptions.JSON {
+		return errors.New("format and json flags cannot be used together")
+	}
+	if formatSet && showTrustOptions.Raw {
+		return errors.New("format and raw flags cannot be used together")
+	}
+
+	trustReport, err := registry.ImageEngine().ShowTrust(cmd.Context(), args, showTrustOptions)
 	if err != nil {
 		return err
 	}
 
 	switch {
 	case showTrustOptions.Raw:
-		fmt.Println(string(trust.Raw))
+		fmt.Println(string(trustReport.Raw))
 		return nil
-	case showTrustOptions.JSON:
-		b, err := json.MarshalIndent(trust.Policies, "", "  ")
+	case showTrustOptions.JSON || (formatSet && report.IsJSON(showFormat)):
+		b, err := json.MarshalIndent(trustReport.Policies, "", "  ")
 		if err != nil {
 			return err
 		}
@@ -65,22 +90,26 @@ func showTrust(cmd *cobra.Command, args []string) error {
 	rpt := report.New(os.Stdout, cmd.Name())
 	defer rpt.Flush()
 
-	hdrs := report.Headers(imageReporter{}, map[string]string{
+	hdrs := report.Headers(trustReporter{}, map[string]string{
 		"Transport":      "Transport",
 		"RepoName":       "Name",
 		"Type":           "Type",
 		"GPGId":          "Id",
 		"SignatureStore": "Store",
 	})
-	rpt, err = rpt.Parse(report.OriginPodman,
-		"{{range . }}{{.Transport}}\t{{.RepoName}}\t{{.Type}}\t{{.GPGId}}\t{{.SignatureStore}}\n{{end -}}")
+	if formatSet {
+		rpt, err = rpt.Parse(report.OriginUser, showFormat)
+	} else {
+		rpt, err = rpt.Parse(report.OriginPodman,
+			"{{range . }}{{.Transport}}\t{{.RepoName}}\t{{.Type}}\t{{.GPGId}}\t{{.SignatureStore}}\n{{end -}}")
+	}
 	if err != nil {
 		return err
 	}
-	if !noHeading {
+	if rpt.RenderHeaders && !noHeading {
 		if err := rpt.Execute(hdrs); err != nil {
 			return err
 		}
 	}
-	return rpt.Execute(trust.Policies)
+	return rpt.Execute(trustReport.Policies)
 }

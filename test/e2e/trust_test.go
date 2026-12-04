@@ -93,4 +93,57 @@ var _ = Describe("Podman trust", Ordered, func() {
 		Expect(session.OutputToString()).To(BeValidJSON())
 		Expect(string(session.Out.Contents())).To(Equal(string(contents) + "\n"))
 	})
+
+	// trustShowArgs builds "image trust show" args that use the test policy and registry dir.
+	trustShowArgs := func(extra ...string) []string {
+		args := []string{"image", "trust", "show", "--signature-policy", filepath.Join(INTEGRATION_ROOT, "test/policy.json"), "--registrypath", filepath.Join(INTEGRATION_ROOT, "test")}
+		return append(args, extra...)
+	}
+
+	It("podman image trust show --format with Go template", func() {
+		session := podmanTest.PodmanExitCleanly(trustShowArgs("--format", "{{.Type}}")...)
+		Expect(session.OutputToStringArray()).To(ConsistOf("accept", "reject", "signed"))
+	})
+
+	It("podman image trust show --format json matches --json", func() {
+		formatSession := podmanTest.PodmanExitCleanly(trustShowArgs("--format", "json")...)
+		jsonSession := podmanTest.PodmanExitCleanly(trustShowArgs("--json")...)
+		Expect(formatSession.OutputToString()).To(Equal(jsonSession.OutputToString()))
+	})
+
+	It("podman image trust show --format table prints headers", func() {
+		session := podmanTest.PodmanExitCleanly(trustShowArgs("--format", "table {{.Transport}} {{.RepoName}}")...)
+		Expect(session.OutputToStringArray()).To(HaveLen(4))
+		Expect(session.OutputToStringArray()[0]).To(MatchRegexp(`^TRANSPORT\s+NAME\s*$`))
+	})
+
+	It("podman image trust show --format table with -n omits headers", func() {
+		session := podmanTest.PodmanExitCleanly(trustShowArgs("-n", "--format", "table {{.Transport}} {{.RepoName}}")...)
+		Expect(session.OutputToStringArray()).To(HaveLen(3))
+		Expect(session.OutputToString()).NotTo(ContainSubstring("TRANSPORT"))
+	})
+
+	It("podman image trust show --format with --json fails", func() {
+		session := podmanTest.Podman(trustShowArgs("--format", "{{.Type}}", "--json"))
+		session.WaitWithDefaultTimeout()
+		Expect(session).To(ExitWithError(125, "format and json flags cannot be used together"))
+	})
+
+	It("podman image trust show --format with --raw fails", func() {
+		session := podmanTest.Podman(trustShowArgs("--format", "{{.Type}}", "--raw"))
+		session.WaitWithDefaultTimeout()
+		Expect(session).To(ExitWithError(125, "format and raw flags cannot be used together"))
+	})
+
+	It("podman image trust show --format with unknown field fails", func() {
+		session := podmanTest.Podman(trustShowArgs("--format", "{{.NoSuchField}}"))
+		session.WaitWithDefaultTimeout()
+		Expect(session).To(ExitWithError(125, "can't evaluate field NoSuchField"))
+	})
+
+	It("podman image trust show --format with invalid template fails", func() {
+		session := podmanTest.Podman(trustShowArgs("--format", "{{nosuchfunc}}"))
+		session.WaitWithDefaultTimeout()
+		Expect(session).To(ExitWithError(125, `function "nosuchfunc" not defined`))
+	})
 })
