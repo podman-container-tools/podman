@@ -1704,27 +1704,18 @@ USER test1`
 		for _, tt := range tests {
 			target := []string{}
 			if tt.pod {
-				session := podmanTest.Podman([]string{"pod", "create", "--restart", tt.restart[0], tt.name})
-				session.WaitWithDefaultTimeout()
-				Expect(session).Should(ExitCleanly())
-
-				session = podmanTest.Podman([]string{"create", "--pod", tt.name, CITEST_IMAGE, "top"})
-				session.WaitWithDefaultTimeout()
-				Expect(session).Should(ExitCleanly())
+				podmanTest.PodmanExitCleanly("pod", "create", "--restart", tt.restart[0], tt.name)
+				podmanTest.PodmanExitCleanly("create", "--pod", tt.name, CITEST_IMAGE, "top")
 				target = append(target, tt.name)
 			} else {
 				for i, restart := range tt.restart {
 					ctrName := tt.name + strconv.Itoa(i)
-					session := podmanTest.Podman([]string{"create", "--name", ctrName, "--restart", restart, CITEST_IMAGE, "top"})
-					session.WaitWithDefaultTimeout()
-					Expect(session).Should(ExitCleanly())
+					podmanTest.PodmanExitCleanly("create", "--name", ctrName, "--restart", restart, CITEST_IMAGE, "top")
 					target = append(target, ctrName)
 				}
 			}
 
-			kube := podmanTest.Podman(append([]string{"kube", "generate", "--type", "job"}, target...))
-			kube.WaitWithDefaultTimeout()
-			Expect(kube).Should(ExitCleanly())
+			kube := podmanTest.PodmanExitCleanly(append([]string{"kube", "generate", "--type", "job"}, target...)...)
 
 			job := new(v1.Job)
 			Expect(yaml.Unmarshal(kube.Out.Contents(), job)).To(Succeed(), tt.name)

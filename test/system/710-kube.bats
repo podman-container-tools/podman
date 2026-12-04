@@ -268,8 +268,7 @@ metadata.name              | =  | ${pname}-job
     echo "$output" > $yaml
     run_podman rm $cname
     run_podman kube play $yaml
-    local played=${lines[3]}
-    run_podman container inspect $played --format '{{.HostConfig.RestartPolicy.Name}}:{{.HostConfig.RestartPolicy.MaximumRetryCount}}'
+    run_podman container inspect ${cname}-pod-job-pod-${cname} --format '{{.HostConfig.RestartPolicy.Name}}:{{.HostConfig.RestartPolicy.MaximumRetryCount}}'
     assert "$output" = "on-failure:3" "restart policy after kube play"
 
     run_podman kube down $yaml

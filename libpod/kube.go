@@ -114,7 +114,8 @@ func (p *Pod) GenerateForKube(ctx context.Context, getService, podmanOnly bool) 
 }
 
 // KubeRestartRetries returns the restart retries used for the backoffLimit of a generated Job:
-// the pod's own count when pod is set, else the count of the first container. Zero means no limit.
+// the pod's own count when pod is set, else the count of the first non-init container, matching the
+// restart policy. Zero means no limit.
 func KubeRestartRetries(pod *Pod, ctrs []*Container) uint {
 	if pod != nil {
 		if pod.config.RestartRetries == nil {
@@ -122,8 +123,10 @@ func KubeRestartRetries(pod *Pod, ctrs []*Container) uint {
 		}
 		return *pod.config.RestartRetries
 	}
-	if len(ctrs) > 0 {
-		return ctrs[0].config.RestartRetries
+	for _, ctr := range ctrs {
+		if !ctr.IsInitCtr() {
+			return ctr.config.RestartRetries
+		}
 	}
 	return 0
 }
