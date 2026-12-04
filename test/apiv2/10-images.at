@@ -194,6 +194,20 @@ t GET "/v1.49/images/${arm64_iid:0:12}/json?platform=$platform_amd64" 404
 t GET "/v1.49/images/$arm64_iid/json?platform=%7B%22os%22%3A%22linux%22%2C%22architecture%22%3A%22arm64%22%2C%22variant%22%3A%22v8%22%7D" 200
 t GET "/v1.49/images/$arm64_iid/json?platform=%7B%22os%22%3A%22linux%22%2C%22architecture%22%3A%22arm64%22%2C%22variant%22%3A%22v9%22%7D" 404
 
+# image history platform, added in API v1.48
+t GET "/v1.48/images/testimage:20221018/history?platform=$platform_arm64" 200 \
+  .[0].Id=sha256:$arm64_iid
+t GET "/v1.48/images/testimage:20221018/history?platform=$platform_amd64" 404 \
+  .cause~".*its platform (linux/arm64/v8) does not match the specified platform (linux/amd64)"
+t GET "/v1.48/images/$arm64_iid/history?platform=$platform_amd64" 404
+t GET "/v1.48/images/testimage:20221018/history?platform=%7B%22os%22%3A%22linux%22%7D" 400 \
+  .cause="both OS and Architecture must be provided"
+# older API versions and the libpod endpoint ignore it
+t GET "/v1.47/images/testimage:20221018/history?platform=$platform_amd64" 200 \
+  .[0].Id=sha256:$arm64_iid
+t GET "libpod/images/testimage:20221018/history?platform=$platform_amd64" 200 \
+  .[0].Id=$arm64_iid
+
 # platform picks the right instance of a local manifest list
 img_amd64=$(printf 'FROM scratch\nLABEL platformtest=amd64\n' | $PODMAN_BIN --root $WORKDIR/server_root build -q --platform linux/amd64 -)
 img_arm64=$(printf 'FROM scratch\nLABEL platformtest=arm64\n' | $PODMAN_BIN --root $WORKDIR/server_root build -q --platform linux/arm64 -)
@@ -206,6 +220,10 @@ t GET "/v1.49/images/platformlist/json?platform=$platform_amd64" 200 \
 t GET "/v1.49/images/platformlist/json?platform=$platform_arm64" 200 \
   .Architecture=arm64 \
   .Id=sha256:$img_arm64
+t GET "/v1.48/images/platformlist/history?platform=$platform_amd64" 200 \
+  .[0].CreatedBy~".*platformtest=amd64"
+t GET "/v1.48/images/platformlist/history?platform=$platform_arm64" 200 \
+  .[0].CreatedBy~".*platformtest=arm64"
 podman manifest rm platformlist
 podman rmi $img_amd64 $img_arm64
 

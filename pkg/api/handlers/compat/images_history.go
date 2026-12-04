@@ -6,14 +6,11 @@ import (
 	"fmt"
 	"net/http"
 
-	"go.podman.io/podman/v6/libpod"
 	"go.podman.io/podman/v6/pkg/api/handlers"
 	"go.podman.io/podman/v6/pkg/api/handlers/utils"
-	api "go.podman.io/podman/v6/pkg/api/types"
 )
 
 func HistoryImage(w http.ResponseWriter, r *http.Request) {
-	runtime := r.Context().Value(api.RuntimeKey).(*libpod.Runtime)
 	name := utils.GetName(r)
 
 	possiblyNormalizedName, err := utils.NormalizeToDockerHub(r, name)
@@ -22,9 +19,11 @@ func HistoryImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	newImage, _, err := runtime.LibimageRuntime().LookupImage(possiblyNormalizedName, nil)
-	if err != nil {
+	// platform was added to image history in API v1.48
+	newImage := lookupImageForPlatform(w, r, name, possiblyNormalizedName, ">=1.48.0", func(err error) {
 		utils.ImageNotFound(w, possiblyNormalizedName, fmt.Errorf("failed to find image %s: %w", possiblyNormalizedName, err))
+	})
+	if newImage == nil {
 		return
 	}
 	history, err := newImage.History(r.Context())
