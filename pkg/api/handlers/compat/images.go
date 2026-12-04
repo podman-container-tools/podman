@@ -336,69 +336,15 @@ func GetImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	query := struct {
-		Platform string `schema:"platform"`
-	}{}
-	if err := utils.GetDecoder(r).Decode(&query, r.URL.Query()); err != nil {
-		utils.Error(w, http.StatusBadRequest, fmt.Errorf("failed to parse parameters for %s: %w", r.URL.String(), err))
-		return
-	}
-
-	var lookupOptions *libimage.LookupImageOptions
-	var wantPlatform imageSpec.Platform
-	_, versionErr := utils.SupportedVersion(r, ">=1.49.0")
-	// platform was added in API v1.49
-	if query.Platform != "" && (versionErr == nil || errors.Is(versionErr, apiutil.ErrVersionNotGiven)) {
-		var platform imageSpec.Platform
-		if err := json.Unmarshal([]byte(query.Platform), &platform); err != nil {
-			utils.Error(w, http.StatusBadRequest, fmt.Errorf("failed to parse platform: %w", err))
-			return
-		}
-		if platform.OS == "" || platform.Architecture == "" {
-			utils.Error(w, http.StatusBadRequest, errors.New("both OS and Architecture must be provided"))
-			return
-		}
-		wantPlatform, err = platforms.Parse(lplatform.ToString(platform.OS, platform.Architecture, platform.Variant))
-		if err != nil {
-			utils.Error(w, http.StatusBadRequest, fmt.Errorf("failed to parse platform: %w", err))
-			return
-		}
-		lookupOptions = &libimage.LookupImageOptions{
-			OS:           platform.OS,
-			Architecture: platform.Architecture,
-			Variant:      platform.Variant,
-		}
-	}
-
-	runtime := r.Context().Value(api.RuntimeKey).(*libpod.Runtime)
-	newImage, resolvedName, err := runtime.LibimageRuntime().LookupImage(possiblyNormalizedName, lookupOptions)
-	if err != nil {
-		// the image may exist for another platform
-		if lookupOptions != nil && errors.Is(err, storage.ErrImageUnknown) {
-			if img, _, lookupErr := runtime.LibimageRuntime().LookupImage(possiblyNormalizedName, nil); lookupErr == nil {
-				if gotPlatform, platformErr := imagePlatform(r.Context(), runtime, img); platformErr == nil {
-					utils.Error(w, http.StatusNotFound, platformMismatchError(name, gotPlatform, wantPlatform))
-					return
-				}
-			}
-		}
+	// platform was added to image inspect in API v1.49
+	newImage := lookupImageForPlatform(w, r, name, possiblyNormalizedName, ">=1.49.0", func(err error) {
 		// Here we need to fiddle with the error message because docker-py is looking for "No
 		// such image" to determine on how to raise the correct exception.
 		errMsg := strings.ReplaceAll(err.Error(), "image not known", "No such image")
 		utils.Error(w, http.StatusNotFound, fmt.Errorf("failed to find image %s: %s", name, errMsg))
+	})
+	if newImage == nil {
 		return
-	}
-	// libimage skips the platform check when the image is looked up by ID
-	if lookupOptions != nil && strings.HasPrefix(newImage.ID(), strings.TrimPrefix(resolvedName, "sha256:")) {
-		gotPlatform, err := imagePlatform(r.Context(), runtime, newImage)
-		if err != nil {
-			utils.InternalServerError(w, err)
-			return
-		}
-		if !platforms.NewMatcher(wantPlatform).Match(gotPlatform) {
-			utils.Error(w, http.StatusNotFound, platformMismatchError(name, gotPlatform, wantPlatform))
-			return
-		}
 	}
 	inspect, err := imageDataToImageInspect(r.Context(), newImage, r)
 	if err != nil {
@@ -427,6 +373,75 @@ func formatImageInspectResponse(r *http.Request, inspect *handlers.ImageInspect)
 		}
 	}
 	return inspect
+}
+
+// lookupImageForPlatform looks up an image for a compat endpoint and honors the
+// JSON-encoded OCI platform query parameter when the API version matches
+// minVersion. On failure it writes the response and returns nil; notFound
+// writes the endpoint's own 404 for an image that does not exist at all.
+func lookupImageForPlatform(w http.ResponseWriter, r *http.Request, name, possiblyNormalizedName, minVersion string, notFound func(error)) *libimage.Image {
+	query := struct {
+		Platform string `schema:"platform"`
+	}{}
+	if err := utils.GetDecoder(r).Decode(&query, r.URL.Query()); err != nil {
+		utils.Error(w, http.StatusBadRequest, fmt.Errorf("failed to parse parameters for %s: %w", r.URL.String(), err))
+		return nil
+	}
+
+	var lookupOptions *libimage.LookupImageOptions
+	var wantPlatform imageSpec.Platform
+	_, versionErr := utils.SupportedVersion(r, minVersion)
+	if query.Platform != "" && !utils.IsLibpodRequest(r) && (versionErr == nil || errors.Is(versionErr, apiutil.ErrVersionNotGiven)) {
+		var platform imageSpec.Platform
+		if err := json.Unmarshal([]byte(query.Platform), &platform); err != nil {
+			utils.Error(w, http.StatusBadRequest, fmt.Errorf("failed to parse platform: %w", err))
+			return nil
+		}
+		if platform.OS == "" || platform.Architecture == "" {
+			utils.Error(w, http.StatusBadRequest, errors.New("both OS and Architecture must be provided"))
+			return nil
+		}
+		var err error
+		wantPlatform, err = platforms.Parse(lplatform.ToString(platform.OS, platform.Architecture, platform.Variant))
+		if err != nil {
+			utils.Error(w, http.StatusBadRequest, fmt.Errorf("failed to parse platform: %w", err))
+			return nil
+		}
+		lookupOptions = &libimage.LookupImageOptions{
+			OS:           platform.OS,
+			Architecture: platform.Architecture,
+			Variant:      platform.Variant,
+		}
+	}
+
+	runtime := r.Context().Value(api.RuntimeKey).(*libpod.Runtime)
+	newImage, resolvedName, err := runtime.LibimageRuntime().LookupImage(possiblyNormalizedName, lookupOptions)
+	if err != nil {
+		// the image may exist for another platform
+		if lookupOptions != nil && errors.Is(err, storage.ErrImageUnknown) {
+			if img, _, lookupErr := runtime.LibimageRuntime().LookupImage(possiblyNormalizedName, nil); lookupErr == nil {
+				if gotPlatform, platformErr := imagePlatform(r.Context(), runtime, img); platformErr == nil {
+					utils.Error(w, http.StatusNotFound, platformMismatchError(name, gotPlatform, wantPlatform))
+					return nil
+				}
+			}
+		}
+		notFound(err)
+		return nil
+	}
+	// libimage skips the platform check when the image is looked up by ID
+	if lookupOptions != nil && strings.HasPrefix(newImage.ID(), strings.TrimPrefix(resolvedName, "sha256:")) {
+		gotPlatform, err := imagePlatform(r.Context(), runtime, newImage)
+		if err != nil {
+			utils.InternalServerError(w, err)
+			return nil
+		}
+		if !platforms.NewMatcher(wantPlatform).Match(gotPlatform) {
+			utils.Error(w, http.StatusNotFound, platformMismatchError(name, gotPlatform, wantPlatform))
+			return nil
+		}
+	}
+	return newImage
 }
 
 func platformMismatchError(name string, got, want imageSpec.Platform) error {
