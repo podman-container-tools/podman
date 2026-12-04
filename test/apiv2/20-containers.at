@@ -1277,3 +1277,23 @@ t GET containers/$cid/json 200 \
   .HostConfig.PortBindings[\"8080/tcp\"]\|length=1 \
   .HostConfig.PortBindings[\"53/udp\"]\|length=1
 t DELETE containers/$cid 204
+
+# Image volumes with compat api
+img_vol_name=image_vol
+img_vol_body="{\"Mounts\":[{\"Type\":\"image\",\"Source\":\"$IMAGE\",\"Target\":\"/vol\",\"ImageOptions\":{\"Subpath\":\"/home/podman\"}}]}"
+t POST /v1.45/containers/create?name=$img_vol_name \
+  Image=$IMAGE \
+  Cmd='["top"]' \
+  HostConfig="$img_vol_body" \
+  201
+cid=$(jq -r '.Id' <<<"$output")
+t POST   libpod/containers/${cid}/start 204
+t GET containers/$img_vol_name/json 200 .State.Status="running"
+image_vol_tmpd=$(mktemp -d podman-apiv2-test.imagevolumes.XXXXXXXX)
+# Verify subpath is correct - we mounted /home/podman, which includes testimage-id. this matches the tag..
+echo '{ "AttachStdout":true,"Cmd":["cat", "/vol/testimage-id"]}' >${image_vol_tmpd}/exec.json
+t POST containers/$img_vol_name/exec ${image_vol_tmpd}/exec.json 201 .Id~[0-9a-f]\\{64\\}
+eid=$(jq -r '.Id' <<<"$output")
+t POST exec/$eid/start 200
+like "$(tr -d \\0 < $WORKDIR/curl.result.out)" ".*${PODMAN_TEST_IMAGE_TAG}$" "/vol/testimage-id existed"
+t DELETE containers/$cid?force=true 204
