@@ -1,25 +1,6 @@
 package decor
 
-// OnCondition applies decorator only if a condition is true.
-//
-//	`decorator` Decorator
-//
-//	`cond` bool
-func OnCondition(decorator Decorator, cond bool) Decorator {
-	return Conditional(cond, decorator, nil)
-}
-
-// OnPredicate applies decorator only if a predicate evaluates to true.
-//
-//	`decorator` Decorator
-//
-//	`predicate` func() bool
-func OnPredicate(decorator Decorator, predicate func() bool) Decorator {
-	return Predicative(predicate, decorator, nil)
-}
-
-// Conditional returns decorator `a` if condition is true, otherwise
-// decorator `b`.
+// Conditional if cond is true returns decorator a otherwise b.
 //
 //	`cond` bool
 //
@@ -29,23 +10,23 @@ func OnPredicate(decorator Decorator, predicate func() bool) Decorator {
 func Conditional(cond bool, a, b Decorator) Decorator {
 	if cond {
 		return a
-	} else {
-		return b
 	}
+	return b
 }
 
-// Predicative returns decorator `a` if predicate evaluates to true,
-// otherwise decorator `b`.
+// ConditionalLazy if condition is true calls a otherwise b.
 //
-//	`predicate` func() bool
+//	`cond` bool
 //
-//	`a` Decorator
+//	`a` func() Decorator
 //
-//	`b` Decorator
-func Predicative(predicate func() bool, a, b Decorator) Decorator {
-	if predicate() {
-		return a
-	} else {
-		return b
+//	`b` func() Decorator
+func ConditionalLazy(cond bool, a, b func() Decorator) Decorator {
+	switch {
+	case cond && a != nil:
+		return a()
+	case !cond && b != nil:
+		return b()
 	}
+	return nil
 }
