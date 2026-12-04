@@ -23,6 +23,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"go.podman.io/image/v5/docker/reference"
 	"go.podman.io/image/v5/internal/blobinfocache"
+	"go.podman.io/image/v5/internal/digests"
 	"go.podman.io/image/v5/internal/imagedestination/impl"
 	"go.podman.io/image/v5/internal/imagedestination/stubs"
 	"go.podman.io/image/v5/internal/iolimits"
@@ -136,6 +137,10 @@ func (c *sizeCounter) Write(p []byte) (n int, err error) {
 // to any other readers for download using the supplied digest.
 // If stream.Read() at any time, ESPECIALLY at end of input, returns an error, PutBlobWithOptions MUST 1) fail, and 2) delete any data stored so far.
 func (d *dockerImageDestination) PutBlobWithOptions(ctx context.Context, stream io.Reader, inputInfo types.BlobInfo, options private.PutBlobOptions) (private.UploadedBlob, error) {
+	if _, err := options.Digests.Choose(digests.Situation{Preexisting: digest.Canonical.FromBytes(nil), CannotChangeAlgorithmReason: "transport does not implement PutBlobWithOptions.Digests yet"}); err != nil {
+		return private.UploadedBlob{}, err
+	}
+
 	// If requested, precompute the blob digest to prevent uploading layers that already exist on the registry.
 	// This functionality is particularly useful when BlobInfoCache has not been populated with compressed digests,
 	// the source blob is uncompressed, and the destination blob is being compressed "on the fly".
@@ -462,15 +467,7 @@ func (d *dockerImageDestination) TryReusingBlobWithOptions(ctx context.Context, 
 // but may accept a different manifest type, the returned error must be an ManifestTypeRejectedError.
 func (d *dockerImageDestination) PutManifest(ctx context.Context, m []byte, instanceDigest *digest.Digest) error {
 	var refTail string
-	// If d.ref.isUnknownDigest=true, then we push without a tag, so get the
-	// digest that will be used
-	if d.ref.isUnknownDigest {
-		digest, err := manifest.Digest(m)
-		if err != nil {
-			return err
-		}
-		refTail = digest.String()
-	} else if instanceDigest != nil {
+	if instanceDigest != nil {
 		// If the instanceDigest is provided, then use it as the refTail, because the reference,
 		// whether it includes a tag or a digest, refers to the list as a whole, and not this
 		// particular instance.
@@ -496,11 +493,15 @@ func (d *dockerImageDestination) PutManifest(ctx context.Context, m []byte, inst
 			return err
 		}
 		d.manifestDigest = digest
-		// The refTail should be either a digest (which we expect to match the value we just
-		// computed) or a tag name.
-		refTail, err = d.ref.tagOrDigest()
-		if err != nil {
-			return err
+		if d.ref.isUnknownDigest {
+			refTail = digest.String()
+		} else {
+			// The refTail should be either a digest (which we expect to match the value we just
+			// computed) or a tag name.
+			refTail, err = d.ref.tagOrDigest()
+			if err != nil {
+				return err
+			}
 		}
 	}
 
@@ -705,6 +706,11 @@ func (d *dockerImageDestination) putSignaturesToSigstoreAttachments(ctx context.
 		return errors.New("writing sigstore attachments is disabled by configuration")
 	}
 
+	digestOptions, err := digests.CanonicalDefault().WithDefault(digest.Canonical) // FIXME: This is bad and redundant, but we ultimately want the choice to be provided by the caller; and this way it shows up on audit searches for digest.Canonical.
+	if err != nil {
+		return err
+	}
+
 	ociManifest, err := d.c.getSigstoreAttachmentManifest(ctx, d.ref, manifestDigest)
 	if err != nil {
 		return err
@@ -758,6 +764,7 @@ func (d *dockerImageDestination) putSignaturesToSigstoreAttachments(ctx context.
 		sigDesc, err := d.putBlobBytesAsOCI(ctx, payloadBlob, mimeType, private.PutBlobOptions{
 			Cache:      none.NoCache,
 			IsConfig:   false,
+			Digests:    digestOptions,
 			EmptyLayer: false,
 			LayerIndex: nil,
 		})
@@ -779,6 +786,7 @@ func (d *dockerImageDestination) putSignaturesToSigstoreAttachments(ctx context.
 	configDesc, err := d.putBlobBytesAsOCI(ctx, configBlob, imgspecv1.MediaTypeImageConfig, private.PutBlobOptions{
 		Cache:      none.NoCache,
 		IsConfig:   true,
+		Digests:    digestOptions,
 		EmptyLayer: false,
 		LayerIndex: nil,
 	})

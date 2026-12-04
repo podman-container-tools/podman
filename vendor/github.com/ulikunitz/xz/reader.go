@@ -22,21 +22,29 @@ import (
 // SingleStream parameter requests the reader to assume that the
 // underlying stream contains only a single stream.
 type ReaderConfig struct {
+	// DictCap limits the dictionary size declared by each XZ block.
+	// Zero selects a 128 MiB limit. Larger dictionaries require an explicit
+	// limit; the limit applies to the size encoded in the block header,
+	// which may be rounded up from the writer's dictionary capacity.
+	// If a block exceeds the limit, Read returns an *lzma.ErrDictSize.
 	DictCap      int
 	SingleStream bool
 }
 
-// Verify checks the reader parameters for Validity. Zero values will be
-// replaced by default values.
+func (c *ReaderConfig) fill() {
+	if c.DictCap == 0 {
+		c.DictCap = 128 * 1024 * 1024
+	}
+}
+
+// Verify checks the reader parameters for validity without changing them.
+// Zero values are valid and select the defaults.
 func (c *ReaderConfig) Verify() error {
 	if c == nil {
 		return errors.New("xz: reader parameters are nil")
 	}
 	lc := lzma.Reader2Config{DictCap: c.DictCap}
-	if err := lc.Verify(); err != nil {
-		return err
-	}
-	return nil
+	return lc.Verify()
 }
 
 // Reader supports the reading of one or multiple xz streams.
@@ -69,6 +77,7 @@ func NewReader(xz io.Reader) (r *Reader, err error) {
 // able to process multiple streams and padding unless a SingleStream
 // has been set in the reader configuration c.
 func (c ReaderConfig) NewReader(xz io.Reader) (r *Reader, err error) {
+	c.fill()
 	if err = c.Verify(); err != nil {
 		return nil, err
 	}
@@ -130,6 +139,7 @@ func (c ReaderConfig) newStreamReader(xz io.Reader) (r *streamReader, err error)
 	if err = c.Verify(); err != nil {
 		return nil, err
 	}
+	c.fill()
 	data := make([]byte, HeaderLen)
 	if _, err := io.ReadFull(xz, data[:4]); err != nil {
 		return nil, err

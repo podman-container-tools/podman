@@ -82,6 +82,10 @@
 
 ## Log
 
+## 2026-11-29
+
+New release v0.5.18 fixing resource consumption vulnerabilities.
+
 ## 2026-09-19
 
 Includes a fix for lzma.breader handling 0, nil Reader returns correctly.

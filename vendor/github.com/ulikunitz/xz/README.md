@@ -75,9 +75,15 @@ To decompress it use the following command.
 
     $ gxz -d bigfile.xz
 
+For XZ decompression, gxz uses the reader's default dictionary limit.
+
 ## Security & Vulnerabilities
 
 The security policy is documented in [SECURITY.md](SECURITY.md). 
+
+The xz reader limits each block's declared dictionary size to 128 MiB by
+default. Set `ReaderConfig.DictCap` to allow a larger dictionary or enforce
+a smaller limit. This limit does not bound the total decompressed output.
 
 The software is not affected by the supply chain attack on the original xz
 implementation, [CVE-2024-3094](https://nvd.nist.gov/vuln/detail/CVE-2024-3094).
