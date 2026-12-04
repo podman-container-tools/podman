@@ -148,30 +148,6 @@ func ContainerOptional(option ContainerOption, cond bool) ContainerOption {
 	return nil
 }
 
-// ContainerOptOn will return provided option only when predicate evaluates to true.
-func ContainerOptOn(option ContainerOption, predicate func() bool) ContainerOption {
-	if predicate() {
-		return option
-	}
-	return nil
-}
-
-// ContainerFuncOptional will call option and return its value only when cond is true.
-func ContainerFuncOptional(option func() ContainerOption, cond bool) ContainerOption {
-	if cond {
-		return option()
-	}
-	return nil
-}
-
-// ContainerFuncOptOn will call option and return its value only when predicate evaluates to true.
-func ContainerFuncOptOn(option func() ContainerOption, predicate func() bool) ContainerOption {
-	if predicate() {
-		return option()
-	}
-	return nil
-}
-
 // withDepleteHeap for test purposes only
 func withDepleteHeap(ch chan<- *Bar) ContainerOption {
 	return func(s *pState) {

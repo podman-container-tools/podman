@@ -20,24 +20,13 @@
 #### [Rendering single bar](_examples/singleBar/main.go)
 
 ```go
-package main
-
-import (
-    "math/rand"
-    "time"
-
-    "github.com/vbauerster/mpb/v8"
-    "github.com/vbauerster/mpb/v8/decor"
-)
-
 func main() {
     // initialize progress container, with custom width
     p := mpb.New(mpb.WithWidth(64))
 
-    total := 100
     name := "Single Bar:"
     // create a single bar, which will inherit container's width
-    bar := p.New(int64(total),
+    bar := p.New(total,
         // BarFillerBuilder with custom style
         mpb.BarStyle().Lbound("╢").Filler("▌").Tip("▌").Padding("░").Rbound("╟"),
         mpb.PrependDecorators(
@@ -49,9 +38,9 @@ func main() {
         mpb.AppendDecorators(decor.Percentage()),
     )
     // simulating some work
-    max := 100 * time.Millisecond
-    for range total {
-        time.Sleep(time.Duration(rand.Intn(10)+1) * max / 10)
+    bar.Increment()
+    for range total - 1 {
+        time.Sleep(time.Duration(rand.IntN(10)+1) * maxSleep / 10)
         bar.Increment()
     }
     // wait for our bar to complete and flush
@@ -62,15 +51,13 @@ func main() {
 #### [Rendering multiple bars](_examples/multiBars/main.go)
 
 ```go
-    var wg sync.WaitGroup
-    // passed wg will be accounted at p.Wait() call
-    p := mpb.New(mpb.WithWaitGroup(&wg))
-    total, numBars := 100, 3
-    wg.Add(numBars)
+func main() {
+    wg := new(sync.WaitGroup)
+    p := mpb.New(mpb.WithWaitGroup(wg)) // wg will be waited at p.Wait() call
 
     for i := range numBars {
         name := fmt.Sprintf("Bar#%d:", i)
-        bar := p.AddBar(int64(total),
+        bar := p.AddBar(total,
             mpb.PrependDecorators(
                 // simple name decorator
                 decor.Name(name),
@@ -80,28 +67,26 @@ func main() {
             mpb.AppendDecorators(
                 // replace ETA decorator with "done" message, OnComplete event
                 decor.OnComplete(
-                    // ETA decorator with ewma age of 30
-                    decor.EwmaETA(decor.ET_STYLE_GO, 30, decor.WCSyncWidth), "done",
+                    decor.EwmaETA(decor.ET_STYLE_GO, ewmaAge, decor.WCSyncWidth), "done",
                 ),
             ),
         )
         // simulating some work
-        go func() {
-            defer wg.Done()
-            rng := rand.New(rand.NewSource(time.Now().UnixNano()))
-            max := 100 * time.Millisecond
+        rng := rand.New(rand.NewPCG(uint64(i+1), uint64(i+2)))
+        wg.Go(func() {
             for range total {
                 // start variable is solely for EWMA calculation
                 // EWMA's unit of measure is an iteration's duration
                 start := time.Now()
-                time.Sleep(time.Duration(rng.Intn(10)+1) * max / 10)
+                time.Sleep(time.Duration(rng.IntN(10)+1) * maxSleep / 10)
                 // we need to call EwmaIncrement to fulfill ewma decorator's contract
                 bar.EwmaIncrement(time.Since(start))
             }
-        }()
+        })
     }
-    // wait for passed wg and for all bars to complete and flush
+
     p.Wait()
+}
 ```
 
 #### [dynTotal example](_examples/dynTotal/main.go)

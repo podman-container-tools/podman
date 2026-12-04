@@ -177,27 +177,3 @@ func BarOptional(option BarOption, cond bool) BarOption {
 	}
 	return nil
 }
-
-// BarOptOn will return provided option only when predicate evaluates to true.
-func BarOptOn(option BarOption, predicate func() bool) BarOption {
-	if predicate() {
-		return option
-	}
-	return nil
-}
-
-// BarFuncOptional will call option and return its value only when cond is true.
-func BarFuncOptional(option func() BarOption, cond bool) BarOption {
-	if cond {
-		return option()
-	}
-	return nil
-}
-
-// BarFuncOptOn will call option and return its value only when predicate evaluates to true.
-func BarFuncOptOn(option func() BarOption, predicate func() bool) BarOption {
-	if predicate() {
-		return option()
-	}
-	return nil
-}
