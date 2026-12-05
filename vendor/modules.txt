@@ -1029,7 +1029,7 @@ go.yaml.in/yaml/v4/plugin/errorformat/v3
 go.yaml.in/yaml/v4/plugin/errorformat/v4
 go.yaml.in/yaml/v4/plugin/loaderlimits
 go.yaml.in/yaml/v4/plugin/mergekey
-# golang.org/x/crypto v0.59.0
+# golang.org/x/crypto v0.60.0
 ## explicit; go 1.26.0
 golang.org/x/crypto/argon2
 golang.org/x/crypto/blake2b
