@@ -225,3 +225,80 @@ func TestHandlePortBindingsBC(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateMacAddressBC(t *testing.T) {
+	const (
+		errMsg  = "container-wide MAC address no longer supported; use endpoint-specific MAC address instead"
+		warnMsg = "The container-wide MacAddress field is now deprecated. It should be specified in EndpointsConfig instead."
+	)
+
+	tests := []struct {
+		name        string
+		version     string // empty means no version in the URL
+		macAddress  string
+		wantWarning string
+		wantErr     string
+	}{
+		{
+			name:       "empty mac address on v1.52",
+			version:    "1.52",
+			macAddress: "",
+		},
+		{
+			name:       "empty mac address without version",
+			version:    "",
+			macAddress: "",
+		},
+		{
+			name:       "mac address rejected on v1.52",
+			version:    "1.52",
+			macAddress: "02:42:ac:11:00:02",
+			wantErr:    errMsg,
+		},
+		{
+			name:       "mac address rejected on v1.55",
+			version:    "1.55",
+			macAddress: "02:42:ac:11:00:02",
+			wantErr:    errMsg,
+		},
+		{
+			name:       "mac address rejected when no version is given",
+			version:    "",
+			macAddress: "02:42:ac:11:00:02",
+			wantErr:    errMsg,
+		},
+		{
+			name:        "mac address warns on v1.51",
+			version:     "1.51",
+			macAddress:  "02:42:ac:11:00:02",
+			wantWarning: warnMsg,
+		},
+		{
+			name:        "mac address warns on v1.44",
+			version:     "1.44",
+			macAddress:  "02:42:ac:11:00:02",
+			wantWarning: warnMsg,
+		},
+		{
+			name:       "mac address allowed without warning on v1.43",
+			version:    "1.43",
+			macAddress: "02:42:ac:11:00:02",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPost, "/containers/create", nil)
+			if test.version != "" {
+				r = mux.SetURLVars(r, map[string]string{"version": test.version})
+			}
+			warn, err := validateMacAddressBC(r, test.macAddress)
+			assert.Equal(t, test.wantWarning, warn)
+			if test.wantErr != "" {
+				require.EqualError(t, err, test.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
