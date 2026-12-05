@@ -538,6 +538,8 @@ func imageDataToImageInspect(ctx context.Context, l *libimage.Image, r *http.Req
 func GetImages(w http.ResponseWriter, r *http.Request) {
 	decoder := utils.GetDecoder(r)
 	runtime := r.Context().Value(api.RuntimeKey).(*libpod.Runtime)
+	isLibpod := utils.IsLibpodRequest(r)
+	params := r.URL.Query()
 	query := struct {
 		All        bool
 		Digests    bool
@@ -547,19 +549,22 @@ func GetImages(w http.ResponseWriter, r *http.Request) {
 		// This is where you can override the golang default value for one of fields
 	}
 
-	if err := decoder.Decode(&query, r.URL.Query()); err != nil {
+	if err := decoder.Decode(&query, params); err != nil {
 		utils.Error(w, http.StatusBadRequest,
 			fmt.Errorf("failed to parse parameters for %s: %w", r.URL.String(), err))
 		return
 	}
-	if _, found := r.URL.Query()["digests"]; found && query.Digests {
+	if _, found := params["digests"]; found && query.Digests {
 		utils.UnSupportedParameter("digests")
 		return
 	}
 
 	var filterList []string
 	var err error
-	if utils.IsLibpodRequest(r) {
+	listOptions := abi.CompatImageListOptions{
+		ImageListOptions: entities.ImageListOptions{All: query.All, ExtendedAttributes: isLibpod},
+	}
+	if isLibpod {
 		// Podman clients split the filter map as `"{"label":["version","1.0"]}`
 		filterList, err = filters.FiltersFromRequest(r)
 		if err != nil {
@@ -567,6 +572,19 @@ func GetImages(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
+		if _, err := apiutil.SupportedVersion(r, ">=1.47.0"); err == nil || errors.Is(err, apiutil.ErrVersionNotGiven) {
+			listOptions.IncludeManifests = imageListFlag(params.Get("manifests"))
+		}
+		if _, err := apiutil.SupportedVersion(r, ">=1.48.0"); err == nil || errors.Is(err, apiutil.ErrVersionNotGiven) {
+			listOptions.IncludeDescriptor = true
+		}
+		if _, err := apiutil.SupportedVersion(r, ">=1.54.0"); err == nil || errors.Is(err, apiutil.ErrVersionNotGiven) {
+			if imageListFlag(params.Get("identity")) && !listOptions.IncludeManifests {
+				utils.Error(w, http.StatusBadRequest, errors.New("conflicting options: identity requires manifests=1"))
+				return
+			}
+		}
+
 		// Docker clients split the filter map as `"{"label":["version=1.0"]}`
 		filterList, err = util.FiltersFromRequest(r)
 		if err != nil {
@@ -576,45 +594,65 @@ func GetImages(w http.ResponseWriter, r *http.Request) {
 		if len(query.Filter) > 0 { // Docker 1.24 compatibility
 			filterList = append(filterList, "reference="+query.Filter)
 		}
-		filterList = append(filterList, "manifest=false")
+		if !listOptions.IncludeManifests {
+			filterList = append(filterList, "manifest=false")
+		}
 	}
 
 	imageEngine := abi.ImageEngine{Libpod: runtime}
 
-	listOptions := entities.ImageListOptions{All: query.All, Filter: filterList, ExtendedAttributes: utils.IsLibpodRequest(r)}
-	summaries, err := imageEngine.List(r.Context(), listOptions)
+	listOptions.Filter = filterList
+	if isLibpod {
+		summaries, err := imageEngine.List(r.Context(), listOptions.ImageListOptions)
+		if err != nil {
+			utils.Error(w, http.StatusInternalServerError, err)
+			return
+		}
+		utils.WriteResponse(w, http.StatusOK, summaries)
+		return
+	}
+
+	summaries, err := imageEngine.ListCompat(r.Context(), listOptions)
 	if err != nil {
 		utils.Error(w, http.StatusInternalServerError, err)
 		return
 	}
 
-	if !utils.IsLibpodRequest(r) {
-		// docker adds sha256: in front of the ID
-		for _, s := range summaries {
-			s.ID = "sha256:" + s.ID
-			// Ensure RepoTags and RepoDigests are empty arrays instead of null for Docker compatibility
-			// as per https://docs.docker.com/reference/api/engine/version-history/#v143-api-changes
-			// Relates to https://issues.redhat.com/browse/RUN-2699
-			if s.RepoTags == nil {
-				s.RepoTags = []string{}
-			}
-			if s.RepoDigests == nil {
-				s.RepoDigests = []string{}
-			}
-			// Docker 1.42 sets SharedSize to -1 if ont passed explicitly
-			if !query.SharedSize {
-				s.SharedSize = -1
-			}
-			// VirtualSize is deprecated in version 1.43 and removed in version 1.44
-			// See https://docs.docker.com/reference/api/engine/version-history/#v143-api-changes
-			if _, err := apiutil.SupportedVersion(r, "<1.44.0"); err == nil {
-				s.VirtualSize = s.Size
-			} else {
-				s.VirtualSize = 0
-			}
+	// docker adds sha256: in front of the ID
+	for _, s := range summaries {
+		s.ID = "sha256:" + s.ID
+		// Ensure RepoTags and RepoDigests are empty arrays instead of null for Docker compatibility
+		// as per https://docs.docker.com/reference/api/engine/version-history/#v143-api-changes
+		// Relates to https://issues.redhat.com/browse/RUN-2699
+		if s.RepoTags == nil {
+			s.RepoTags = []string{}
+		}
+		if s.RepoDigests == nil {
+			s.RepoDigests = []string{}
+		}
+		// Docker 1.42 sets SharedSize to -1 if not passed explicitly
+		if !query.SharedSize {
+			s.SharedSize = -1
+		}
+		// VirtualSize is deprecated in version 1.43 and removed in version 1.44
+		// See https://docs.docker.com/reference/api/engine/version-history/#v143-api-changes
+		if _, err := apiutil.SupportedVersion(r, "<1.44.0"); err == nil {
+			s.VirtualSize = s.Size
+		} else {
+			s.VirtualSize = 0
 		}
 	}
 	utils.WriteResponse(w, http.StatusOK, summaries)
+}
+
+// imageListFlag follows Docker's boolean form parsing for manifests and identity.
+func imageListFlag(value string) bool {
+	switch strings.ToLower(value) {
+	case "", "0", "false", "no", "none":
+		return false
+	default:
+		return true
+	}
 }
 
 func LoadImages(w http.ResponseWriter, r *http.Request) {

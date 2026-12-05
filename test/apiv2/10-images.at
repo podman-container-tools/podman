@@ -19,6 +19,31 @@ podman manifest create foo
 t GET images/json 200 length=1
 t GET libpod/images/json 200 length=2
 
+# The compat manifest summaries are opt-in, and identity requires manifests
+# starting with Docker API v1.54.
+t GET '/v1.54/images/json?identity=1' 400 \
+  '.message=conflicting options: identity requires manifests=1'
+t GET '/v1.54/images/json?manifests=false&identity=true' 400
+t GET '/v1.53/images/json?identity=1' 200 length=1 '.[0].Manifests=null'
+t GET '/v1.46/images/json?manifests=1' 200 length=1 '.[0].Manifests=null' '.[0].Descriptor=null'
+
+t GET '/v1.54/images/json' 200 length=1 '.[0].Manifests=null'
+podman manifest rm foo
+t GET '/v1.47/images/json?manifests=1' 200 length=1 \
+  '.[0].Descriptor=null' \
+  '.[0].Manifests | length=1' \
+  '.[0].Manifests[0].ImageData.Identity=null'
+t GET '/v1.54/images/json?manifests=1&identity=1' 200 length=1 \
+  '.[0].Descriptor.digest~sha256:[0-9a-f]\{64\}' \
+  '.[0] | [.Descriptor.digest, .Manifests[0].ID] | unique | length=1' \
+  '.[0].Manifests[0].Kind=image' \
+  '.[0].Manifests[0].Available=true' \
+  '.[0].Manifests[0].ImageData.Size.Unpacked~[1-9][0-9]*' \
+  '.[0].Manifests[0].ImageData.Platform.os=linux'
+
+t GET '/v6.0/libpod/images/json?manifests=1&identity=1' 200 length=1 \
+  '.[0].Manifests=null' '.[0].Descriptor=null'
+
 t GET libpod/images/$iid/exists                     204
 t GET libpod/images/$PODMAN_TEST_IMAGE_NAME:$PODMAN_TEST_IMAGE_TAG/exists  204
 t GET libpod/images/${iid}abcdef/exists  404 \
@@ -206,6 +231,10 @@ t GET "/v1.49/images/platformlist/json?platform=$platform_amd64" 200 \
 t GET "/v1.49/images/platformlist/json?platform=$platform_arm64" 200 \
   .Architecture=arm64 \
   .Id=sha256:$img_arm64
+t GET '/v1.54/images/json?manifests=1&identity=1&filters={"reference":["localhost/platformlist:*"]}' 200 length=1 \
+  '.[0].Manifests | map(.ImageData.Platform.architecture) | sort | join(",")=amd64,arm64' \
+  '.[0].Manifests | map(select(.Available)) | length=2' \
+  '.[0] | [.Descriptor.digest, .Manifests[].ID] | unique | length=3'
 podman manifest rm platformlist
 podman rmi $img_amd64 $img_arm64
 
