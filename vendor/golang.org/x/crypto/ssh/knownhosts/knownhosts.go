@@ -428,7 +428,7 @@ func (db *hostKeyDB) Read(r io.Reader, filename string) error {
 		return err
 	}
 	if valid == 0 && firstErr != nil {
-		return fmt.Errorf("knownhosts: %s: no valid entries, line %d: %v", filename, firstErrLine, firstErr)
+		return fmt.Errorf("knownhosts: %s: no valid entries, line %d: %w", filename, firstErrLine, firstErr)
 	}
 	return nil
 }
