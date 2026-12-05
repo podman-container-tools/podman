@@ -118,6 +118,16 @@ func (s *APIServer) registerImagesHandlers(r *mux.Router) error {
 	//     description: Compute and show shared size as a SharedSize field on each image.
 	//     type: boolean
 	//     default: false
+	//   - name: manifests
+	//     in: query
+	//     description: Include manifest summaries in API v1.47 and later.
+	//     type: boolean
+	//     default: false
+	//   - name: identity
+	//     in: query
+	//     description: In API v1.54 and later, request per-manifest identity when available. Requires manifests=true.
+	//     type: boolean
+	//     default: false
 	// produces:
 	// - application/json
 	// responses:
