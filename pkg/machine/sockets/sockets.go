@@ -5,27 +5,13 @@ import (
 	"bytes"
 	"fmt"
 	"net"
+	"net/url"
 	"path/filepath"
 	"time"
 
-	"github.com/containers/podman/v4/pkg/machine/define"
+	"github.com/sirupsen/logrus"
+	"go.podman.io/podman/v6/pkg/machine/define"
 )
-
-// SetSocket creates a new machine file for the socket and assigns it to
-// `socketLoc`
-func SetSocket(socketLoc *define.VMFile, path string, symlink *string) error {
-	socket, err := define.NewMachineFile(path, symlink)
-	if err != nil {
-		return err
-	}
-	*socketLoc = *socket
-	return nil
-}
-
-// ReadySocketPath returns the filepath for the ready socket
-func ReadySocketPath(runtimeDir, machineName string) string {
-	return filepath.Join(runtimeDir, fmt.Sprintf("%s_ready.sock", machineName))
-}
 
 // ListenAndWaitOnSocket waits for a new connection to the listener and sends
 // any error back through the channel. ListenAndWaitOnSocket is intended to be
@@ -33,10 +19,12 @@ func ReadySocketPath(runtimeDir, machineName string) string {
 func ListenAndWaitOnSocket(errChan chan<- error, listener net.Listener) {
 	conn, err := listener.Accept()
 	if err != nil {
+		logrus.Debug("failed to connect to ready socket")
 		errChan <- err
 		return
 	}
 	_, err = bufio.NewReader(conn).ReadString('\n')
+	logrus.Debug("ready ack received")
 
 	if closeErr := conn.Close(); closeErr != nil {
 		errChan <- closeErr
@@ -48,7 +36,7 @@ func ListenAndWaitOnSocket(errChan chan<- error, listener net.Listener) {
 
 // DialSocketWithBackoffs attempts to connect to the socket in maxBackoffs attempts
 func DialSocketWithBackoffs(maxBackoffs int, backoff time.Duration, socketPath string) (conn net.Conn, err error) {
-	for i := 0; i < maxBackoffs; i++ {
+	for i := range maxBackoffs {
 		if i > 0 {
 			time.Sleep(backoff)
 			backoff *= 2
@@ -73,7 +61,7 @@ func DialSocketWithBackoffsAndProcCheck(
 	procPid int,
 	errBuf *bytes.Buffer,
 ) (conn net.Conn, err error) {
-	for i := 0; i < maxBackoffs; i++ {
+	for i := range maxBackoffs {
 		if i > 0 {
 			time.Sleep(backoff)
 			backoff *= 2
@@ -90,4 +78,18 @@ func DialSocketWithBackoffsAndProcCheck(
 		}
 	}
 	return nil, err
+}
+
+// ToUnixURL converts `socketLoc` into URL representation
+func ToUnixURL(socketLoc *define.VMFile) (*url.URL, error) {
+	p := socketLoc.GetPath()
+	if !filepath.IsAbs(p) {
+		return nil, fmt.Errorf("socket path must be absolute %q", p)
+	}
+	s, err := url.Parse("unix:///")
+	if err != nil {
+		return nil, err
+	}
+	s = s.JoinPath(filepath.ToSlash(p))
+	return s, nil
 }

@@ -4,8 +4,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/containers/common/libnetwork/types"
-	"github.com/containers/common/pkg/detach"
+	"go.podman.io/common/libnetwork/types"
+	"go.podman.io/common/pkg/detach"
 )
 
 var (
@@ -28,6 +28,9 @@ var (
 	// ErrNoSuchExitCode indicates that the requested container exit code
 	// does not exist.
 	ErrNoSuchExitCode = errors.New("no such exit code")
+
+	// ErrNoSuchQuadlet indicates the requested quadlet does not exist
+	ErrNoSuchQuadlet = errors.New("no such quadlet")
 
 	// ErrDepExists indicates that the current object has dependencies and
 	// cannot be removed before them.
@@ -60,6 +63,11 @@ var (
 	// ErrCtrStateInvalid indicates a container is in an improper state for
 	// the requested operation
 	ErrCtrStateInvalid = errors.New("container state improper")
+	// ErrCtrStateRunning indicates a container is running.
+	ErrCtrStateRunning = errors.New("container is running")
+	// ErrQuadletRunning indicates the quadlet is running and cannot be
+	// removed without force.
+	ErrQuadletRunning = errors.New("quadlet is running")
 	// ErrExecSessionStateInvalid indicates that an exec session is in an
 	// improper state for the requested operation
 	ErrExecSessionStateInvalid = errors.New("exec session state improper")
@@ -215,4 +223,11 @@ var (
 	// ErrRemovingCtrs indicates that there was an error removing all
 	// containers from a pod.
 	ErrRemovingCtrs = errors.New("removing pod containers")
+
+	// ErrHealthCheckTimeout indicates that a HealthCheck timed out.
+	ErrHealthCheckTimeout = errors.New("healthcheck command exceeded timeout")
+
+	// ErrHealthCheckLogCorrupted indicates that the healthcheck log
+	// cannot be parsed.
+	ErrHealthCheckLogCorrupted = errors.New("healthcheck log corrupted")
 )

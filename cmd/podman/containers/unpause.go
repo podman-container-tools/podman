@@ -1,21 +1,17 @@
 package containers
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"os"
 	"strings"
 
-	"github.com/containers/common/pkg/cgroups"
-	"github.com/containers/common/pkg/completion"
-	"github.com/containers/podman/v4/cmd/podman/common"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/cmd/podman/utils"
-	"github.com/containers/podman/v4/cmd/podman/validate"
-	"github.com/containers/podman/v4/pkg/domain/entities"
-	"github.com/containers/podman/v4/pkg/rootless"
 	"github.com/spf13/cobra"
+	"go.podman.io/common/pkg/completion"
+	"go.podman.io/podman/v6/cmd/podman/common"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/cmd/podman/utils"
+	"go.podman.io/podman/v6/cmd/podman/validate"
+	"go.podman.io/podman/v6/pkg/domain/entities"
 )
 
 var (
@@ -30,7 +26,7 @@ var (
 		},
 		ValidArgsFunction: common.AutocompleteContainersPaused,
 		Example: `podman unpause ctrID
-  podman unpause --all`,
+podman unpause --all`,
 	}
 
 	containerUnpauseCommand = &cobra.Command{
@@ -43,7 +39,7 @@ var (
 		},
 		ValidArgsFunction: unpauseCommand.ValidArgsFunction,
 		Example: `podman container unpause ctrID
-  podman container unpause --all`,
+podman container unpause --all`,
 	}
 )
 
@@ -66,10 +62,6 @@ func unpauseFlags(cmd *cobra.Command) {
 	filterFlagName := "filter"
 	flags.StringArrayVarP(&filters, filterFlagName, "f", []string{}, "Filter output based on conditions given")
 	_ = cmd.RegisterFlagCompletionFunc(filterFlagName, common.AutocompletePsFilters)
-
-	if registry.IsRemote() {
-		_ = flags.MarkHidden("cidfile")
-	}
 }
 
 func init() {
@@ -88,24 +80,15 @@ func init() {
 }
 
 func unpause(cmd *cobra.Command, args []string) error {
-	var (
-		errs utils.OutputErrors
-	)
+	var errs utils.OutputErrors
 	args = utils.RemoveSlash(args)
-
-	if rootless.IsRootless() && !registry.IsRemote() {
-		cgroupv2, _ := cgroups.IsCgroup2UnifiedMode()
-		if !cgroupv2 {
-			return errors.New("unpause is not supported for cgroupv1 rootless containers")
-		}
-	}
 
 	for _, cidFile := range unpauseCidFiles {
 		content, err := os.ReadFile(cidFile)
 		if err != nil {
 			return fmt.Errorf("reading CIDFile: %w", err)
 		}
-		id := strings.Split(string(content), "\n")[0]
+		id, _, _ := strings.Cut(string(content), "\n")
 		args = append(args, id)
 	}
 
@@ -117,7 +100,7 @@ func unpause(cmd *cobra.Command, args []string) error {
 		unpauseOpts.Filters[fname] = append(unpauseOpts.Filters[fname], filter)
 	}
 
-	responses, err := registry.ContainerEngine().ContainerUnpause(context.Background(), args, unpauseOpts)
+	responses, err := registry.ContainerEngine().ContainerUnpause(cmd.Context(), args, unpauseOpts)
 	if err != nil {
 		return err
 	}

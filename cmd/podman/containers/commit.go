@@ -1,17 +1,15 @@
 package containers
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"strings"
 
-	"github.com/containers/common/pkg/completion"
-	"github.com/containers/podman/v4/cmd/podman/common"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/pkg/api/handlers"
-	"github.com/containers/podman/v4/pkg/domain/entities"
 	"github.com/spf13/cobra"
+	"go.podman.io/common/pkg/completion"
+	"go.podman.io/podman/v6/cmd/podman/common"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/pkg/domain/entities"
 )
 
 var (
@@ -25,9 +23,9 @@ var (
 		Args:              cobra.RangeArgs(1, 2),
 		ValidArgsFunction: common.AutocompleteCommitCommand,
 		Example: `podman commit -q --message "committing container to image" reverent_golick image-committed
-  podman commit -q --author "firstName lastName" reverent_golick image-committed
-  podman commit -q --pause=false containerID image-committed
-  podman commit containerID`,
+podman commit -q --author "firstName lastName" reverent_golick image-committed
+podman commit -q --pause=false containerID image-committed
+podman commit containerID`,
 	}
 
 	containerCommitCommand = &cobra.Command{
@@ -38,9 +36,9 @@ var (
 		RunE:              commitCommand.RunE,
 		ValidArgsFunction: commitCommand.ValidArgsFunction,
 		Example: `podman container commit -q --message "committing container to image" reverent_golick image-committed
-  podman container commit -q --author "firstName lastName" reverent_golick image-committed
-  podman container commit -q --pause=false containerID image-committed
-  podman container commit containerID`,
+podman container commit -q --author "firstName lastName" reverent_golick image-committed
+podman container commit -q --pause=false containerID image-committed
+podman container commit containerID`,
 	}
 )
 
@@ -78,7 +76,7 @@ func commitFlags(cmd *cobra.Command) {
 	flags.StringVarP(&commitOptions.Author, authorFlagName, "a", "", "Set the author for the image committed")
 	_ = cmd.RegisterFlagCompletionFunc(authorFlagName, completion.AutocompleteNone)
 
-	flags.BoolVarP(&commitOptions.Pause, "pause", "p", false, "Pause container during commit")
+	flags.BoolVarP(&commitOptions.Pause, "pause", "p", true, "Pause container during commit")
 	flags.BoolVarP(&commitOptions.Quiet, "quiet", "q", false, "Suppress output")
 	flags.BoolVarP(&commitOptions.Squash, "squash", "s", false, "squash newly built layers into a single new layer")
 	flags.BoolVar(&commitOptions.IncludeVolumes, "include-volumes", false, "Include container volumes as image volumes")
@@ -105,9 +103,6 @@ func commit(cmd *cobra.Command, args []string) error {
 	if !commitOptions.Quiet {
 		commitOptions.Writer = os.Stderr
 	}
-	if len(commitOptions.Changes) > 0 {
-		commitOptions.Changes = handlers.DecodeChanges(commitOptions.Changes)
-	}
 	if len(configFile) > 0 {
 		cfg, err := os.ReadFile(configFile)
 		if err != nil {
@@ -115,12 +110,12 @@ func commit(cmd *cobra.Command, args []string) error {
 		}
 		commitOptions.Config = cfg
 	}
-	response, err := registry.ContainerEngine().ContainerCommit(context.Background(), container, commitOptions)
+	response, err := registry.ContainerEngine().ContainerCommit(cmd.Context(), container, commitOptions)
 	if err != nil {
 		return err
 	}
 	if len(iidFile) > 0 {
-		if err = os.WriteFile(iidFile, []byte(response.Id), 0644); err != nil {
+		if err = os.WriteFile(iidFile, []byte(response.Id), 0o644); err != nil {
 			return fmt.Errorf("failed to write image ID: %w", err)
 		}
 	}

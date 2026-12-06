@@ -8,18 +8,19 @@ import (
 	"os"
 	"strings"
 
-	"github.com/containers/buildah/pkg/volumes"
-	"github.com/containers/common/pkg/completion"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/cmd/podman/validate"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
+	"go.podman.io/buildah/pkg/volumes"
+	"go.podman.io/common/pkg/completion"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/cmd/podman/validate"
 )
 
 var (
 	systemResetDescription = `Reset podman storage back to default state
 
   All containers will be stopped and removed, and all images, volumes, networks and container content will be removed.
+  This command does not restart podman.service and podman.socket systemd units. You may need to manually restart it after running this command.
 `
 	systemResetCommand = &cobra.Command{
 		Annotations:       map[string]string{registry.EngineMode: registry.ABIMode},
@@ -43,9 +44,9 @@ func init() {
 	flags.BoolVarP(&forceFlag, "force", "f", false, "Do not prompt for confirmation")
 }
 
-func reset(cmd *cobra.Command, args []string) {
+func reset(cmd *cobra.Command, _ []string) {
 	// Get all the external containers in use
-	listCtn, err := registry.ContainerEngine().ContainerListExternal(registry.Context())
+	listCtn, err := registry.ContainerEngine().ContainerListExternal(cmd.Context())
 	if err != nil {
 		logrus.Error(err)
 	}
@@ -61,7 +62,7 @@ func reset(cmd *cobra.Command, args []string) {
         - all machines
         - all volumes`)
 
-		info, _ := registry.ContainerEngine().Info(registry.Context())
+		info, _ := registry.ContainerEngine().Info(cmd.Context())
 		// lets not hard fail in case of an error
 		if info != nil {
 			fmt.Printf("        - the graphRoot directory: %q\n", info.Store.GraphRoot)
@@ -92,7 +93,7 @@ func reset(cmd *cobra.Command, args []string) {
 	}
 
 	// ContainerEngine() is unusable and shut down after this.
-	if err := registry.ContainerEngine().Reset(registry.Context()); err != nil {
+	if err := registry.ContainerEngine().Reset(cmd.Context()); err != nil {
 		logrus.Error(err)
 	}
 

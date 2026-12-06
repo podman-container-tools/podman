@@ -8,7 +8,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/containers/podman/v4/test/utils"
+	"go.podman.io/podman/v6/test/utils"
 )
 
 func TestMachineFile_GetPath(t *testing.T) {
@@ -55,13 +55,11 @@ func TestNewMachineFile(t *testing.T) {
 
 	homedir := t.TempDir()
 	longTemp := t.TempDir()
-	oldhome := os.Getenv("HOME")
-	os.Setenv("HOME", homedir) //nolint: tenv
-	defer os.Setenv("HOME", oldhome)
+	t.Setenv("HOME", homedir)
 
 	p := "/var/tmp/podman/my.sock"
 	longp := filepath.Join(longTemp, utils.RandomString(100), "my.sock")
-	err := os.MkdirAll(filepath.Dir(longp), 0755)
+	err := os.MkdirAll(filepath.Dir(longp), 0o755)
 	if err != nil {
 		panic(err)
 	}
@@ -119,7 +117,6 @@ func TestNewMachineFile(t *testing.T) {
 		},
 	}
 	for _, tt := range tests {
-		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := NewMachineFile(tt.args.path, tt.args.symlink)
 			if (err != nil) != tt.wantErr {

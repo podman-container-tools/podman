@@ -1,246 +1,197 @@
+//go:build !remote
+
 package compat
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
-	"net/http"
+	"os"
+	"strconv"
+	"strings"
 	"time"
 
-	"github.com/containers/common/pkg/cgroups"
-	"github.com/containers/podman/v4/libpod"
-	"github.com/containers/podman/v4/libpod/define"
-	"github.com/containers/podman/v4/pkg/api/handlers/utils"
-	api "github.com/containers/podman/v4/pkg/api/types"
-	"github.com/containers/storage/pkg/system"
-	docker "github.com/docker/docker/api/types"
-	runccgroups "github.com/opencontainers/runc/libcontainer/cgroups"
+	"github.com/moby/moby/api/types/container"
+	runccgroups "github.com/opencontainers/cgroups"
 	"github.com/sirupsen/logrus"
+	"go.podman.io/common/pkg/cgroups"
+	"go.podman.io/podman/v6/libpod"
+	"go.podman.io/podman/v6/libpod/define"
+	"go.podman.io/storage/pkg/system"
 )
 
-const DefaultStatsPeriod = 5 * time.Second
-
-func StatsContainer(w http.ResponseWriter, r *http.Request) {
-	runtime := r.Context().Value(api.RuntimeKey).(*libpod.Runtime)
-	decoder := utils.GetDecoder(r)
-
-	query := struct {
-		Stream  bool `schema:"stream"`
-		OneShot bool `schema:"one-shot"` // added schema for one shot
-	}{
-		Stream: true,
-	}
-	if err := decoder.Decode(&query, r.URL.Query()); err != nil {
-		utils.Error(w, http.StatusBadRequest, fmt.Errorf("failed to parse parameters for %s: %w", r.URL.String(), err))
-		return
-	}
-	if query.Stream && query.OneShot { // mismatch. one-shot can only be passed with stream=false
-		utils.Error(w, http.StatusBadRequest, define.ErrInvalidArg)
-		return
-	}
-
-	name := utils.GetName(r)
-	ctnr, err := runtime.LookupContainer(name)
+// getSystemCPUUsage returns total CPU time (including idle) in nanoseconds,
+// matching Docker's system_cpu_usage semantics.
+func getSystemCPUUsage() (uint64, error) {
+	f, err := os.Open("/proc/stat")
 	if err != nil {
-		utils.ContainerNotFound(w, name, err)
-		return
+		return 0, fmt.Errorf("unable to open /proc/stat: %w", err)
+	}
+	defer f.Close()
+
+	scanner := bufio.NewScanner(f)
+	if !scanner.Scan() {
+		return 0, fmt.Errorf("unable to read /proc/stat")
 	}
 
-	stats, err := ctnr.GetContainerStats(nil)
+	parts := strings.Fields(scanner.Text())
+	if len(parts) < 2 || parts[0] != "cpu" {
+		return 0, fmt.Errorf("unexpected /proc/stat format")
+	}
+
+	// Docker limits to the first 7 CPU fields (user, nice, system, idle,
+	// iowait, irq, softirq). Fields 8+ (guest, guest_nice) overlap with
+	// user/nice and would double-count.
+	// https://github.com/moby/moby/blob/v28.0.0/daemon/stats_unix.go#L337-L347
+	end := min(len(parts), 8)
+	var totalTicks uint64
+	for _, s := range parts[1:end] {
+		v, err := strconv.ParseUint(s, 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("unable to parse /proc/stat CPU field %q: %w", s, err)
+		}
+		totalTicks += v
+	}
+
+	// ClkTck is the number of clock ticks per second, which is virtually
+	// always 100 on Linux. Hard-coded to avoid a cgo dependency, matching
+	// Docker's approach.
+	// https://github.com/moby/moby/blob/v28.0.0/daemon/stats_unix.go#L296-L301
+	const (
+		clkTck      = 100
+		nsPerSecond = 1_000_000_000
+	)
+	return totalTicks * (nsPerSecond / clkTck), nil
+}
+
+func getPreCPUStats(stats *define.ContainerStats) (CPUStats, error) {
+	systemUsage, err := getSystemCPUUsage()
 	if err != nil {
-		utils.InternalServerError(w, fmt.Errorf("failed to obtain Container %s stats: %w", name, err))
-		return
+		return CPUStats{}, fmt.Errorf("unable to get pre-CPU system usage: %w", err)
 	}
+	return CPUStats{
+		CPUUsage: container.CPUUsage{
+			TotalUsage:        stats.CPUNano,
+			UsageInKernelmode: stats.CPUSystemNano,
+			UsageInUsermode:   stats.CPUNano - stats.CPUSystemNano,
+		},
+		CPU:            stats.CPU,
+		SystemUsage:    systemUsage,
+		OnlineCPUs:     0,
+		ThrottlingData: container.ThrottlingData{},
+	}, nil
+}
 
-	coder := json.NewEncoder(w)
-	// Write header and content type.
-	w.WriteHeader(http.StatusOK)
-	w.Header().Set("Content-Type", "application/json")
-	if flusher, ok := w.(http.Flusher); ok {
-		flusher.Flush()
-	}
-
-	// Set up JSON encoder for streaming.
-	coder.SetEscapeHTML(true)
-	var preRead time.Time
-	var preCPUStats CPUStats
-	if query.Stream {
-		preRead = time.Now()
-		systemUsage, _ := cgroups.SystemCPUUsage()
-		preCPUStats = CPUStats{
-			CPUUsage: docker.CPUUsage{
-				TotalUsage:        stats.CPUNano,
-				PercpuUsage:       stats.PerCPU,
-				UsageInKernelmode: stats.CPUSystemNano,
-				UsageInUsermode:   stats.CPUNano - stats.CPUSystemNano,
-			},
-			CPU:            stats.CPU,
-			SystemUsage:    systemUsage,
-			OnlineCPUs:     0,
-			ThrottlingData: docker.ThrottlingData{},
-		}
-	}
-	onlineCPUs, err := libpod.GetOnlineCPUs(ctnr)
+func statsContainerJSON(ctnr *libpod.Container, stats *define.ContainerStats, preCPUStats CPUStats, onlineCPUs int) (StatsJSON, error) {
+	inspect, err := ctnr.Inspect(false)
 	if err != nil {
-		utils.InternalServerError(w, err)
-		return
+		return StatsJSON{}, fmt.Errorf("unable to inspect container: %w", err)
+	}
+	// Second cgroup read for memory (MaxUsage), blkio, and PIDs details
+	// not available in define.ContainerStats. CPU values come from stats
+	// (populated by GetContainerStats above) to avoid a timing gap.
+	cgroupPath, err := ctnr.CgroupPath()
+	if err != nil {
+		return StatsJSON{}, fmt.Errorf("unable to get cgroup path of container: %w", err)
+	}
+	cgroup, err := cgroups.Load(cgroupPath)
+	if err != nil {
+		return StatsJSON{}, fmt.Errorf("unable to load cgroup: %w", err)
+	}
+	cgroupStat, err := cgroup.Stat()
+	if err != nil {
+		return StatsJSON{}, fmt.Errorf("unable to get cgroup stats: %w", err)
 	}
 
-streamLabel: // A label to flatten the scope
-	select {
-	case <-r.Context().Done():
-		logrus.Debugf("Client connection (container stats) cancelled")
-
-	default:
-		// Container stats
-		stats, err = ctnr.GetContainerStats(stats)
-		if err != nil {
-			logrus.Errorf("Unable to get container stats: %v", err)
-			return
-		}
-		inspect, err := ctnr.Inspect(false)
-		if err != nil {
-			logrus.Errorf("Unable to inspect container: %v", err)
-			return
-		}
-		// Cgroup stats
-		cgroupPath, err := ctnr.CgroupPath()
-		if err != nil {
-			logrus.Errorf("Unable to get cgroup path of container: %v", err)
-			return
-		}
-		cgroup, err := cgroups.Load(cgroupPath)
-		if err != nil {
-			logrus.Errorf("Unable to load cgroup: %v", err)
-			return
-		}
-		cgroupStat, err := cgroup.Stat()
-		if err != nil {
-			logrus.Errorf("Unable to get cgroup stats: %v", err)
-			return
-		}
-
-		// FIXME: network inspection does not yet work entirely
-		net := make(map[string]docker.NetworkStats)
-		networkName := inspect.NetworkSettings.EndpointID
-		if networkName == "" {
-			networkName = "network"
-		}
-		net[networkName] = docker.NetworkStats{
-			RxBytes:    stats.NetInput,
-			RxPackets:  0,
-			RxErrors:   0,
-			RxDropped:  0,
-			TxBytes:    stats.NetOutput,
-			TxPackets:  0,
-			TxErrors:   0,
-			TxDropped:  0,
+	net := make(map[string]container.NetworkStats)
+	for netName, netStats := range stats.Network {
+		net[netName] = container.NetworkStats{
+			RxBytes:    netStats.RxBytes,
+			RxPackets:  netStats.RxPackets,
+			RxErrors:   netStats.RxErrors,
+			RxDropped:  netStats.RxDropped,
+			TxBytes:    netStats.TxBytes,
+			TxPackets:  netStats.TxPackets,
+			TxErrors:   netStats.TxErrors,
+			TxDropped:  netStats.TxDropped,
 			EndpointID: inspect.NetworkSettings.EndpointID,
 			InstanceID: "",
 		}
+	}
 
-		resources := ctnr.LinuxResources()
-		memoryLimit := cgroupStat.MemoryStats.Usage.Limit
-		if resources != nil && resources.Memory != nil && *resources.Memory.Limit > 0 {
-			memoryLimit = uint64(*resources.Memory.Limit)
-		}
+	resources := ctnr.LinuxResources()
+	memoryLimit := cgroupStat.MemoryStats.Usage.Limit
+	if resources != nil && resources.Memory != nil && resources.Memory.Limit != nil && *resources.Memory.Limit > 0 {
+		memoryLimit = uint64(*resources.Memory.Limit)
+	}
 
-		memInfo, err := system.ReadMemInfo()
-		if err != nil {
-			logrus.Errorf("Unable to get cgroup stats: %v", err)
-			return
-		}
-		// cap the memory limit to the available memory.
-		if memInfo.MemTotal > 0 && memoryLimit > uint64(memInfo.MemTotal) {
-			memoryLimit = uint64(memInfo.MemTotal)
-		}
+	memInfo, err := system.ReadMemInfo()
+	if err != nil {
+		return StatsJSON{}, fmt.Errorf("unable to get memory info: %w", err)
+	}
+	// cap the memory limit to the available memory.
+	if memInfo.MemTotal > 0 && memoryLimit > uint64(memInfo.MemTotal) {
+		memoryLimit = uint64(memInfo.MemTotal)
+	}
 
-		systemUsage, _ := cgroups.SystemCPUUsage()
-		s := StatsJSON{
-			Stats: Stats{
-				Read:    time.Now(),
-				PreRead: preRead,
-				PidsStats: docker.PidsStats{
-					Current: cgroupStat.PidsStats.Current,
-					Limit:   0,
+	systemUsage, err := getSystemCPUUsage()
+	if err != nil {
+		return StatsJSON{}, fmt.Errorf("unable to get system CPU usage: %w", err)
+	}
+
+	return StatsJSON{
+		Stats: Stats{
+			Read: time.Now(),
+			PidsStats: container.PidsStats{
+				Current: cgroupStat.PidsStats.Current,
+				Limit:   0,
+			},
+			BlkioStats: container.BlkioStats{
+				IoServiceBytesRecursive: toBlkioStatEntry(cgroupStat.BlkioStats.IoServiceBytesRecursive),
+				IoServicedRecursive:     nil,
+				IoQueuedRecursive:       nil,
+				IoServiceTimeRecursive:  nil,
+				IoWaitTimeRecursive:     nil,
+				IoMergedRecursive:       nil,
+				IoTimeRecursive:         nil,
+				SectorsRecursive:        nil,
+			},
+			CPUStats: CPUStats{
+				CPUUsage: container.CPUUsage{
+					TotalUsage:        stats.CPUNano,
+					PercpuUsage:       cgroupStat.CpuStats.CpuUsage.PercpuUsage,
+					UsageInKernelmode: stats.CPUSystemNano,
+					UsageInUsermode:   stats.CPUNano - stats.CPUSystemNano,
 				},
-				BlkioStats: docker.BlkioStats{
-					IoServiceBytesRecursive: toBlkioStatEntry(cgroupStat.BlkioStats.IoServiceBytesRecursive),
-					IoServicedRecursive:     nil,
-					IoQueuedRecursive:       nil,
-					IoServiceTimeRecursive:  nil,
-					IoWaitTimeRecursive:     nil,
-					IoMergedRecursive:       nil,
-					IoTimeRecursive:         nil,
-					SectorsRecursive:        nil,
-				},
-				CPUStats: CPUStats{
-					CPUUsage: docker.CPUUsage{
-						TotalUsage:        cgroupStat.CpuStats.CpuUsage.TotalUsage,
-						PercpuUsage:       cgroupStat.CpuStats.CpuUsage.PercpuUsage,
-						UsageInKernelmode: cgroupStat.CpuStats.CpuUsage.UsageInKernelmode,
-						UsageInUsermode:   cgroupStat.CpuStats.CpuUsage.TotalUsage - cgroupStat.CpuStats.CpuUsage.UsageInKernelmode,
-					},
-					CPU:         stats.CPU,
-					SystemUsage: systemUsage,
-					OnlineCPUs:  uint32(onlineCPUs),
-					ThrottlingData: docker.ThrottlingData{
-						Periods:          0,
-						ThrottledPeriods: 0,
-						ThrottledTime:    0,
-					},
-				},
-				PreCPUStats: preCPUStats,
-				MemoryStats: docker.MemoryStats{
-					Usage:             cgroupStat.MemoryStats.Usage.Usage,
-					MaxUsage:          cgroupStat.MemoryStats.Usage.MaxUsage,
-					Stats:             nil,
-					Failcnt:           0,
-					Limit:             memoryLimit,
-					Commit:            0,
-					CommitPeak:        0,
-					PrivateWorkingSet: 0,
+				CPU:         stats.CPU,
+				SystemUsage: systemUsage,
+				OnlineCPUs:  uint32(onlineCPUs),
+				ThrottlingData: container.ThrottlingData{
+					Periods:          0,
+					ThrottledPeriods: 0,
+					ThrottledTime:    0,
 				},
 			},
-			Name:     stats.Name,
-			ID:       stats.ContainerID,
-			Networks: net,
-		}
-
-		var jsonOut interface{}
-		if utils.IsLibpodRequest(r) {
-			jsonOut = s
-		} else {
-			jsonOut = DockerStatsJSON(s)
-		}
-
-		if err := coder.Encode(jsonOut); err != nil {
-			logrus.Errorf("Unable to encode stats: %v", err)
-			return
-		}
-		if flusher, ok := w.(http.Flusher); ok {
-			flusher.Flush()
-		}
-
-		if !query.Stream || query.OneShot {
-			return
-		}
-
-		preRead = s.Read
-		bits, err := json.Marshal(s.CPUStats)
-		if err != nil {
-			logrus.Errorf("Unable to marshal cpu stats: %q", err)
-		}
-		if err := json.Unmarshal(bits, &preCPUStats); err != nil {
-			logrus.Errorf("Unable to unmarshal previous stats: %q", err)
-		}
-
-		time.Sleep(DefaultStatsPeriod)
-		goto streamLabel
-	}
+			PreCPUStats: preCPUStats,
+			MemoryStats: container.MemoryStats{
+				Usage:             cgroupStat.MemoryStats.Usage.Usage,
+				MaxUsage:          cgroupStat.MemoryStats.Usage.MaxUsage,
+				Stats:             nil,
+				Failcnt:           0,
+				Limit:             memoryLimit,
+				Commit:            0,
+				CommitPeak:        0,
+				PrivateWorkingSet: 0,
+			},
+		},
+		Name:     stats.Name,
+		ID:       stats.ContainerID,
+		Networks: net,
+	}, nil
 }
 
-func toBlkioStatEntry(entries []runccgroups.BlkioStatEntry) []docker.BlkioStatEntry {
-	results := make([]docker.BlkioStatEntry, len(entries))
+func toBlkioStatEntry(entries []runccgroups.BlkioStatEntry) []container.BlkioStatEntry {
+	results := make([]container.BlkioStatEntry, len(entries))
 	for i, e := range entries {
 		bits, err := json.Marshal(e)
 		if err != nil {

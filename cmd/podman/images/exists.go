@@ -1,23 +1,21 @@
 package images
 
 import (
-	"github.com/containers/podman/v4/cmd/podman/common"
-	"github.com/containers/podman/v4/cmd/podman/registry"
 	"github.com/spf13/cobra"
+	"go.podman.io/podman/v6/cmd/podman/common"
+	"go.podman.io/podman/v6/cmd/podman/registry"
 )
 
-var (
-	existsCmd = &cobra.Command{
-		Use:               "exists IMAGE",
-		Short:             "Check if an image exists in local storage",
-		Long:              `If the named image exists in local storage, podman image exists exits with 0, otherwise the exit code will be 1.`,
-		Args:              cobra.ExactArgs(1),
-		RunE:              exists,
-		ValidArgsFunction: common.AutocompleteImages,
-		Example: `podman image exists ID
-  podman image exists IMAGE && podman pull IMAGE`,
-	}
-)
+var existsCmd = &cobra.Command{
+	Use:               "exists IMAGE",
+	Short:             "Check if an image exists in local storage",
+	Long:              `If the named image exists in local storage, podman image exists exits with 0, otherwise the exit code will be 1.`,
+	Args:              cobra.ExactArgs(1),
+	RunE:              exists,
+	ValidArgsFunction: common.AutocompleteImages,
+	Example: `podman image exists ID
+podman image exists IMAGE && podman pull IMAGE`,
+}
 
 func init() {
 	registry.Commands = append(registry.Commands, registry.CliCommand{
@@ -27,7 +25,7 @@ func init() {
 }
 
 func exists(cmd *cobra.Command, args []string) error {
-	found, err := registry.ImageEngine().Exists(registry.GetContext(), args[0])
+	found, err := registry.ImageEngine().Exists(cmd.Context(), args[0])
 	if err != nil {
 		return err
 	}

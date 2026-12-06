@@ -49,12 +49,14 @@ file, and it must not contain a digest.
 
     $ podman save --format docker-archive fedora -o /tmp/fedora
     $ podman create docker-archive:/tmp/fedora echo hello
+  Note: On remote clients, including Mac and Windows (excluding WSL2) machines, this transport is not supported.
 
   **docker-daemon:**_docker-reference_
   An image in _docker-reference_ format stored in the docker daemon internal storage. The _docker-reference_ can also be an image ID (docker-daemon:algo:digest).
 
     $ sudo docker pull fedora
     $ sudo podman create docker-daemon:docker.io/library/fedora echo hello
+  Note: On remote clients, including Mac and Windows (excluding WSL2) machines, this transport is not supported.
 
   **oci-archive:**_path_**:**_tag_
   An image in a directory compliant with the "Open Container Image Layout Specification" at the specified _path_
@@ -62,6 +64,7 @@ and specified with a _tag_.
 
     $ podman save --format oci-archive fedora -o /tmp/fedora
     $ podman create oci-archive:/tmp/fedora echo hello
+  Note: On remote clients, including Mac and Windows (excluding WSL2) machines, this transport is not supported.
 
 ## OPTIONS
 
@@ -83,6 +86,8 @@ and specified with a _tag_.
 
 @@option cap-drop
 
+@@option cert-dir
+
 @@option cgroup-conf
 
 @@option cgroup-parent
@@ -101,10 +106,6 @@ and specified with a _tag_.
 
 @@option cpu-quota
 
-@@option cpu-rt-period
-
-@@option cpu-rt-runtime
-
 @@option cpu-shares
 
 @@option cpus.container
@@ -112,6 +113,8 @@ and specified with a _tag_.
 @@option cpuset-cpus
 
 @@option cpuset-mems
+
+@@option creds
 
 @@option decryption-key
 
@@ -159,6 +162,8 @@ See [**Environment**](#environment) note below for precedence and examples.
 
 @@option gidmap.container
 
+@@option gpus
+
 @@option group-add
 
 @@option group-entry
@@ -167,9 +172,17 @@ See [**Environment**](#environment) note below for precedence and examples.
 
 @@option health-interval
 
+@@option health-log-destination
+
+@@option health-max-log-count
+
+@@option health-max-log-size
+
 @@option health-on-failure
 
 @@option health-retries
+
+@@option health-start-interval
 
 @@option health-start-period
 
@@ -190,6 +203,8 @@ See [**Environment**](#environment) note below for precedence and examples.
 Print usage statement
 
 @@option hostname.container
+
+@@option hosts-file
 
 @@option hostuser
 
@@ -258,6 +273,8 @@ If used together with **--pod**, the container does not join the pod's network n
 
 @@option no-healthcheck
 
+@@option no-hostname
+
 @@option no-hosts
 
 This option conflicts with **--add-host**.
@@ -267,6 +284,8 @@ This option conflicts with **--add-host**.
 @@option oom-score-adj
 
 @@option os.pull
+
+@@option passwd
 
 @@option passwd-entry
 
@@ -315,6 +334,10 @@ Suppress output information when pulling images
 @@option requires
 
 @@option restart
+
+@@option retry
+
+@@option retry-delay
 
 #### **--rm**
 
@@ -385,59 +408,47 @@ Use the **--group-add keep-groups** option to pass the user's supplementary grou
 
 ## EXAMPLES
 
-### Create a container using a local image
-
+Create a container using a local image:
 ```
 $ podman create alpine ls
 ```
 
-### Create a container using a local image and annotate it
-
+Create a container using a local image and annotate it:
 ```
 $ podman create --annotation HELLO=WORLD alpine ls
 ```
 
-### Create a container using a local image, allocating a pseudo-TTY, keeping stdin open and name it myctr
-
+Create a container using a local image, allocating a pseudo-TTY, keeping stdin open and name it myctr:
 ```
-  podman create -t -i --name myctr alpine ls
+  $ podman create -t -i --name myctr alpine ls
 ```
-
-### Set UID/GID mapping in a new user namespace
 
 Running a container in a new user namespace requires a mapping of
-the UIDs and GIDs from the host.
-
+the UIDs and GIDs from the host:
 ```
 $ podman create --uidmap 0:30000:7000 --gidmap 0:30000:7000 fedora echo hello
 ```
 
-### Setting automatic user namespace separated containers
-
+Setting automatic user-namespace separated containers:
 ```
 # podman create --userns=auto:size=65536 ubi8-init
 ```
 
-### Configure timezone in a container
-
+Configure the timezone in a container:
 ```
 $ podman create --tz=local alpine date
 $ podman create --tz=Asia/Shanghai alpine date
 $ podman create --tz=US/Eastern alpine date
 ```
 
-### Adding dependency containers
-
-Podman makes sure the first container, container1, is running before the second container (container2) is started.
-
+Ensure the first container (container1) is running before the second container (container2) is started:
 ```
 $ podman create --name container1 -t -i fedora bash
 $ podman create --name container2 --requires container1 -t -i fedora bash
 $ podman start --attach container2
 ```
 
-Multiple containers can be required.
-
+Create a container which requires multiple containers:
 ```
 $ podman create --name container1 -t -i fedora bash
 $ podman create --name container2 -t -i fedora bash
@@ -445,34 +456,40 @@ $ podman create --name container3 --requires container1,container2 -t -i fedora 
 $ podman start --attach container3
 ```
 
-### Exposing shared libraries inside of container as read-only using a glob
-
+Expose shared libraries inside of container as read-only using a glob:
 ```
 $ podman create --mount type=glob,src=/usr/lib64/libnvidia\*,ro -i -t fedora /bin/bash
 ```
 
-### Configure keep supplemental groups for access to volume
-
+Create a container allowing supplemental groups to have access to the volume:
 ```
 $ podman create -v /var/lib/design:/var/lib/design --group-add keep-groups ubi8
 ```
 
-### Configure execution domain for containers using personality flag
-
+Configure execution domain for containers using the personality option:
 ```
 $ podman create --name container1 --personality=LINUX32 fedora bash
 ```
 
-### Create a container with external rootfs mounted as an overlay
-
+Create a container with external rootfs mounted as an overlay:
 ```
 $ podman create --name container1 --rootfs /path/to/rootfs:O bash
 ```
 
-### Create a container connected to two networks (called net1 and net2) with a static ip
-
+Create a container connected to two networks (called net1 and net2) with a static ip:
 ```
 $ podman create --network net1:ip=10.89.1.5 --network net2:ip=10.89.10.10 alpine ip addr
+```
+
+### Define a healthcheck at run time and verify it
+
+```
+$ podman create -d --name healthcheck-example -p 8080:80 \
+  --health-cmd '["CMD-SHELL","wget -q --spider http://127.0.0.1:80 || exit 1"]' \
+  --health-interval 30s --health-timeout 5s --health-retries 3 \
+  docker.io/library/nginx:alpine
+
+$ podman inspect --format '{{.State.Health}}' healthcheck-example
 ```
 
 ### Rootless Containers
@@ -482,13 +499,13 @@ be installed. The shadow-utils package must include the newuidmap and newgidmap 
 
 In order for users to run rootless, there must be an entry for their username in /etc/subuid and /etc/subgid which lists the UIDs for their user namespace.
 
-Rootless Podman works better if the fuse-overlayfs and slirp4netns packages are installed.
+Rootless Podman works better if the fuse-overlayfs package is installed.
 The fuse-overlayfs package provides a userspace overlay storage driver, otherwise users need to use
 the vfs storage driver, which can be disk space expensive and less performant
 than other drivers.
 
-To enable VPN on the container, slirp4netns or pasta needs to be specified;
-without either, containers need to be run with the --network=host flag.
+To enable VPN on the container, pasta networking is used by default;
+otherwise, containers need to be run with the --network=host flag.
 
 ## ENVIRONMENT
 
@@ -523,7 +540,7 @@ program whose job is to watch the primary process of the container, and if the
 container dies, save the exit code.  It also holds open the tty of the
 container, so that it can be attached to later. This is what allows Podman to
 run in detached mode (backgrounded), so Podman can exit but conmon continues to
-run.  Each container has their own instance of conmon. Conmon waits for the
+run.  Each container has its own instance of conmon. Conmon waits for the
 container to exit, gathers and saves the exit code, and then launches a Podman
 process to complete the container cleanup, by shutting down the network and
 storage.   For more information about conmon, see the conmon(8) man
@@ -537,16 +554,15 @@ page.
 NOTE: Use the environment variable `TMPDIR` to change the temporary storage location of downloaded container images. Podman defaults to use `/var/tmp`.
 
 ## SEE ALSO
-**[podman(1)](podman.1.md)**, **[podman-save(1)](podman-save.1.md)**, **[podman-ps(1)](podman-ps.1.md)**, **[podman-attach(1)](podman-attach.1.md)**, **[podman-pod-create(1)](podman-pod-create.1.md)**, **[podman-port(1)](podman-port.1.md)**, **[podman-start(1)](podman-start.1.md)**, **[podman-kill(1)](podman-kill.1.md)**, **[podman-stop(1)](podman-stop.1.md)**, **[podman-generate-systemd(1)](podman-generate-systemd.1.md)**, **[podman-rm(1)](podman-rm.1.md)**, **[subgid(5)](https://www.unix.com/man-page/linux/5/subgid)**, **[subuid(5)](https://www.unix.com/man-page/linux/5/subuid)**, **[containers.conf(5)](https://github.com/containers/common/blob/main/docs/containers.conf.5.md)**, **[systemd.unit(5)](https://www.freedesktop.org/software/systemd/man/systemd.unit.html)**, **[setsebool(8)](https://man7.org/linux/man-pages/man8/setsebool.8.html)**, **[slirp4netns(1)](https://github.com/rootless-containers/slirp4netns/blob/master/slirp4netns.1.md)**, **[pasta(1)](https://passt.top/builds/latest/web/passt.1.html)**, **[fuse-overlayfs(1)](https://github.com/containers/fuse-overlayfs/blob/main/fuse-overlayfs.1.md)**, **proc(5)**, **[conmon(8)](https://github.com/containers/conmon/blob/main/docs/conmon.8.md)**, **personality(2)**
+**[podman(1)](podman.1.md)**, **[podman-save(1)](podman-save.1.md)**, **[podman-ps(1)](podman-ps.1.md)**, **[podman-attach(1)](podman-attach.1.md)**, **[podman-pod-create(1)](podman-pod-create.1.md)**, **[podman-port(1)](podman-port.1.md)**, **[podman-start(1)](podman-start.1.md)**, **[podman-kill(1)](podman-kill.1.md)**, **[podman-stop(1)](podman-stop.1.md)**, **[podman-generate-systemd(1)](podman-generate-systemd.1.md)**, **[podman-rm(1)](podman-rm.1.md)**, **[subgid(5)](https://www.unix.com/man-page/linux/5/subgid)**, **[subuid(5)](https://www.unix.com/man-page/linux/5/subuid)**, **[containers.conf(5)](https://github.com/containers/container-libs/blob/main/common/docs/containers.conf.5.md)**, **[podman-systemd.unit(5)](podman-systemd.unit.5.md)**, **[setsebool(8)](https://man7.org/linux/man-pages/man8/setsebool.8.html)**, **[pasta(1)](https://passt.top/builds/latest/web/passt.1.html)**, **[fuse-overlayfs(1)](https://github.com/containers/fuse-overlayfs/blob/main/fuse-overlayfs.1.md)**, **proc(5)**, **[conmon(8)](https://github.com/containers/conmon/blob/main/docs/conmon.8.md)**, **personality(2)**
 
-## HISTORY
-October 2017, converted from Docker documentation to Podman by Dan Walsh for Podman `<dwalsh@redhat.com>`
+### Troubleshooting
 
-November 2014, updated by Sven Dowideit `<SvenDowideit@home.org.au>`
+See [podman-troubleshooting(7)](https://github.com/containers/podman/blob/main/troubleshooting.md)
+for solutions to common issues.
 
-September 2014, updated by Sven Dowideit `<SvenDowideit@home.org.au>`
-
-August 2014, updated by Sven Dowideit `<SvenDowideit@home.org.au>`
+See [podman-rootless(7)](https://github.com/containers/podman/blob/main/rootless.md)
+for rootless issues.
 
 ## FOOTNOTES
 <a name="Footnote1">1</a>: The Podman project is committed to inclusivity, a core value of open source. The `master` and `slave` mount propagation terminology used here is problematic and divisive, and needs to be changed. However, these terms are currently used within the Linux kernel and must be used as-is at this time. When the kernel maintainers rectify this usage, Podman will follow suit immediately.

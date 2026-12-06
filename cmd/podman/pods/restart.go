@@ -1,15 +1,14 @@
 package pods
 
 import (
-	"context"
 	"fmt"
 
-	"github.com/containers/podman/v4/cmd/podman/common"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/cmd/podman/utils"
-	"github.com/containers/podman/v4/cmd/podman/validate"
-	"github.com/containers/podman/v4/pkg/domain/entities"
 	"github.com/spf13/cobra"
+	"go.podman.io/podman/v6/cmd/podman/common"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/cmd/podman/utils"
+	"go.podman.io/podman/v6/cmd/podman/validate"
+	"go.podman.io/podman/v6/pkg/domain/entities"
 )
 
 var (
@@ -26,13 +25,11 @@ var (
 		},
 		ValidArgsFunction: common.AutocompletePods,
 		Example: `podman pod restart podID1 podID2
-  podman pod restart --all`,
+podman pod restart --all`,
 	}
 )
 
-var (
-	restartOptions = entities.PodRestartOptions{}
-)
+var restartOptions = entities.PodRestartOptions{}
 
 func init() {
 	registry.Commands = append(registry.Commands, registry.CliCommand{
@@ -46,10 +43,8 @@ func init() {
 }
 
 func restart(cmd *cobra.Command, args []string) error {
-	var (
-		errs utils.OutputErrors
-	)
-	responses, err := registry.ContainerEngine().PodRestart(context.Background(), args, restartOptions)
+	var errs utils.OutputErrors
+	responses, err := registry.ContainerEngine().PodRestart(cmd.Context(), args, restartOptions)
 	if err != nil {
 		return err
 	}

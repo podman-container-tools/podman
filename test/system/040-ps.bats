@@ -24,8 +24,8 @@ load helpers
        "${cid:0:12} \+$IMAGE \+sleep [0-9]\+ .*second.* $cname"\
        "output from podman ps"
 
-    # OK. Wait for sleep to finish...
-    run_podman wait $cid
+    # OK. Stop container now.
+    run_podman stop -t0 $cid
 
     # ...then make sure container shows up as stopped
     run_podman ps -a
@@ -142,25 +142,46 @@ load helpers
     run_podman ps --external
     is "${#lines[@]}" "1" "setup check: no storage containers at start of test"
 
-    # Force a buildah timeout; this leaves a buildah container behind
-    local t0=$SECONDS
-    PODMAN_TIMEOUT=5 run_podman 124 build -t thiswillneverexist - <<EOF
-FROM $IMAGE
-RUN touch /intermediate.image.to.be.pruned
-RUN sleep 30
-EOF
-    local t1=$SECONDS
-    local delta_t=$((t1 - t0))
-    assert $delta_t -le 10 \
-           "podman build did not get killed within 10 seconds"
+    # Ok this here is basically a way to reproduce a "leaked" podman build buildah
+    # container without having to kill any process and usage of sleep.
+    echo;echo "$_LOG_PROMPT buildah from $IMAGE"
+    run buildah from $IMAGE
+    echo "$output"
+    assert "$status" -eq 0 "status of buildah from"
+    buildah_cid="$output"
+
+    # Commit new image so we have something to prune.
+    echo;echo "$_LOG_PROMPT buildah commit $buildah_cid"
+    run buildah commit $buildah_cid
+    echo "$output"
+    assert "$status" -eq 0 "status of buildah commit"
+    buildah_image_id="${lines[-1]}"
+
+    # Create new buildah container with new image so that one can be pruned directly.
+    echo;echo "$_LOG_PROMPT buildah from $buildah_image_id"
+    run buildah from "$buildah_image_id"
+    echo "$output"
+    assert "$status" -eq 0 "status of buildah from new buildah image"
+
+    # We have to mount the container to trigger the "container .* is mounted" check below.
+    local unshare=
+    if is_rootless; then
+        # rootless needs unshare for mounting
+        unshare="buildah unshare"
+    fi
+    echo;echo "$_LOG_PROMPT $unshare buildah mount $buildah_cid"
+    run $unshare buildah mount "$buildah_cid"
+    echo "$output"
+    assert "$status" -eq 0 "status of buildah mount container"
 
     run_podman ps -a
     is "${#lines[@]}" "1" "podman ps -a does not see buildah containers"
 
     run_podman ps --external
     is "${#lines[@]}" "3" "podman ps -a --external sees buildah containers"
+    # output can include "second ago" or "seconds ago" depending on the timing so match both
     is "${lines[1]}" \
-       "[0-9a-f]\{12\} \+$IMAGE *buildah .* seconds ago .* Storage .* ${PODMAN_TEST_IMAGE_NAME}-working-container" \
+       "[0-9a-f]\{12\} \+$IMAGE *buildah .* seconds\? ago .* Storage .* ${PODMAN_TEST_IMAGE_NAME}-working-container" \
        "podman ps --external"
 
     # 'rm -a' should be a NOP
@@ -218,6 +239,43 @@ EOF
     run_podman pod rm -t 0 -f test
 }
 
+@test "podman ps --format json Labels is a string" {
+    rand_value=$(random_string 10)
+
+    run_podman run -d --label mylabel=$rand_value $IMAGE sleep inf
+    cid=$output
+
+    # {{json .Labels}} should produce a JSON string ("key=val,..."), not a JSON object
+    run_podman ps --format '{{json .Labels}}'
+    assert "$output" =~ "\".*mylabel=${rand_value}.*\"" "json .Labels should be a quoted string, not a JSON object"
+    assert "$output" !~ "{" "json .Labels should not contain braces (not a JSON object)"
+
+    # Plain {{.Labels}} should produce key=value format
+    run_podman ps --format '{{.Labels}}'
+    assert "$output" =~ "mylabel=${rand_value}" ".Labels should contain key=value pair"
+    assert "$output" !~ "map\[" ".Labels should not use Go map format"
+
+    run_podman rm -t 0 -f $cid
+}
+
+@test "podman pod ps --format json Labels is a string" {
+    rand_value=$(random_string 10)
+
+    run_podman pod create --label mylabel=${rand_value} test
+
+    # {{json .Labels}} should produce a JSON string, not a JSON object
+    run_podman pod ps --format '{{json .Labels}}'
+    assert "$output" =~ "\".*mylabel=${rand_value}.*\"" "json .Labels should be a quoted string, not a JSON object"
+    assert "$output" !~ "{" "json .Labels should not contain braces (not a JSON object)"
+
+    # Plain {{.Labels}} should produce key=value format
+    run_podman pod ps --format '{{.Labels}}'
+    assert "$output" =~ "mylabel=${rand_value}" ".Labels should contain key=value pair"
+    assert "$output" !~ "map\["  ".Labels should not use Go map format"
+
+    run_podman pod rm -t 0 -f test
+}
+
 @test "podman ps --format PodName" {
     rand_value=$(random_string 10)
 
@@ -229,6 +287,7 @@ EOF
     is "$output" ".*$rand_value"
 
     run_podman rm -t 0 -f $cid
+    run_podman pod rm -t 0 -f $rand_value
 }
 
 # vim: filetype=sh

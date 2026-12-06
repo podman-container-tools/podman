@@ -1,14 +1,14 @@
+//go:build linux || freebsd
+
 package integration
 
 import (
-	. "github.com/containers/podman/v4/test/utils"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	. "github.com/onsi/gomega/gexec"
+	. "go.podman.io/podman/v6/test/utils"
 )
 
 var _ = Describe("Podman untag", func() {
-
 	It("podman untag all", func() {
 		podmanTest.AddImageToRWStore(CIRROS_IMAGE)
 		tags := []string{CIRROS_IMAGE, "registry.com/foo:bar", "localhost/foo:bar"}
@@ -35,7 +35,7 @@ var _ = Describe("Podman untag", func() {
 		for _, t := range tags {
 			session = podmanTest.Podman([]string{"image", "exists", t})
 			session.WaitWithDefaultTimeout()
-			Expect(session).Should(Exit(1))
+			Expect(session).Should(ExitWithError(1, ""))
 		}
 	})
 
@@ -68,8 +68,7 @@ var _ = Describe("Podman untag", func() {
 
 			session = podmanTest.Podman([]string{"image", "exists", tt.normalized})
 			session.WaitWithDefaultTimeout()
-			Expect(session).Should(Exit(1))
+			Expect(session).Should(ExitWithError(1, ""))
 		}
 	})
-
 })

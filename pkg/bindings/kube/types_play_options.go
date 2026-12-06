@@ -5,7 +5,7 @@ import (
 	"net"
 	"net/url"
 
-	"github.com/containers/podman/v4/pkg/bindings/internal/util"
+	"go.podman.io/podman/v6/pkg/bindings/internal/util"
 )
 
 // Changed returns true if named field has been set
@@ -31,6 +31,21 @@ func (o *PlayOptions) GetAnnotations() map[string]string {
 		return z
 	}
 	return o.Annotations
+}
+
+// WithLabels set field Labels to given value
+func (o *PlayOptions) WithLabels(value map[string]string) *PlayOptions {
+	o.Labels = value
+	return o
+}
+
+// GetLabels returns value of field Labels
+func (o *PlayOptions) GetLabels() map[string]string {
+	if o.Labels == nil {
+		var z map[string]string
+		return z
+	}
+	return o.Labels
 }
 
 // WithAuthfile set field Authfile to given value
@@ -106,6 +121,21 @@ func (o *PlayOptions) GetNetwork() []string {
 		return z
 	}
 	return *o.Network
+}
+
+// WithNoHostname set field NoHostname to given value
+func (o *PlayOptions) WithNoHostname(value bool) *PlayOptions {
+	o.NoHostname = &value
+	return o
+}
+
+// GetNoHostname returns value of field NoHostname
+func (o *PlayOptions) GetNoHostname() bool {
+	if o.NoHostname == nil {
+		var z bool
+		return z
+	}
+	return *o.NoHostname
 }
 
 // WithNoHosts set field NoHosts to given value
@@ -318,6 +348,21 @@ func (o *PlayOptions) GetUserns() string {
 	return *o.Userns
 }
 
+// WithValidate set field Validate to given value
+func (o *PlayOptions) WithValidate(value string) *PlayOptions {
+	o.Validate = &value
+	return o
+}
+
+// GetValidate returns value of field Validate
+func (o *PlayOptions) GetValidate() string {
+	if o.Validate == nil {
+		var z string
+		return z
+	}
+	return *o.Validate
+}
+
 // WithForce set field Force to given value
 func (o *PlayOptions) WithForce(value bool) *PlayOptions {
 	o.Force = &value
@@ -391,4 +436,49 @@ func (o *PlayOptions) GetServiceContainer() bool {
 		return z
 	}
 	return *o.ServiceContainer
+}
+
+// WithNoPodPrefix set field NoPodPrefix to given value
+func (o *PlayOptions) WithNoPodPrefix(value bool) *PlayOptions {
+	o.NoPodPrefix = &value
+	return o
+}
+
+// GetNoPodPrefix returns value of field NoPodPrefix
+func (o *PlayOptions) GetNoPodPrefix() bool {
+	if o.NoPodPrefix == nil {
+		var z bool
+		return z
+	}
+	return *o.NoPodPrefix
+}
+
+// WithMultiplePods set field MultiplePods to given value
+func (o *PlayOptions) WithMultiplePods(value bool) *PlayOptions {
+	o.MultiplePods = &value
+	return o
+}
+
+// GetMultiplePods returns value of field MultiplePods
+func (o *PlayOptions) GetMultiplePods() bool {
+	if o.MultiplePods == nil {
+		var z bool
+		return z
+	}
+	return *o.MultiplePods
+}
+
+// WithPlatform set field Platform to given value
+func (o *PlayOptions) WithPlatform(value string) *PlayOptions {
+	o.Platform = &value
+	return o
+}
+
+// GetPlatform returns value of field Platform
+func (o *PlayOptions) GetPlatform() string {
+	if o.Platform == nil {
+		var z string
+		return z
+	}
+	return *o.Platform
 }

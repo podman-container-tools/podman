@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/containers/podman/v4/pkg/bindings"
-	"github.com/containers/podman/v4/pkg/domain/entities/types"
+	"go.podman.io/podman/v6/pkg/bindings"
+	"go.podman.io/podman/v6/pkg/domain/entities/types"
 )
 
 // Checkpoint checkpoints the given container (identified by nameOrID).  All additional
@@ -43,7 +43,7 @@ func Checkpoint(ctx context.Context, nameOrID string, options *CheckpointOptions
 		return &report, response.Process(&report)
 	}
 
-	f, err := os.OpenFile(*options.Export, os.O_RDWR|os.O_CREATE, 0600)
+	f, err := os.OpenFile(*options.Export, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -88,10 +88,12 @@ func Restore(ctx context.Context, nameOrID string, options *RestoreOptions) (*ty
 	}
 	if i != "" {
 		params.Set("import", "true")
-		r, err = os.Open(i)
+		f, err := os.Open(i)
 		if err != nil {
 			return nil, err
 		}
+		defer f.Close()
+		r = f
 		// Hard-code the name since it will be ignored in any case.
 		nameOrID = "import"
 	}

@@ -17,6 +17,10 @@ The image prune command does not prune cache images that only use layers that ar
 
 Remove dangling images and images that have no associated containers.
 
+#### **--build-cache**
+
+Remove persistent build cache created for `--mount=type=cache`.
+
 #### **--external**
 
 Remove images even when they are used by external containers (e.g., build containers).
@@ -25,17 +29,17 @@ Remove images even when they are used by external containers (e.g., build contai
 
 Provide filter values.
 
-The *filters* argument format is of `key=value`. If there is more than one *filter*, then pass multiple OPTIONS: **--filter** *foo=bar* **--filter** *bif=baz*.
+If there is more than one filter, the `--filter` option should be passed multiple times: **--filter** *label=test* **--filter** *until=10m*.
 
 Supported filters:
 
 | Filter | Description                                                                                      |
 |:------:|--------------------------------------------------------------------------------------------------|
-| label  | Only remove images, with (or without, in the case of label!=[...] is used) the specified labels. |
+| label  | Only remove images, with (or without, when `label!=[...]` is used) the specified labels. |
 | until  | Only remove images created before given timestamp.                                               |
 
 
-The `label` *filter* accepts two formats. One is the `label`=*key* or `label`=*key*=*value*, which removes containers with the specified labels. The other format is the `label!`=*key* or `label!`=*key*=*value*, which removes containers without the specified labels.
+The `label` *filter* accepts two formats. One is the `label`=*key* or `label`=*key*=*value*, which removes images with the specified labels. The other format is the `label!`=*key* or `label!`=*key*=*value*, which removes images without the specified labels.
 
 The `until` *filter* can be Unix timestamps, date formatted timestamps or Go duration strings (e.g. 10m, 1h30m) computed relative to the machine’s time.
 
@@ -49,7 +53,7 @@ Print usage statement
 
 ## EXAMPLES
 
-Remove all dangling images from local storage
+Remove all dangling images from local storage:
 ```
 $ sudo podman image prune
 
@@ -59,7 +63,7 @@ f3e20dc537fb04cb51672a5cb6fdf2292e61d411315549391a0d1f64e4e3097e
 324a7a3b2e0135f4226ffdd473e4099fd9e477a74230cdc35de69e84c0f9d907
 ```
 
-Remove all unused images from local storage without confirming
+Remove all unused images from local storage without confirming:
 ```
 $ sudo podman image prune -a -f
 f3e20dc537fb04cb51672a5cb6fdf2292e61d411315549391a0d1f64e4e3097e
@@ -71,7 +75,7 @@ e4e5109420323221f170627c138817770fb64832da7d8fe2babd863148287fca
 
 ```
 
-Remove all unused images from local storage since given time/hours.
+Remove all unused images from local storage since given time/hours:
 ```
 $ sudo podman image prune -a --filter until=2019-11-14T06:15:42.937792374Z
 
@@ -91,7 +95,7 @@ f3e20dc537fb04cb51672a5cb6fdf2292e61d411315549391a0d1f64e4e3097e
 324a7a3b2e0135f4226ffdd473e4099fd9e477a74230cdc35de69e84c0f9d907
 ```
 
-Remove all unused images from local storage with label version 1.0
+Remove all unused images from local storage with label version 1.0:
 ```
 $ sudo podman image prune -a -f --filter label=version=1.0
 e813d2135f17fadeffeea8159a34cfdd4c30b98d8111364b913a91fd930643e9
@@ -102,12 +106,7 @@ e813d2135f17fadeffeea8159a34cfdd4c30b98d8111364b913a91fd930643e9
 f9f0a8a58c9e02a2b3250b88cc5c95b1e10245ca2c4161d19376580aaa90f55c
 1ef14d5ede80db78978b25ad677fd3e897a578c3af614e1fda608d40c8809707
 45e1482040e441a521953a6da2eca9bafc769e15667a07c23720d6e0cafc3ab2
-
 ```
 
 ## SEE ALSO
 **[podman(1)](podman.1.md)**, **[podman-images(1)](podman-images.1.md)**
-
-## HISTORY
-December 2018, Originally compiled by Brent Baude (bbaude at redhat dot com)
-December 2020, converted filter information from docs.docker.com documentation by Dan Walsh (dwalsh at redhat dot com)

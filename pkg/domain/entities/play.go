@@ -3,14 +3,51 @@ package entities
 import (
 	"net"
 
-	"github.com/containers/image/v5/types"
-	entitiesTypes "github.com/containers/podman/v4/pkg/domain/entities/types"
+	"go.podman.io/image/v5/types"
+	entitiesTypes "go.podman.io/podman/v6/pkg/domain/entities/types"
 )
+
+// KubeValidateMode controls how `podman kube play` handles unrecognized YAML
+// fields and unsupported kinds.
+type KubeValidateMode string
+
+const (
+	// KubeValidateIgnore silently skips unrecognized fields and kinds.
+	KubeValidateIgnore KubeValidateMode = "ignore"
+	// KubeValidateWarn logs a warning for unrecognized fields and kinds.
+	KubeValidateWarn KubeValidateMode = "warn"
+	// KubeValidateStrict fails on unrecognized fields and kinds.
+	KubeValidateStrict KubeValidateMode = "strict"
+)
+
+// supportedKubeValidateModes is the set of accepted --validate values.
+var supportedKubeValidateModes = map[KubeValidateMode]bool{
+	KubeValidateIgnore: true,
+	KubeValidateWarn:   true,
+	KubeValidateStrict: true,
+}
+
+// IsValid reports whether m is a supported validate mode.
+func (m KubeValidateMode) IsValid() bool {
+	return supportedKubeValidateModes[m]
+}
+
+// KubeValidateModeNames returns the supported --validate values as strings, in
+// order of increasing strictness, for use in shell completion and error messages.
+func KubeValidateModeNames() []string {
+	return []string{
+		string(KubeValidateIgnore),
+		string(KubeValidateWarn),
+		string(KubeValidateStrict),
+	}
+}
 
 // PlayKubeOptions controls playing kube YAML files.
 type PlayKubeOptions struct {
 	// Annotations - Annotations to add to Pods
 	Annotations map[string]string
+	// Labels - Labels to add to created resources
+	Labels map[string]string
 	// Authfile - path to an authentication file.
 	Authfile string
 	// Indicator to build all images with Containerfile or Dockerfile
@@ -27,6 +64,9 @@ type PlayKubeOptions struct {
 	ExitCodePropagation string
 	// Replace indicates whether to delete and recreate a yaml file
 	Replace bool
+	// Do not create /etc/hostname within the pod's containers,
+	// instead use the version from the image
+	NoHostname bool
 	// Do not create /etc/hosts within the pod's containers,
 	// instead use the version from the image
 	NoHosts bool
@@ -78,6 +118,14 @@ type PlayKubeOptions struct {
 	Wait bool
 	// SystemContext - used when building the image
 	SystemContext *types.SystemContext
+	// Do not prefix container name with pod name
+	NoPodPrefix bool
+	// Validate controls how unrecognized YAML fields and kinds are handled.
+	Validate KubeValidateMode
+	// MultiplePods allows creating of multiple Pods
+	MultiplePods bool
+	// Platform specifies the platform for selecting the image.
+	Platform string
 }
 
 // PlayKubePod represents a single pod and associated containers created by play kube
@@ -87,8 +135,10 @@ type PlayKubePod = entitiesTypes.PlayKubePod
 type PlayKubeVolume entitiesTypes.PlayKubeVolume
 
 // PlayKubeReport contains the results of running play kube.
-type PlayKubeReport = entitiesTypes.PlayKubeReport
-type KubePlayReport = entitiesTypes.KubePlayReport
+type (
+	PlayKubeReport = entitiesTypes.PlayKubeReport
+	KubePlayReport = entitiesTypes.KubePlayReport
+)
 
 // PlayKubeDownOptions are options for tearing down pods
 type PlayKubeDownOptions struct {

@@ -26,7 +26,7 @@ Valid placeholders for the Go template are listed below:
 | .Author              | Image author                                       |
 | .Comment             | Image comment                                      |
 | .Config ...          | Structure with config info                         |
-| .Created ...         | Image creation time (string, ISO3601)              |
+| .Created ...         | Image creation time (string, ISO8601)              |
 | .Digest              | Image digest (sha256:+64-char hash)                |
 | .GraphDriver ...     | Structure for the graph driver info                |
 | .HealthCheck ...     | Structure for the health check info                |
@@ -47,6 +47,7 @@ Valid placeholders for the Go template are listed below:
 
 ## EXAMPLE
 
+Inspect information on the specified image:
 ```
 $ podman image inspect fedora
 [
@@ -120,6 +121,7 @@ $ podman image inspect fedora
 ]
 ```
 
+Inspect image ID for the specified image:
 ```
 $ podman image inspect --format '{{ .Id }}' fedora
 37e5619f4a8ca9dbc4d6c0ae7890625674a10dbcfb76201399e2aaddb40da17d
@@ -127,6 +129,3 @@ $ podman image inspect --format '{{ .Id }}' fedora
 
 ## SEE ALSO
 **[podman(1)](podman.1.md)**, **[podman-image(1)](podman-image.1.md)**, **[podman-inspect(1)](podman-inspect.1.md)**
-
-## HISTORY
-Sep 2021, Originally compiled by Dan Walsh <dwalsh@redhat.com>

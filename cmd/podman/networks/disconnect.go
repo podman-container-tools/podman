@@ -1,11 +1,11 @@
 package network
 
 import (
-	"github.com/containers/podman/v4/cmd/podman/common"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/pkg/domain/entities"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"go.podman.io/podman/v6/cmd/podman/common"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/pkg/domain/entities"
 )
 
 var (
@@ -21,9 +21,7 @@ var (
 	}
 )
 
-var (
-	networkDisconnectOptions entities.NetworkDisconnectOptions
-)
+var networkDisconnectOptions entities.NetworkDisconnectOptions
 
 func networkDisconnectFlags(flags *pflag.FlagSet) {
 	flags.BoolVarP(&networkDisconnectOptions.Force, "force", "f", false, "force removal of container from network")
@@ -40,5 +38,5 @@ func init() {
 
 func networkDisconnect(cmd *cobra.Command, args []string) error {
 	networkDisconnectOptions.Container = args[1]
-	return registry.ContainerEngine().NetworkDisconnect(registry.Context(), args[0], networkDisconnectOptions)
+	return registry.ContainerEngine().NetworkDisconnect(cmd.Context(), args[0], networkDisconnectOptions)
 }

@@ -75,6 +75,10 @@ const (
 // byte. These bytes starts the variable-length chunk header.
 var errHeaderByte = errors.New("lzma: unsupported chunk header byte")
 
+// errInvalidLCLP indicates that the sum of LC and LP exceeds the allowed
+// maximum of 4.
+var errInvalidLCLP = errors.New("must be <= 4")
+
 // headerChunkType converts the header byte into a chunk type. It
 // ignores the uncompressed size bits in the chunk header byte.
 func headerChunkType(h byte) (c chunkType, err error) {
@@ -176,6 +180,12 @@ func (h *chunkHeader) UnmarshalBinary(data []byte) error {
 	}
 
 	h.props, err = PropertiesForCode(data[5])
+	if !(h.props.LC+h.props.LP <= 4) {
+		return fmt.Errorf(
+			"lzma2: LC(%d) + LP(%d) %w",
+			h.props.LC, h.props.LP, errInvalidLCLP)
+	}
+
 	return err
 }
 

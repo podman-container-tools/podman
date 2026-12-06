@@ -3,31 +3,28 @@
 package machine
 
 import (
-	"fmt"
-	"os"
-
-	"github.com/containers/common/pkg/completion"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/pkg/machine"
 	"github.com/spf13/cobra"
+	"go.podman.io/common/pkg/completion"
+	"go.podman.io/common/pkg/strongunits"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/pkg/machine/define"
+	"go.podman.io/podman/v6/pkg/machine/shim"
 )
 
-var (
-	setCmd = &cobra.Command{
-		Use:               "set [options] [NAME]",
-		Short:             "Set a virtual machine setting",
-		Long:              "Set an updatable virtual machine setting",
-		PersistentPreRunE: machinePreRunE,
-		RunE:              setMachine,
-		Args:              cobra.MaximumNArgs(1),
-		Example:           `podman machine set --rootful=false`,
-		ValidArgsFunction: completion.AutocompleteNone,
-	}
-)
+var setCmd = &cobra.Command{
+	Use:               "set [options] [NAME]",
+	Short:             "Set a virtual machine setting",
+	Long:              "Set an updatable virtual machine setting",
+	PersistentPreRunE: machinePreRunE,
+	RunE:              setMachine,
+	Args:              cobra.MaximumNArgs(1),
+	Example:           `podman machine set --rootful=false`,
+	ValidArgsFunction: completion.AutocompleteNone,
+}
 
 var (
 	setFlags = SetFlags{}
-	setOpts  = machine.SetOptions{}
+	setOpts  = define.SetOptions{}
 )
 
 type SetFlags struct {
@@ -37,6 +34,7 @@ type SetFlags struct {
 	Rootful            bool
 	UserModeNetworking bool
 	USBs               []string
+	ImportNativeCA     bool
 }
 
 func init() {
@@ -84,20 +82,19 @@ func init() {
 	userModeNetFlagName := "user-mode-networking"
 	flags.BoolVar(&setFlags.UserModeNetworking, userModeNetFlagName, false, // defaults not-relevant due to use of Changed()
 		"Whether this machine should use user-mode networking, routing traffic through a host user-space process")
+
+	importNativeCaFlagName := "import-native-ca"
+	flags.BoolVar(&setFlags.ImportNativeCA, importNativeCaFlagName, false, // defaults not-relevant due to use of Changed()
+		"Import the host trusted CA certificates into the machine")
 }
 
 func setMachine(cmd *cobra.Command, args []string) error {
-	var (
-		vm  machine.VM
-		err error
-	)
-
 	vmName := defaultMachineName
 	if len(args) > 0 && len(args[0]) > 0 {
 		vmName = args[0]
 	}
 
-	vm, err = provider.LoadVMByName(vmName)
+	mc, vmProvider, err := shim.VMExists(vmName)
 	if err != nil {
 		return err
 	}
@@ -106,13 +103,21 @@ func setMachine(cmd *cobra.Command, args []string) error {
 		setOpts.Rootful = &setFlags.Rootful
 	}
 	if cmd.Flags().Changed("cpus") {
+		if err := checkMaxCPUs(setFlags.CPUs); err != nil {
+			return err
+		}
 		setOpts.CPUs = &setFlags.CPUs
 	}
 	if cmd.Flags().Changed("memory") {
-		setOpts.Memory = &setFlags.Memory
+		newMemory := strongunits.MiB(setFlags.Memory)
+		if err := checkMaxMemory(newMemory); err != nil {
+			return err
+		}
+		setOpts.Memory = &newMemory
 	}
 	if cmd.Flags().Changed("disk-size") {
-		setOpts.DiskSize = &setFlags.DiskSize
+		newDiskSizeGB := strongunits.GiB(setFlags.DiskSize)
+		setOpts.DiskSize = &newDiskSizeGB
 	}
 	if cmd.Flags().Changed("user-mode-networking") {
 		setOpts.UserModeNetworking = &setFlags.UserModeNetworking
@@ -120,11 +125,11 @@ func setMachine(cmd *cobra.Command, args []string) error {
 	if cmd.Flags().Changed("usb") {
 		setOpts.USBs = &setFlags.USBs
 	}
-
-	setErrs, lasterr := vm.Set(vmName, setOpts)
-	for _, err := range setErrs {
-		fmt.Fprintf(os.Stderr, "%v\n", err)
+	if cmd.Flags().Changed("import-native-ca") {
+		setOpts.ImportNativeCA = &setFlags.ImportNativeCA
 	}
 
-	return lasterr
+	// At this point, we have the known changed information, etc
+	// Walk through changes to the providers if they need them
+	return shim.Set(mc, vmProvider, setOpts)
 }

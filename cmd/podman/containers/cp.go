@@ -1,26 +1,27 @@
 package containers
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/user"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
 
-	"errors"
-
-	buildahCopiah "github.com/containers/buildah/copier"
-	"github.com/containers/podman/v4/cmd/podman/common"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/pkg/copy"
-	"github.com/containers/podman/v4/pkg/domain/entities"
-	"github.com/containers/podman/v4/pkg/errorhandling"
-	"github.com/containers/storage/pkg/archive"
-	"github.com/containers/storage/pkg/idtools"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
+	"go.podman.io/buildah/copier"
+	"go.podman.io/podman/v6/cmd/podman/common"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/pkg/copy"
+	"go.podman.io/podman/v6/pkg/domain/entities"
+	"go.podman.io/podman/v6/pkg/errorhandling"
+	"go.podman.io/storage/pkg/archive"
+	"go.podman.io/storage/pkg/idtools"
 )
 
 var (
@@ -87,18 +88,18 @@ func cp(cmd *cobra.Command, args []string) error {
 	}
 
 	if len(sourceContainerStr) > 0 && len(destContainerStr) > 0 {
-		return copyContainerToContainer(sourceContainerStr, sourcePath, destContainerStr, destPath)
+		return copyContainerToContainer(cmd.Context(), sourceContainerStr, sourcePath, destContainerStr, destPath)
 	} else if len(sourceContainerStr) > 0 {
-		return copyFromContainer(sourceContainerStr, sourcePath, destPath)
+		return copyFromContainer(cmd.Context(), sourceContainerStr, sourcePath, destPath)
 	}
 
-	return copyToContainer(destContainerStr, destPath, sourcePath)
+	return copyToContainer(cmd.Context(), destContainerStr, destPath, sourcePath)
 }
 
 // containerMustExist returns an error if the specified container does not
 // exist.
-func containerMustExist(container string) error {
-	exists, err := registry.ContainerEngine().ContainerExists(registry.GetContext(), container, entities.ContainerExistsOptions{})
+func containerMustExist(ctx context.Context, container string) error {
+	exists, err := registry.ContainerEngine().ContainerExists(ctx, container, entities.ContainerExistsOptions{})
 	if err != nil {
 		return err
 	}
@@ -115,27 +116,28 @@ func doCopy(funcA func() error, funcB func() error) error {
 	go func() {
 		errChan <- funcA()
 	}()
-	var copyErrors []error
-	copyErrors = append(copyErrors, funcB())
-	copyErrors = append(copyErrors, <-errChan)
+	copyErrors := []error{
+		funcB(),
+		<-errChan,
+	}
 	return errorhandling.JoinErrors(copyErrors)
 }
 
-func copyContainerToContainer(sourceContainer string, sourcePath string, destContainer string, destPath string) error {
-	if err := containerMustExist(sourceContainer); err != nil {
+func copyContainerToContainer(ctx context.Context, sourceContainer string, sourcePath string, destContainer string, destPath string) error {
+	if err := containerMustExist(ctx, sourceContainer); err != nil {
 		return err
 	}
 
-	if err := containerMustExist(destContainer); err != nil {
+	if err := containerMustExist(ctx, destContainer); err != nil {
 		return err
 	}
 
-	sourceContainerInfo, err := registry.ContainerEngine().ContainerStat(registry.GetContext(), sourceContainer, sourcePath)
+	sourceContainerInfo, err := registry.ContainerEngine().ContainerStat(ctx, sourceContainer, sourcePath)
 	if err != nil {
 		return fmt.Errorf("%q could not be found on container %s: %w", sourcePath, sourceContainer, err)
 	}
 
-	destContainerBaseName, destContainerInfo, destResolvedToParentDir, err := resolvePathOnDestinationContainer(destContainer, destPath, false)
+	destContainerBaseName, destContainerInfo, destResolvedToParentDir, err := resolvePathOnDestinationContainer(ctx, destContainer, destPath, false)
 	if err != nil {
 		return err
 	}
@@ -147,7 +149,7 @@ func copyContainerToContainer(sourceContainer string, sourcePath string, destCon
 	sourceContainerTarget := sourceContainerInfo.LinkTarget
 	destContainerTarget := destContainerInfo.LinkTarget
 	if !destContainerInfo.IsDir {
-		destContainerTarget = filepath.Dir(destPath)
+		destContainerTarget = path.Dir(destPath)
 	}
 
 	// If we copy a directory via the "." notation and the container path
@@ -158,15 +160,15 @@ func copyContainerToContainer(sourceContainer string, sourcePath string, destCon
 	// Hence, whenever "." is the source and the destination does not
 	// exist, we copy the source's parent and let the copier package create
 	// the destination via the Rename option.
-	if destResolvedToParentDir && sourceContainerInfo.IsDir && filepath.Base(sourcePath) == "." {
-		sourceContainerTarget = filepath.Dir(sourceContainerTarget)
+	if destResolvedToParentDir && sourceContainerInfo.IsDir && path.Base(sourcePath) == "." {
+		sourceContainerTarget = path.Dir(sourceContainerTarget)
 	}
 
 	reader, writer := io.Pipe()
 
 	sourceContainerCopy := func() error {
 		defer writer.Close()
-		copyFunc, err := registry.ContainerEngine().ContainerCopyToArchive(registry.GetContext(), sourceContainer, sourceContainerTarget, writer)
+		copyFunc, err := registry.ContainerEngine().ContainerCopyToArchive(ctx, sourceContainer, sourceContainerTarget, writer)
 		if err != nil {
 			return err
 		}
@@ -183,10 +185,10 @@ func copyContainerToContainer(sourceContainer string, sourcePath string, destCon
 		if (!sourceContainerInfo.IsDir && !destContainerInfo.IsDir) || destResolvedToParentDir {
 			// If we're having a file-to-file copy, make sure to
 			// rename accordingly.
-			copyOptions.Rename = map[string]string{filepath.Base(sourceContainerTarget): destContainerBaseName}
+			copyOptions.Rename = map[string]string{path.Base(sourceContainerTarget): destContainerBaseName}
 		}
 
-		copyFunc, err := registry.ContainerEngine().ContainerCopyFromArchive(registry.GetContext(), destContainer, destContainerTarget, reader, copyOptions)
+		copyFunc, err := registry.ContainerEngine().ContainerCopyFromArchive(ctx, destContainer, destContainerTarget, reader, copyOptions)
 		if err != nil {
 			return err
 		}
@@ -200,44 +202,44 @@ func copyContainerToContainer(sourceContainer string, sourcePath string, destCon
 }
 
 // copyFromContainer copies from the containerPath on the container to hostPath.
-func copyFromContainer(container string, containerPath string, hostPath string) error {
-	if err := containerMustExist(container); err != nil {
+func copyFromContainer(ctx context.Context, container string, containerPath string, hostPath string) error {
+	if err := containerMustExist(ctx, container); err != nil {
 		return err
 	}
 
-	isStdout := false
-	if hostPath == "-" {
-		isStdout = true
-		hostPath = os.Stdout.Name()
-	}
+	isStdout := hostPath == "-"
 
-	containerInfo, err := registry.ContainerEngine().ContainerStat(registry.GetContext(), container, containerPath)
+	containerInfo, err := registry.ContainerEngine().ContainerStat(ctx, container, containerPath)
 	if err != nil {
 		return fmt.Errorf("%q could not be found on container %s: %w", containerPath, container, err)
 	}
 
 	var hostBaseName string
 	var resolvedToHostParentDir bool
-	hostInfo, hostInfoErr := copy.ResolveHostPath(hostPath)
-	if hostInfoErr != nil {
-		if strings.HasSuffix(hostPath, "/") {
-			return fmt.Errorf("%q could not be found on the host: %w", hostPath, hostInfoErr)
+	hostInfo := &copy.FileInfo{}
+	if !isStdout {
+		var hostInfoErr error
+		hostInfo, hostInfoErr = copy.ResolveHostPath(hostPath)
+		if hostInfoErr != nil {
+			if strings.HasSuffix(hostPath, "/") {
+				return fmt.Errorf("%q could not be found on the host: %w", hostPath, hostInfoErr)
+			}
+			// If it doesn't exist, then let's have a look at the parent dir.
+			parentDir := filepath.Dir(hostPath)
+			hostInfo, err = copy.ResolveHostPath(parentDir)
+			if err != nil {
+				return fmt.Errorf("%q could not be found on the host: %w", hostPath, hostInfoErr)
+			}
+			// If the specified path does not exist, we need to assume that
+			// it'll be created while copying.  Hence, we use it as the
+			// base path.
+			hostBaseName = filepath.Base(hostPath)
+			resolvedToHostParentDir = true
+		} else {
+			// If the specified path exists on the host, we must use its
+			// base path as it may have changed due to symlink evaluations.
+			hostBaseName = filepath.Base(hostInfo.LinkTarget)
 		}
-		// If it doesn't exist, then let's have a look at the parent dir.
-		parentDir := filepath.Dir(hostPath)
-		hostInfo, err = copy.ResolveHostPath(parentDir)
-		if err != nil {
-			return fmt.Errorf("%q could not be found on the host: %w", hostPath, hostInfoErr)
-		}
-		// If the specified path does not exist, we need to assume that
-		// it'll be created while copying.  Hence, we use it as the
-		// base path.
-		hostBaseName = filepath.Base(hostPath)
-		resolvedToHostParentDir = true
-	} else {
-		// If the specified path exists on the host, we must use its
-		// base path as it may have changed due to symlink evaluations.
-		hostBaseName = filepath.Base(hostInfo.LinkTarget)
 	}
 
 	if !isStdout {
@@ -261,8 +263,8 @@ func copyFromContainer(container string, containerPath string, hostPath string) 
 	// we copy the source's parent and let the copier package create the
 	// destination via the Rename option.
 	containerTarget := containerInfo.LinkTarget
-	if resolvedToHostParentDir && containerInfo.IsDir && filepath.Base(containerTarget) == "." {
-		containerTarget = filepath.Dir(containerTarget)
+	if resolvedToHostParentDir && containerInfo.IsDir && path.Base(containerTarget) == "." {
+		containerTarget = path.Dir(containerTarget)
 	}
 
 	if !isStdout && containerInfo.IsDir && !hostInfo.IsDir {
@@ -297,7 +299,7 @@ func copyFromContainer(container string, containerPath string, hostPath string) 
 			logrus.Debugf("Error converting GID %q to int: %v", groot.Gid, err)
 		}
 
-		putOptions := buildahCopiah.PutOptions{
+		putOptions := copier.PutOptions{
 			ChownDirs:            &idPair,
 			ChownFiles:           &idPair,
 			IgnoreDevices:        true,
@@ -307,13 +309,13 @@ func copyFromContainer(container string, containerPath string, hostPath string) 
 		if (!containerInfo.IsDir && !hostInfo.IsDir) || resolvedToHostParentDir {
 			// If we're having a file-to-file copy, make sure to
 			// rename accordingly.
-			putOptions.Rename = map[string]string{filepath.Base(containerTarget): hostBaseName}
+			putOptions.Rename = map[string]string{path.Base(containerTarget): hostBaseName}
 		}
 		dir := hostInfo.LinkTarget
 		if !hostInfo.IsDir {
 			dir = filepath.Dir(dir)
 		}
-		if err := buildahCopiah.Put(dir, "", putOptions, reader); err != nil {
+		if err := copier.PutContext(ctx, dir, "", putOptions, reader); err != nil {
 			return fmt.Errorf("copying to host: %w", err)
 		}
 		return nil
@@ -321,7 +323,7 @@ func copyFromContainer(container string, containerPath string, hostPath string) 
 
 	containerCopy := func() error {
 		defer writer.Close()
-		copyFunc, err := registry.ContainerEngine().ContainerCopyToArchive(registry.GetContext(), container, containerTarget, writer)
+		copyFunc, err := registry.ContainerEngine().ContainerCopyToArchive(ctx, container, containerTarget, writer)
 		if err != nil {
 			return err
 		}
@@ -334,24 +336,26 @@ func copyFromContainer(container string, containerPath string, hostPath string) 
 }
 
 // copyToContainer copies the hostPath to containerPath on the container.
-func copyToContainer(container string, containerPath string, hostPath string) error {
-	if err := containerMustExist(container); err != nil {
+func copyToContainer(ctx context.Context, container string, containerPath string, hostPath string) error {
+	if err := containerMustExist(ctx, container); err != nil {
 		return err
 	}
 
+	hostInfo := &copy.FileInfo{}
+	var err error
+
 	isStdin := false
 	if hostPath == "-" {
-		hostPath = os.Stdin.Name()
 		isStdin = true
+	} else {
+		// Make sure that host path exists if not copying from stdin.
+		hostInfo, err = copy.ResolveHostPath(hostPath)
+		if err != nil {
+			return fmt.Errorf("%q could not be found on the host: %w", hostPath, err)
+		}
 	}
 
-	// Make sure that host path exists.
-	hostInfo, err := copy.ResolveHostPath(hostPath)
-	if err != nil {
-		return fmt.Errorf("%q could not be found on the host: %w", hostPath, err)
-	}
-
-	containerBaseName, containerInfo, containerResolvedToParentDir, err := resolvePathOnDestinationContainer(container, containerPath, isStdin)
+	containerBaseName, containerInfo, containerResolvedToParentDir, err := resolvePathOnDestinationContainer(ctx, container, containerPath, isStdin)
 	if err != nil {
 		return err
 	}
@@ -416,7 +420,7 @@ func copyToContainer(container string, containerPath string, hostPath string) er
 			return err
 		}
 
-		getOptions := buildahCopiah.GetOptions{
+		getOptions := copier.GetOptions{
 			// Unless the specified path points to ".", we want to
 			// copy the base directory.
 			KeepDirectoryNames: hostInfo.IsDir && filepath.Base(hostTarget) != ".",
@@ -426,7 +430,11 @@ func copyToContainer(container string, containerPath string, hostPath string) er
 			// rename accordingly.
 			getOptions.Rename = map[string]string{filepath.Base(hostTarget): containerBaseName}
 		}
-		if err := buildahCopiah.Get("/", "", getOptions, []string{hostTarget}, writer); err != nil {
+
+		// On Windows, the root path needs to be <drive>:\, while otherwise
+		// it needs to be /. Combining filepath.VolumeName() + string(os.PathSeparator)
+		// gives us the correct path for the current OS.
+		if err := copier.GetContext(ctx, filepath.VolumeName(hostTarget)+string(os.PathSeparator), "", getOptions, []string{hostTarget}, writer); err != nil {
 			return fmt.Errorf("copying from host: %w", err)
 		}
 		return nil
@@ -436,10 +444,10 @@ func copyToContainer(container string, containerPath string, hostPath string) er
 		defer reader.Close()
 		target := containerInfo.FileInfo.LinkTarget
 		if !containerInfo.IsDir {
-			target = filepath.Dir(target)
+			target = path.Dir(target)
 		}
 
-		copyFunc, err := registry.ContainerEngine().ContainerCopyFromArchive(registry.GetContext(), container, target, reader, entities.CopyOptions{Chown: chown, NoOverwriteDirNonDir: !cpOpts.OverwriteDirNonDir})
+		copyFunc, err := registry.ContainerEngine().ContainerCopyFromArchive(ctx, container, target, reader, entities.CopyOptions{Chown: chown, NoOverwriteDirNonDir: !cpOpts.OverwriteDirNonDir})
 		if err != nil {
 			return err
 		}
@@ -455,43 +463,43 @@ func copyToContainer(container string, containerPath string, hostPath string) er
 // resolvePathOnDestinationContainer resolves the specified path on the
 // container.  If the path does not exist, it attempts to use the parent
 // directory.
-func resolvePathOnDestinationContainer(container string, containerPath string, isStdin bool) (baseName string, containerInfo *entities.ContainerStatReport, resolvedToParentDir bool, err error) {
-	containerInfo, err = registry.ContainerEngine().ContainerStat(registry.GetContext(), container, containerPath)
+func resolvePathOnDestinationContainer(ctx context.Context, container string, containerPath string, isStdin bool) (baseName string, containerInfo *entities.ContainerStatReport, resolvedToParentDir bool, err error) {
+	containerInfo, err = registry.ContainerEngine().ContainerStat(ctx, container, containerPath)
 	if err == nil {
-		baseName = filepath.Base(containerInfo.LinkTarget)
-		return //nolint: nilerr
+		baseName = path.Base(containerInfo.LinkTarget)
+		return baseName, containerInfo, resolvedToParentDir, err //nolint: nilerr
 	}
 
 	if strings.HasSuffix(containerPath, "/") {
 		err = fmt.Errorf("%q could not be found on container %s: %w", containerPath, container, err)
-		return
+		return baseName, containerInfo, resolvedToParentDir, err
 	}
 	if isStdin {
 		err = errors.New("destination must be a directory when copying from stdin")
-		return
+		return baseName, containerInfo, resolvedToParentDir, err
 	}
 
 	// NOTE: containerInfo may actually be set.  That happens when
 	// the container path is a symlink into nirvana.  In that case,
 	// we must use the symlinked path instead.
-	path := containerPath
+	parentPath := containerPath
 	if containerInfo != nil {
-		baseName = filepath.Base(containerInfo.LinkTarget)
-		path = containerInfo.LinkTarget
+		baseName = path.Base(containerInfo.LinkTarget)
+		parentPath = containerInfo.LinkTarget
 	} else {
-		baseName = filepath.Base(containerPath)
+		baseName = path.Base(containerPath)
 	}
 
-	parentDir, err := containerParentDir(container, path)
+	parentDir, err := containerParentDir(ctx, container, parentPath)
 	if err != nil {
-		err = fmt.Errorf("could not determine parent dir of %q on container %s: %w", path, container, err)
-		return
+		err = fmt.Errorf("could not determine parent dir of %q on container %s: %w", parentPath, container, err)
+		return baseName, containerInfo, resolvedToParentDir, err
 	}
 
-	containerInfo, err = registry.ContainerEngine().ContainerStat(registry.GetContext(), container, parentDir)
+	containerInfo, err = registry.ContainerEngine().ContainerStat(ctx, container, parentDir)
 	if err != nil {
 		err = fmt.Errorf("%q could not be found on container %s: %w", containerPath, container, err)
-		return
+		return baseName, containerInfo, resolvedToParentDir, err
 	}
 
 	resolvedToParentDir = true
@@ -501,20 +509,23 @@ func resolvePathOnDestinationContainer(container string, containerPath string, i
 // containerParentDir returns the parent directory of the specified path on the
 // container.  If the path is relative, it will be resolved relative to the
 // container's working directory (or "/" if the work dir isn't set).
-func containerParentDir(container string, containerPath string) (string, error) {
-	if filepath.IsAbs(containerPath) {
-		return filepath.Dir(containerPath), nil
+func containerParentDir(ctx context.Context, container string, containerPath string) (string, error) {
+	// This is specifically a path in the (linux) container, so we need to intentionally use
+	// path instead of filepath to ensure we don't try to parse container paths using the
+	// host OS conventions.
+	if path.IsAbs(containerPath) {
+		return path.Dir(containerPath), nil
 	}
-	inspectData, _, err := registry.ContainerEngine().ContainerInspect(registry.GetContext(), []string{container}, entities.InspectOptions{})
+	inspectData, _, err := registry.ContainerEngine().ContainerInspect(ctx, []string{container}, entities.InspectOptions{})
 	if err != nil {
 		return "", err
 	}
 	if len(inspectData) != 1 {
 		return "", fmt.Errorf("inspecting container %q: expected 1 data item but got %d", container, len(inspectData))
 	}
-	workDir := filepath.Join("/", inspectData[0].Config.WorkingDir)
-	workDir = filepath.Join(workDir, containerPath)
-	return filepath.Dir(workDir), nil
+	workDir := path.Join("/", inspectData[0].Config.WorkingDir)
+	workDir = path.Join(workDir, containerPath)
+	return path.Dir(workDir), nil
 }
 
 // validateFileInfo returns an error if the specified FileInfo doesn't point to

@@ -6,14 +6,14 @@ import (
 	"os"
 	"strings"
 
-	"github.com/containers/podman/v4/cmd/podman/common"
-	"github.com/containers/podman/v4/cmd/podman/parse"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/cmd/podman/utils"
-	"github.com/containers/podman/v4/cmd/podman/validate"
-	"github.com/containers/podman/v4/pkg/domain/entities"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"go.podman.io/podman/v6/cmd/podman/common"
+	"go.podman.io/podman/v6/cmd/podman/parse"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/cmd/podman/utils"
+	"go.podman.io/podman/v6/cmd/podman/validate"
+	"go.podman.io/podman/v6/pkg/domain/entities"
 )
 
 var (
@@ -69,7 +69,7 @@ func networkPrune(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	responses, err := registry.ContainerEngine().NetworkPrune(registry.Context(), networkPruneOptions)
+	responses, err := registry.ContainerEngine().NetworkPrune(cmd.Context(), networkPruneOptions)
 	if err != nil {
 		setExitCode(err)
 		return err

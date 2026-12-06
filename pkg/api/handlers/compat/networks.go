@@ -1,55 +1,116 @@
+//go:build !remote && (linux || freebsd)
+
 package compat
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 
-	nettypes "github.com/containers/common/libnetwork/types"
-	netutil "github.com/containers/common/libnetwork/util"
-	"github.com/containers/podman/v4/libpod"
-	"github.com/containers/podman/v4/libpod/define"
-	"github.com/containers/podman/v4/pkg/api/handlers/utils"
-	api "github.com/containers/podman/v4/pkg/api/types"
-	"github.com/containers/podman/v4/pkg/domain/entities"
-	"github.com/containers/podman/v4/pkg/domain/infra/abi"
-	"github.com/containers/podman/v4/pkg/util"
-	"github.com/docker/docker/api/types"
+	nettypes "go.podman.io/common/libnetwork/types"
+	netutil "go.podman.io/common/libnetwork/util"
+	"go.podman.io/podman/v6/libpod"
+	"go.podman.io/podman/v6/libpod/define"
+	"go.podman.io/podman/v6/pkg/api/handlers/utils"
+	api "go.podman.io/podman/v6/pkg/api/types"
+	"go.podman.io/podman/v6/pkg/domain/entities"
+	"go.podman.io/podman/v6/pkg/domain/infra/abi"
+	"go.podman.io/podman/v6/pkg/util"
 
-	dockerNetwork "github.com/docker/docker/api/types/network"
+	dockerNetwork "github.com/moby/moby/api/types/network"
 	"github.com/sirupsen/logrus"
 )
 
-type containerNetStatus struct {
-	name   string
-	id     string
-	status map[string]nettypes.StatusBlock
+// leaseRangeToDockerIPRange maps a Libpod LeaseRange back to the Docker IPAM
+// IPRange it was derived from, or the zero Prefix when the range is not exactly
+// the usable span of a CIDR.
+//
+// CreateNetwork builds the lease range with FirstIPInSubnet/LastIPInSubnet, so
+// StartIP is the network address plus one and EndIP is the broadcast address.
+// XORing the network address with EndIP yields the host mask, which identifies
+// the prefix length in a single step; requiring that mask to be a run of
+// trailing ones, and the network address to be aligned to it, is what rejects
+// partial ranges such as 10.0.0.5-10.0.0.99.
+func leaseRangeToDockerIPRange(lr *nettypes.LeaseRange) netip.Prefix {
+	if lr == nil || lr.StartIP == nil || lr.EndIP == nil {
+		return netip.Prefix{}
+	}
+
+	start, ok := netip.AddrFromSlice(lr.StartIP)
+	if !ok {
+		return netip.Prefix{}
+	}
+	end, ok := netip.AddrFromSlice(lr.EndIP)
+	if !ok {
+		return netip.Prefix{}
+	}
+
+	// Collapse 4-in-6 so both addresses agree on a family and bit length.
+	start = start.Unmap()
+	end = end.Unmap()
+	if start.BitLen() != end.BitLen() || end.Less(start) {
+		return netip.Prefix{}
+	}
+
+	// A single-address range is a host route; there is no network address below it.
+	if start == end {
+		return netip.PrefixFrom(start, start.BitLen())
+	}
+
+	network := start.Prev()
+	if !network.IsValid() {
+		// start was the all-zero address, so no network address precedes it.
+		return netip.Prefix{}
+	}
+
+	hostBits, ok := hostBitsBetween(network, end)
+	if !ok {
+		return netip.Prefix{}
+	}
+
+	// Masked clears the host bits, so a network address that does not survive it
+	// was never aligned to the prefix and the range is not a whole CIDR.
+	pfx := netip.PrefixFrom(network, network.BitLen()-hostBits)
+	if pfx.Masked().Addr() != network {
+		return netip.Prefix{}
+	}
+	return pfx
 }
 
-func getContainerNetStatuses(rt *libpod.Runtime) ([]containerNetStatus, error) {
-	cons, err := rt.GetAllContainers()
-	if err != nil {
-		return nil, err
-	}
-	statuses := make([]containerNetStatus, 0, len(cons))
-	for _, con := range cons {
-		status, err := con.GetNetworkStatus()
-		if err != nil {
-			if errors.Is(err, define.ErrNoSuchCtr) || errors.Is(err, define.ErrCtrRemoved) {
-				continue
-			}
-			return nil, err
-		}
+// hostBitsBetween counts the host bits implied by the mask network^end, and
+// reports whether that mask is a contiguous run of trailing ones, i.e. of the
+// form 0...01...1. Anything else means the range does not line up with a CIDR
+// boundary. Both addresses are compared in their 16-byte form, which is safe
+// because the caller has already established that they share a family.
+func hostBitsBetween(network, end netip.Addr) (int, bool) {
+	n, e := network.As16(), end.As16()
 
-		statuses = append(statuses, containerNetStatus{
-			id:     con.ID(),
-			name:   con.Name(),
-			status: status,
-		})
+	hostBits := 0
+	i := 15
+	for i >= 0 && n[i]^e[i] == 0xff {
+		hostBits += 8
+		i--
 	}
-	return statuses, nil
+	if i >= 0 {
+		h := n[i] ^ e[i]
+		if h&(h+1) != 0 {
+			return 0, false
+		}
+		for h != 0 {
+			hostBits++
+			h >>= 1
+		}
+		// Every byte above the mask must match, or the two ends sit in
+		// different networks.
+		for i--; i >= 0; i-- {
+			if n[i] != e[i] {
+				return 0, false
+			}
+		}
+	}
+	return hostBits, true
 }
 
 func normalizeNetworkName(rt *libpod.Runtime, name string) (string, bool) {
@@ -86,50 +147,76 @@ func InspectNetwork(w http.ResponseWriter, r *http.Request) {
 		utils.NetworkNotFound(w, name, err)
 		return
 	}
-	statuses, err := getContainerNetStatuses(runtime)
+	ic := abi.ContainerEngine{Libpod: runtime}
+	statuses, err := ic.GetContainerNetStatuses()
 	if err != nil {
 		utils.InternalServerError(w, err)
 		return
 	}
-	report := convertLibpodNetworktoDockerNetwork(runtime, statuses, &net, changed)
+	report, err := convertLibpodNetworktoDockerNetwork(runtime, statuses, &net, changed)
+	if err != nil {
+		utils.InternalServerError(w, err)
+		return
+	}
 	utils.WriteResponse(w, http.StatusOK, report)
 }
 
-func convertLibpodNetworktoDockerNetwork(runtime *libpod.Runtime, statuses []containerNetStatus, network *nettypes.Network, changeDefaultName bool) *types.NetworkResource {
-	containerEndpoints := make(map[string]types.EndpointResource, len(statuses))
+func convertLibpodNetworktoDockerNetwork(runtime *libpod.Runtime, statuses []abi.ContainerNetStatus, network *nettypes.Network, changeDefaultName bool) (*dockerNetwork.Inspect, error) {
+	containerEndpoints := make(map[string]dockerNetwork.EndpointResource, len(statuses))
 	for _, st := range statuses {
-		if netData, ok := st.status[network.Name]; ok {
-			ipv4Address := ""
-			ipv6Address := ""
-			macAddr := ""
+		if netData, ok := st.Status[network.Name]; ok {
+			var err error
+			var ipv4_pfx netip.Prefix
+			var ipv6_pfx netip.Prefix
+			macAddr := nettypes.HardwareAddr{}
 			for _, dev := range netData.Interfaces {
 				for _, subnet := range dev.Subnets {
 					// Note the docker API really wants the full CIDR subnet not just a single ip.
 					// https://github.com/containers/podman/pull/12328
 					if netutil.IsIPv4(subnet.IPNet.IP) {
-						ipv4Address = subnet.IPNet.String()
+						ipv4_pfx, err = netip.ParsePrefix(subnet.IPNet.String())
+						if err != nil {
+							return nil, fmt.Errorf("invalid IPv4Address %q: %w", subnet.IPNet.String(), err)
+						}
 					} else {
-						ipv6Address = subnet.IPNet.String()
+						ipv6_pfx, err = netip.ParsePrefix(subnet.IPNet.String())
+						if err != nil {
+							return nil, fmt.Errorf("invalid IPv6Address %q: %w", subnet.IPNet.String(), err)
+						}
 					}
 				}
-				macAddr = dev.MacAddress.String()
+				macAddr = dev.MacAddress
 				break
 			}
-			containerEndpoint := types.EndpointResource{
-				Name:        st.name,
-				MacAddress:  macAddr,
-				IPv4Address: ipv4Address,
-				IPv6Address: ipv6Address,
+
+			containerEndpoint := dockerNetwork.EndpointResource{
+				Name:        st.Name,
+				MacAddress:  dockerNetwork.HardwareAddr(net.HardwareAddr(macAddr)),
+				IPv4Address: ipv4_pfx,
+				IPv6Address: ipv6_pfx,
 			}
-			containerEndpoints[st.id] = containerEndpoint
+			containerEndpoints[st.ID] = containerEndpoint
 		}
 	}
 	ipamConfigs := make([]dockerNetwork.IPAMConfig, 0, len(network.Subnets))
 	for _, sub := range network.Subnets {
+		subnet, err := netip.ParsePrefix(sub.Subnet.String())
+		if err != nil {
+			return nil, err
+		}
+		// A subnet may have no gateway, e.g. an internal network without DNS.
+		var gateway netip.Addr
+		if len(sub.Gateway) > 0 {
+			var ok bool
+			gateway, ok = netip.AddrFromSlice(sub.Gateway)
+			if !ok {
+				return nil, fmt.Errorf("invalid gateway IP %v", sub.Gateway)
+			}
+		}
 		ipamConfig := dockerNetwork.IPAMConfig{
-			Subnet:  sub.Subnet.String(),
-			Gateway: sub.Gateway.String(),
-			// TODO add range
+			Subnet:  subnet,
+			Gateway: gateway,
+			IPRange: leaseRangeToDockerIPRange(sub.LeaseRange),
 		}
 		ipamConfigs = append(ipamConfigs, ipamConfig)
 	}
@@ -147,31 +234,30 @@ func convertLibpodNetworktoDockerNetwork(runtime *libpod.Runtime, statuses []con
 	if changeDefaultName && name == runtime.Network().DefaultNetworkName() {
 		name = nettypes.BridgeNetworkDriver
 	}
-	options := network.Options
-	// bridge always has isolate set in the compat API but we should not return it to not confuse callers
-	// https://github.com/containers/podman/issues/15580
-	delete(options, nettypes.IsolateOption)
 
-	report := types.NetworkResource{
-		Name:       name,
-		ID:         network.ID,
-		Driver:     network.Driver,
-		Created:    network.Created,
-		Internal:   network.Internal,
-		EnableIPv6: network.IPv6Enabled,
-		Labels:     network.Labels,
-		Options:    options,
-		IPAM:       ipam,
-		Scope:      "local",
-		Attachable: false,
-		Ingress:    false,
-		ConfigFrom: dockerNetwork.ConfigReference{},
-		ConfigOnly: false,
+	report := dockerNetwork.Inspect{
+		Network: dockerNetwork.Network{
+			Name:       name,
+			ID:         network.ID,
+			Driver:     network.Driver,
+			Created:    network.Created,
+			Scope:      "local",
+			EnableIPv4: true,
+			EnableIPv6: network.IPv6Enabled,
+			IPAM:       ipam,
+			Internal:   network.Internal,
+			Attachable: false,
+			Ingress:    false,
+			ConfigFrom: dockerNetwork.ConfigReference{},
+			ConfigOnly: false,
+			Options:    network.Options,
+			Labels:     network.Labels,
+			Peers:      nil,
+		},
 		Containers: containerEndpoints,
-		Peers:      nil,
 		Services:   nil,
 	}
-	return &report
+	return &report, nil
 }
 
 func ListNetworks(w http.ResponseWriter, r *http.Request) {
@@ -192,28 +278,35 @@ func ListNetworks(w http.ResponseWriter, r *http.Request) {
 		utils.InternalServerError(w, err)
 		return
 	}
-	statuses, err := getContainerNetStatuses(runtime)
+	statuses, err := ic.GetContainerNetStatuses()
 	if err != nil {
 		utils.InternalServerError(w, err)
 		return
 	}
-	reports := make([]*types.NetworkResource, 0, len(nets))
+	reports := make([]*dockerNetwork.Summary, 0, len(nets))
 	for _, net := range nets {
-		report := convertLibpodNetworktoDockerNetwork(runtime, statuses, &net, true)
-		reports = append(reports, report)
+		report, err := convertLibpodNetworktoDockerNetwork(runtime, statuses, &net, true)
+		if err != nil {
+			utils.InternalServerError(w, err)
+			return
+		}
+		reports = append(reports, &dockerNetwork.Summary{
+			Network: report.Network,
+		})
 	}
 	utils.WriteResponse(w, http.StatusOK, reports)
 }
 
 func CreateNetwork(w http.ResponseWriter, r *http.Request) {
 	var (
-		networkCreate   types.NetworkCreateRequest
+		networkCreate   dockerNetwork.CreateRequest
 		network         nettypes.Network
 		responseWarning string
 	)
 	runtime := r.Context().Value(api.RuntimeKey).(*libpod.Runtime)
-	if err := json.NewDecoder(r.Body).Decode(&networkCreate); err != nil {
-		utils.Error(w, http.StatusInternalServerError, fmt.Errorf("Decode(): %w", err))
+
+	if err := utils.ReadJSONFromBody(r, &networkCreate); err != nil {
+		utils.Error(w, http.StatusBadRequest, err)
 		return
 	}
 
@@ -224,14 +317,11 @@ func CreateNetwork(w http.ResponseWriter, r *http.Request) {
 	network.Driver = networkCreate.Driver
 	network.Labels = networkCreate.Labels
 	network.Internal = networkCreate.Internal
-	network.IPv6Enabled = networkCreate.EnableIPv6
+	if networkCreate.EnableIPv6 != nil {
+		network.IPv6Enabled = *networkCreate.EnableIPv6
+	}
 
 	network.Options = make(map[string]string)
-
-	// dockers bridge networks are always isolated from each other
-	if network.Driver == nettypes.BridgeNetworkDriver {
-		network.Options[nettypes.IsolateOption] = "true"
-	}
 
 	for opt, optVal := range networkCreate.Options {
 		switch opt {
@@ -264,25 +354,22 @@ func CreateNetwork(w http.ResponseWriter, r *http.Request) {
 	if networkCreate.IPAM != nil && len(networkCreate.IPAM.Config) > 0 {
 		for _, conf := range networkCreate.IPAM.Config {
 			s := nettypes.Subnet{}
-			if len(conf.Subnet) > 0 {
-				var err error
-				subnet, err := nettypes.ParseCIDR(conf.Subnet)
-				if err != nil {
-					utils.InternalServerError(w, fmt.Errorf("failed to parse subnet: %w", err))
-					return
+			if conf.Subnet.IsValid() {
+				pfx := conf.Subnet.Masked()
+				addr := pfx.Addr()
+
+				s.Subnet = nettypes.IPNet{
+					IPNet: net.IPNet{
+						IP:   net.IP(addr.AsSlice()),
+						Mask: net.CIDRMask(pfx.Bits(), addr.BitLen()),
+					},
 				}
-				s.Subnet = subnet
 			}
-			if len(conf.Gateway) > 0 {
-				gw := net.ParseIP(conf.Gateway)
-				if gw == nil {
-					utils.InternalServerError(w, fmt.Errorf("failed to parse gateway ip %s", conf.Gateway))
-					return
-				}
-				s.Gateway = gw
+			if conf.Gateway.IsValid() {
+				s.Gateway = net.IP(conf.Gateway.AsSlice())
 			}
-			if len(conf.IPRange) > 0 {
-				_, net, err := net.ParseCIDR(conf.IPRange)
+			if conf.IPRange.IsValid() {
+				_, net, err := net.ParseCIDR(conf.IPRange.String())
 				if err != nil {
 					utils.InternalServerError(w, fmt.Errorf("failed to parse ip range: %w", err))
 					return
@@ -383,9 +470,9 @@ func RemoveNetwork(w http.ResponseWriter, r *http.Request) {
 func Connect(w http.ResponseWriter, r *http.Request) {
 	runtime := r.Context().Value(api.RuntimeKey).(*libpod.Runtime)
 
-	var netConnect types.NetworkConnect
-	if err := json.NewDecoder(r.Body).Decode(&netConnect); err != nil {
-		utils.Error(w, http.StatusInternalServerError, fmt.Errorf("Decode(): %w", err))
+	var netConnect dockerNetwork.ConnectRequest
+	if err := utils.ReadJSONFromBody(r, &netConnect); err != nil {
+		utils.Error(w, http.StatusBadRequest, err)
 		return
 	}
 
@@ -397,48 +484,31 @@ func Connect(w http.ResponseWriter, r *http.Request) {
 			netOpts.Aliases = netConnect.EndpointConfig.Aliases
 		}
 
-		// if IP address is provided
-		if len(netConnect.EndpointConfig.IPAddress) > 0 {
-			staticIP := net.ParseIP(netConnect.EndpointConfig.IPAddress)
-			if staticIP == nil {
-				utils.Error(w, http.StatusInternalServerError,
-					fmt.Errorf("failed to parse the ip address %q", netConnect.EndpointConfig.IPAddress))
-				return
+		if netConnect.EndpointConfig.IPAMConfig != nil {
+			ipam := netConnect.EndpointConfig.IPAMConfig
+
+			// IPv4
+			if ipam.IPv4Address.IsValid() {
+				netOpts.StaticIPs = append(
+					netOpts.StaticIPs,
+					net.IP(ipam.IPv4Address.AsSlice()),
+				)
 			}
-			netOpts.StaticIPs = append(netOpts.StaticIPs, staticIP)
+
+			// IPv6
+			if ipam.IPv6Address.IsValid() {
+				netOpts.StaticIPs = append(
+					netOpts.StaticIPs,
+					net.IP(ipam.IPv6Address.AsSlice()),
+				)
+			}
 		}
 
-		if netConnect.EndpointConfig.IPAMConfig != nil {
-			// if IPAMConfig.IPv4Address is provided
-			if len(netConnect.EndpointConfig.IPAMConfig.IPv4Address) > 0 {
-				staticIP := net.ParseIP(netConnect.EndpointConfig.IPAMConfig.IPv4Address)
-				if staticIP == nil {
-					utils.Error(w, http.StatusInternalServerError,
-						fmt.Errorf("failed to parse the ipv4 address %q", netConnect.EndpointConfig.IPAMConfig.IPv4Address))
-					return
-				}
-				netOpts.StaticIPs = append(netOpts.StaticIPs, staticIP)
-			}
-			// if IPAMConfig.IPv6Address is provided
-			if len(netConnect.EndpointConfig.IPAMConfig.IPv6Address) > 0 {
-				staticIP := net.ParseIP(netConnect.EndpointConfig.IPAMConfig.IPv6Address)
-				if staticIP == nil {
-					utils.Error(w, http.StatusInternalServerError,
-						fmt.Errorf("failed to parse the ipv6 address %q", netConnect.EndpointConfig.IPAMConfig.IPv6Address))
-					return
-				}
-				netOpts.StaticIPs = append(netOpts.StaticIPs, staticIP)
-			}
-		}
 		// If MAC address is provided
-		if len(netConnect.EndpointConfig.MacAddress) > 0 {
-			staticMac, err := net.ParseMAC(netConnect.EndpointConfig.MacAddress)
-			if err != nil {
-				utils.Error(w, http.StatusInternalServerError,
-					fmt.Errorf("failed to parse the mac address %q", netConnect.EndpointConfig.IPAMConfig.IPv6Address))
-				return
-			}
-			netOpts.StaticMAC = nettypes.HardwareAddr(staticMac)
+		if len(netConnect.EndpointConfig.MacAddress) != 0 {
+			netOpts.StaticMAC = nettypes.HardwareAddr(
+				net.HardwareAddr(netConnect.EndpointConfig.MacAddress),
+			)
 		}
 	}
 	err := runtime.ConnectContainerToNetwork(netConnect.Container, name, netOpts)
@@ -465,9 +535,9 @@ func Connect(w http.ResponseWriter, r *http.Request) {
 func Disconnect(w http.ResponseWriter, r *http.Request) {
 	runtime := r.Context().Value(api.RuntimeKey).(*libpod.Runtime)
 
-	var netDisconnect types.NetworkDisconnect
-	if err := json.NewDecoder(r.Body).Decode(&netDisconnect); err != nil {
-		utils.Error(w, http.StatusInternalServerError, fmt.Errorf("Decode(): %w", err))
+	var netDisconnect dockerNetwork.DisconnectRequest
+	if err := utils.ReadJSONFromBody(r, &netDisconnect); err != nil {
+		utils.Error(w, http.StatusBadRequest, err)
 		return
 	}
 

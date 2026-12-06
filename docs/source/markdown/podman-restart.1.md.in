@@ -22,30 +22,7 @@ Restart all containers regardless of their current state.
 
 Read container ID from the specified file and restart the container.  Can be specified multiple times.
 
-#### **--filter**, **-f**=*filter*
-
-Filter what containers restart.
-Multiple filters can be given with multiple uses of the --filter flag.
-Filters with the same key work inclusive with the only exception being
-`label` which is exclusive. Filters with different keys always work exclusive.
-
-Valid filters are listed below:
-
-| **Filter** | **Description**                                                                  |
-|------------|----------------------------------------------------------------------------------|
-| id         | [ID] Container's ID (CID prefix match by default; accepts regex)                 |
-| name       | [Name] Container's name (accepts regex)                                          |
-| label      | [Key] or [Key=Value] Label assigned to a container                               |
-| exited     | [Int] Container's exit code                                                      |
-| status     | [Status] Container's status: 'created', 'exited', 'paused', 'running', 'unknown' |
-| ancestor   | [ImageName] Image or descendant used to create container                         |
-| before     | [ID] or [Name] Containers created before this container                          |
-| since      | [ID] or [Name] Containers created since this container                           |
-| volume     | [VolumeName] or [MountpointDestination] Volume mounted in container              |
-| health     | [Status] healthy or unhealthy                                                    |
-| pod        | [Pod] name or full or partial ID of pod                                          |
-| network    | [Network] name or full ID of network                                             |
-| until      | [DateTime] Containers created before the given duration or time.                 |
+@@option filter.container
 
 @@option latest
 
@@ -86,14 +63,66 @@ Restart all containers.
 $ podman restart --all
 ```
 
-Restart container using ID specified in a given files.
+Restart container using ID specified in a given file.
 ```
 $ podman restart --cidfile /home/user/cidfile-1
 $ podman restart --cidfile /home/user/cidfile-1 --cidfile ./cidfile-2
 ```
 
+Restart container by name.
+```
+$ podman restart --filter name=id-name-test
+```
+
+Restart container by label.
+```
+$ podman restart --filter label=app=label-test
+```
+
+Restart container by exit code.
+```
+$ podman restart --filter exited=0
+```
+
+Restart container by status.
+```
+$ podman restart --filter status=running
+```
+
+Restart container by ancestor image.
+```
+$ podman restart --filter ancestor=nginx
+```
+
+Restart containers created before another.
+```
+$ podman restart --filter before=second
+```
+
+Restart containers created since another.
+```
+$ podman restart --filter since=first
+```
+
+Restart container by volume.
+```
+$ podman restart --filter volume=vol-filter
+```
+
+Restart containers in a pod.
+```
+$ podman restart --filter pod=mypod
+```
+
+Restart container by network.
+```
+$ podman restart --filter network=net-filter
+```
+
+Restart containers created until time.
+```
+$ podman restart --filter until=10s
+```
+
 ## SEE ALSO
 **[podman(1)](podman.1.md)**
-
-## HISTORY
-March 2018, Originally compiled by Matt Heon <mheon@redhat.com>

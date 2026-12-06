@@ -1,7 +1,8 @@
+//go:build !remote && (linux || freebsd)
+
 package utils
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,18 +10,17 @@ import (
 	"strings"
 	"time"
 
-	"github.com/containers/podman/v4/libpod/events"
-	api "github.com/containers/podman/v4/pkg/api/types"
-	"github.com/containers/podman/v4/pkg/domain/entities"
-	"github.com/containers/podman/v4/pkg/domain/infra/abi"
+	api "go.podman.io/podman/v6/pkg/api/types"
+	"go.podman.io/podman/v6/pkg/domain/entities"
+	"go.podman.io/podman/v6/pkg/domain/infra/abi"
 
-	"github.com/containers/podman/v4/pkg/api/handlers"
 	"github.com/sirupsen/logrus"
+	"go.podman.io/podman/v6/pkg/api/handlers"
 
-	"github.com/containers/podman/v4/libpod/define"
+	"go.podman.io/podman/v6/libpod/define"
 
-	"github.com/containers/podman/v4/libpod"
 	"github.com/gorilla/schema"
+	"go.podman.io/podman/v6/libpod"
 )
 
 type waitQueryDocker struct {
@@ -46,36 +46,48 @@ func WaitContainerDocker(w http.ResponseWriter, r *http.Request) {
 
 	interval := time.Millisecond * 250
 
-	condition := "not-running"
-	if _, found := r.URL.Query()["condition"]; found {
-		condition = query.Condition
-		if !isValidDockerCondition(query.Condition) {
-			BadRequest(w, "condition", condition, errors.New("not a valid docker condition"))
-			return
-		}
-	}
-
-	name := GetName(r)
-
-	exists, err := containerExists(ctx, name)
-	if err != nil {
-		InternalServerError(w, err)
+	condition := query.Condition
+	switch condition {
+	case "":
+		condition = define.WaitConditionNotRunning
+	case define.WaitConditionNextExit, define.WaitConditionNotRunning, define.WaitConditionRemoved:
+	default:
+		BadRequest(w, "condition", condition, errors.New("not a valid docker condition"))
 		return
 	}
-	if !exists {
-		ContainerNotFound(w, name, define.ErrNoSuchCtr)
+
+	runtime := ctx.Value(api.RuntimeKey).(*libpod.Runtime)
+	name := GetName(r)
+
+	ctr, err := runtime.LookupContainer(name)
+	if err != nil {
+		if errors.Is(err, define.ErrNoSuchCtr) || errors.Is(err, define.ErrCtrRemoved) {
+			ContainerNotFound(w, name, define.ErrNoSuchCtr)
+			return
+		}
+		InternalServerError(w, err)
 		return
 	}
 
 	// In docker compatibility mode we have to send headers in advance,
-	// otherwise docker client would freeze.
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	if flusher, ok := w.(http.Flusher); ok {
-		flusher.Flush()
+	// otherwise Docker client would freeze. They must only be sent once the
+	// wait is armed: docker run sends /start after receiving them, so the
+	// exit could be missed otherwise (#28514).
+	headersSent := false
+	ready := func() {
+		headersSent = true
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
 	}
 
-	exitCode, err := waitDockerCondition(ctx, name, interval, condition)
+	exitCode, err := ctr.WaitForConditionWithInterval(ctx, ready, interval, condition)
+	if err != nil && !headersSent {
+		InternalServerError(w, err)
+		return
+	}
 	var errStruct *struct{ Message string }
 	if err != nil {
 		logrus.Errorf("While waiting on condition: %q", err)
@@ -126,12 +138,29 @@ func WaitContainerLibpod(w http.ResponseWriter, r *http.Request) {
 	}
 	name := GetName(r)
 	reports, err := containerEngine.ContainerWait(r.Context(), []string{name}, opts)
+	if err == nil && len(reports) == 1 {
+		err = reports[0].Error
+	}
 	if err != nil {
 		if errors.Is(err, define.ErrNoSuchCtr) {
+			// Special case: In the common scenario of podman-remote run --rm
+			// the API is required to attach + start + wait to get exit code.
+			// This has the problem that the wait call races against the container
+			// removal from the cleanup process so it may not get the exit code back.
+			// However we keep the exit code around for longer than the container so
+			// we can just look it up here. Of course this only works when we get a
+			// full id as param but podman-remote will do that
+			if len(opts.Conditions) == 0 {
+				if code, err := runtime.GetContainerExitCode(name); err == nil {
+					WriteResponse(w, http.StatusOK, strconv.Itoa(int(code)))
+					return
+				}
+			}
 			ContainerNotFound(w, name, err)
 			return
 		}
 		InternalServerError(w, err)
+		return
 	}
 	if len(reports) != 1 {
 		Error(w, http.StatusInternalServerError, fmt.Errorf("the ContainerWait() function returned unexpected count of reports: %d", len(reports)))
@@ -141,136 +170,12 @@ func WaitContainerLibpod(w http.ResponseWriter, r *http.Request) {
 	WriteResponse(w, http.StatusOK, strconv.Itoa(int(reports[0].ExitCode)))
 }
 
-type containerWaitFn func(conditions ...define.ContainerStatus) (int32, error)
-
-func createContainerWaitFn(ctx context.Context, containerName string, interval time.Duration) containerWaitFn {
-	runtime := ctx.Value(api.RuntimeKey).(*libpod.Runtime)
-	var containerEngine entities.ContainerEngine = &abi.ContainerEngine{Libpod: runtime}
-
-	return func(conditions ...define.ContainerStatus) (int32, error) {
-		var rawConditions []string
-		for _, con := range conditions {
-			rawConditions = append(rawConditions, con.String())
-		}
-		opts := entities.WaitOptions{
-			Conditions: rawConditions,
-			Interval:   interval,
-		}
-		ctrWaitReport, err := containerEngine.ContainerWait(ctx, []string{containerName}, opts)
-		if err != nil {
-			return -1, err
-		}
-		if len(ctrWaitReport) != 1 {
-			return -1, fmt.Errorf("the ContainerWait() function returned unexpected count of reports: %d", len(ctrWaitReport))
-		}
-		return ctrWaitReport[0].ExitCode, ctrWaitReport[0].Error
-	}
-}
-
-func isValidDockerCondition(cond string) bool {
-	switch cond {
-	case "next-exit", "removed", "not-running", "":
-		return true
-	}
-	return false
-}
-
-func waitDockerCondition(ctx context.Context, containerName string, interval time.Duration, dockerCondition string) (int32, error) {
-	containerWait := createContainerWaitFn(ctx, containerName, interval)
-
-	var err error
-	var code int32
-	switch dockerCondition {
-	case "next-exit":
-		code, err = waitNextExit(ctx, containerName)
-	case "removed":
-		code, err = waitRemoved(containerWait)
-	case "not-running", "":
-		code, err = waitNotRunning(containerWait)
-	default:
-		panic("not a valid docker condition")
-	}
-	return code, err
-}
-
-var notRunningStates = []define.ContainerStatus{
-	define.ContainerStateCreated,
-	define.ContainerStateRemoving,
-	define.ContainerStateExited,
-	define.ContainerStateConfigured,
-}
-
-func waitRemoved(ctrWait containerWaitFn) (int32, error) {
-	var code int32
-	for {
-		c, err := ctrWait(define.ContainerStateExited)
-		if errors.Is(err, define.ErrNoSuchCtr) {
-			// Make sure to wait until the container has been removed.
-			break
-		}
-		if err != nil {
-			return code, err
-		}
-		// If the container doesn't exist, the return code is -1, so
-		// only set it in case of success.
-		code = c
-	}
-	return code, nil
-}
-
-func waitNextExit(ctx context.Context, containerName string) (int32, error) {
-	runtime := ctx.Value(api.RuntimeKey).(*libpod.Runtime)
-	containerEngine := &abi.ContainerEngine{Libpod: runtime}
-	eventChannel := make(chan *events.Event)
-	errChannel := make(chan error)
-	opts := entities.EventsOptions{
-		EventChan: eventChannel,
-		Filter:    []string{"event=died", fmt.Sprintf("container=%s", containerName)},
-		Stream:    true,
-	}
-
-	// ctx is used to cancel event watching goroutine
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	go func() {
-		errChannel <- containerEngine.Events(ctx, opts)
-	}()
-
-	evt, ok := <-eventChannel
-	if ok {
-		if evt.ContainerExitCode != nil {
-			return int32(*evt.ContainerExitCode), nil
-		}
-		return -1, nil
-	}
-	// if ok == false then containerEngine.Events() has exited
-	// it may happen if request was canceled (e.g. client closed connection prematurely) or
-	// the server is in process of shutting down
-	return -1, <-errChannel
-}
-
-func waitNotRunning(ctrWait containerWaitFn) (int32, error) {
-	return ctrWait(notRunningStates...)
-}
-
-func containerExists(ctx context.Context, name string) (bool, error) {
-	runtime := ctx.Value(api.RuntimeKey).(*libpod.Runtime)
-	var containerEngine entities.ContainerEngine = &abi.ContainerEngine{Libpod: runtime}
-
-	var ctrExistsOpts entities.ContainerExistsOptions
-	ctrExistRep, err := containerEngine.ContainerExists(ctx, name, ctrExistsOpts)
-	if err != nil {
-		return false, err
-	}
-	return ctrExistRep.Value, nil
-}
-
 // PSTitles merges CAPS headers from ps output. All PS headers are single words, except for
 // CAPS. Function compines CAP Headers into single field separated by a space.
 func PSTitles(output string) []string {
 	var titles []string
 
-	for _, title := range strings.Fields(output) {
+	for title := range strings.FieldsSeq(output) {
 		switch title {
 		case "AMBIENT", "INHERITED", "PERMITTED", "EFFECTIVE", "BOUNDING":
 			{

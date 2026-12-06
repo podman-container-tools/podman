@@ -3,10 +3,10 @@ package volumes
 import (
 	"fmt"
 
-	"github.com/containers/podman/v4/cmd/podman/common"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/cmd/podman/utils"
 	"github.com/spf13/cobra"
+	"go.podman.io/podman/v6/cmd/podman/common"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/cmd/podman/utils"
 )
 
 var (
@@ -36,7 +36,7 @@ func init() {
 
 func volumeMount(cmd *cobra.Command, args []string) error {
 	var errs utils.OutputErrors
-	reports, err := registry.ContainerEngine().VolumeMount(registry.GetContext(), args)
+	reports, err := registry.ContainerEngine().VolumeMount(cmd.Context(), args)
 	if err != nil {
 		return err
 	}

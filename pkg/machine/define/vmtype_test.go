@@ -1,5 +1,4 @@
 //go:build (amd64 && !windows) || (arm64 && !windows)
-// +build amd64,!windows arm64,!windows
 
 package define
 
@@ -52,6 +51,42 @@ func TestParseVMType(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got, _ := ParseVMType(tt.fields.input, tt.fields.fallback); got != tt.want {
 				t.Errorf("ParseVMType(%s, %v) = %v, want %v", tt.fields.input, tt.fields.fallback, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestVMType_ImageFormat(t *testing.T) {
+	tests := []struct {
+		name string
+		v    VMType
+		want ImageFormat
+	}{
+		{
+			name: "wsl",
+			v:    WSLVirt,
+			want: Tar,
+		},
+		{
+			name: "applehv",
+			v:    AppleHvVirt,
+			want: Raw,
+		},
+		{
+			name: "qemu",
+			v:    QemuVirt,
+			want: Qcow,
+		},
+		{
+			name: "hyperv",
+			v:    HyperVVirt,
+			want: Vhdx,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.v.ImageFormat(); got != tt.want {
+				t.Errorf("ImageFormat() = %v, want %v", got, tt.want)
 			}
 		})
 	}

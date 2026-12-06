@@ -3,7 +3,7 @@ package images
 import (
 	"io"
 
-	"github.com/containers/podman/v4/pkg/domain/entities/types"
+	"go.podman.io/podman/v6/pkg/domain/entities/types"
 )
 
 // RemoveOptions are optional options for image removal
@@ -62,8 +62,7 @@ type TreeOptions struct {
 // HistoryOptions are optional options image history
 //
 //go:generate go run ../generator/generator.go HistoryOptions
-type HistoryOptions struct {
-}
+type HistoryOptions struct{}
 
 // LoadOptions are optional options for loading an image
 //
@@ -93,6 +92,8 @@ type PruneOptions struct {
 	All *bool
 	// Prune images even when they're used by external containers
 	External *bool
+	// Prune persistent build cache
+	BuildCache *bool
 	// Filters to apply when pruning images
 	Filters map[string][]string
 }
@@ -100,14 +101,12 @@ type PruneOptions struct {
 // TagOptions are optional options for tagging images
 //
 //go:generate go run ../generator/generator.go TagOptions
-type TagOptions struct {
-}
+type TagOptions struct{}
 
 // UntagOptions are optional options for untagging images
 //
 //go:generate go run ../generator/generator.go UntagOptions
-type UntagOptions struct {
-}
+type UntagOptions struct{}
 
 // ImportOptions are optional options for importing images
 //
@@ -137,7 +136,7 @@ type PushOptions struct {
 	All *bool
 	// Authfile is the path to the authentication file. Ignored for remote
 	// calls.
-	Authfile *string
+	Authfile *string `schema:"-"`
 	// Compress tarball image layers when pushing to a directory using the 'dir' transport.
 	Compress *bool
 	// CompressionFormat is the format to use for the compression of the blobs
@@ -162,10 +161,21 @@ type PushOptions struct {
 	SkipTLSVerify *bool `schema:"-"`
 	// RemoveSignatures Discard any pre-existing signatures in the image.
 	RemoveSignatures *bool
+	// Retry number of times to retry push in case of failure
+	Retry *uint
+	// RetryDelay between retries in case of push failures
+	RetryDelay *string
 	// Username for authenticating against the registry.
 	Username *string `schema:"-"`
 	// Quiet can be specified to suppress progress when pushing.
 	Quiet *bool
+
+	// OS to select a platform-specific image from a manifest list.
+	OS *string
+	// Arch to select a platform-specific image from a manifest list.
+	Arch *string
+	// Variant to select a platform-specific image from a manifest list.
+	Variant *string
 
 	// Manifest of the pushed image.  Set by images.Push.
 	ManifestDigest *string
@@ -177,7 +187,7 @@ type PushOptions struct {
 type SearchOptions struct {
 	// Authfile is the path to the authentication file. Ignored for remote
 	// calls.
-	Authfile *string
+	Authfile *string `schema:"-"`
 	// Filters for the search results.
 	Filters map[string][]string
 	// Limit the number of results.
@@ -203,7 +213,7 @@ type PullOptions struct {
 	Arch *string
 	// Authfile is the path to the authentication file. Ignored for remote
 	// calls.
-	Authfile *string
+	Authfile *string `schema:"-"`
 	// OS will overwrite the local operating system (OS) for image
 	// pulls.
 	OS *string
@@ -217,6 +227,10 @@ type PullOptions struct {
 	// Quiet can be specified to suppress pull progress when pulling.  Ignored
 	// for remote calls.
 	Quiet *bool
+	// Retry number of times to retry pull in case of failure
+	Retry *uint
+	// RetryDelay between retries in case of pull failures
+	RetryDelay *string
 	// SkipTLSVerify to skip HTTPS and certificate verification.
 	SkipTLSVerify *bool `schema:"-"`
 	// Username for authenticating against the registry.
@@ -231,10 +245,13 @@ type BuildOptions = types.BuildOptions
 // ExistsOptions are optional options for checking if an image exists
 //
 //go:generate go run ../generator/generator.go ExistsOptions
-type ExistsOptions struct {
-}
+type ExistsOptions struct{}
 
 type ScpOptions struct {
 	Quiet       *bool
 	Destination *string
+	// CompressionFormat is the algorithm used to compress the transfer archive.
+	CompressionFormat *string `schema:"compressionFormat"`
+	// CompressionLevel is the level handed to the compressor.
+	CompressionLevel *int `schema:"compressionLevel"`
 }

@@ -1,12 +1,12 @@
 package images
 
 import (
-	"github.com/containers/podman/v4/cmd/podman/common"
-	"github.com/containers/podman/v4/cmd/podman/inspect"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/pkg/domain/entities"
-	inspectTypes "github.com/containers/podman/v4/pkg/inspect"
 	"github.com/spf13/cobra"
+	"go.podman.io/podman/v6/cmd/podman/common"
+	"go.podman.io/podman/v6/cmd/podman/inspect"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/pkg/domain/entities"
+	inspectTypes "go.podman.io/podman/v6/pkg/inspect"
 )
 
 var (
@@ -18,8 +18,8 @@ var (
 		RunE:              inspectExec,
 		ValidArgsFunction: common.AutocompleteImages,
 		Example: `podman image inspect alpine
-  podman image inspect --format "imageId: {{.Id}} size: {{.Size}}" alpine
-  podman image inspect --format "image: {{.ImageName}} driver: {{.Driver}}" myctr`,
+podman image inspect --format "imageId: {{.Id}} size: {{.Size}}" alpine
+podman image inspect --format "image: {{.ImageName}} driver: {{.Driver}}" myctr`,
 	}
 	inspectOpts *entities.InspectOptions
 )
@@ -39,5 +39,5 @@ func init() {
 
 func inspectExec(cmd *cobra.Command, args []string) error {
 	inspectOpts.Type = common.ImageType
-	return inspect.Inspect(args, *inspectOpts)
+	return inspect.Inspect(cmd.Context(), args, *inspectOpts)
 }

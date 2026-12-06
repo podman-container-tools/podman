@@ -1,15 +1,17 @@
 % podman-pod-logs 1
 
 ## NAME
-podman\-pod\-logs - Display logs for pod with one or more containers
+podman\-pod\-logs - Display logs for a pod with one or more containers
 
 ## SYNOPSIS
 **podman pod logs** [*options*] *pod*
 
 ## DESCRIPTION
-The podman pod logs command batch-retrieves whatever logs are present with all the containers of a pod. Pod logs can be filtered by container name or ID using flag **-c** or **--container** if needed.
+The podman pod logs command batch-retrieves whatever logs are present from all the containers of a pod. Pod logs can be filtered by container name or ID using flag **-c** or **--container** if needed.
 
 Note: A long-running `podman pod log` command with a `-f` or `--follow` option needs to be reinvoked if a new container is added to the pod dynamically; otherwise, logs of newly added containers are not visible in the log stream.
+
+Note: When using the remote client (including macOS and Windows), **-c** or **--container** is required as retrieving logs for all containers in a pod is not supported remotely.
 
 ## OPTIONS
 
@@ -18,6 +20,8 @@ Note: A long-running `podman pod log` command with a `-f` or `--follow` option n
 #### **--container**, **-c**
 
 By default, `podman pod logs` retrieves logs for all the containers available within the pod, differentiated by the field `container`. However, there are use cases where the user wants to limit the log stream only to a particular container of a pod. For such cases, `-c` can be used like `podman pod logs -c ctrNameorID podname`.
+
+Note: This option is required when using the remote client (including macOS and Windows).
 
 @@option follow
 
@@ -37,32 +41,32 @@ By default, `podman pod logs` retrieves logs for all the containers available wi
 
 To view a pod's logs:
 ```
-podman pod logs -t podIdorName
+$ podman pod logs -t podIdorName
 ```
 
-To view logs of a specific container on the pod
+To view logs of a specific container on the pod:
 ```
-podman pod logs -c ctrIdOrName podIdOrName
+$ podman pod logs -c ctrIdOrName podIdOrName
 ```
 
 To view all pod logs:
 ```
-podman pod logs -t --since 0 myserver-pod-1
+$ podman pod logs -t --since 0 myserver-pod-1
 ```
 
 To view a pod's logs since a certain time:
 ```
-podman pod logs -t --since 2017-08-07T10:10:09.055837383-04:00 myserver-pod-1
+$ podman pod logs -t --since 2017-08-07T10:10:09.055837383-04:00 myserver-pod-1
 ```
 
 To view a pod's logs generated in the last 10 minutes:
 ```
-podman pod logs --since 10m myserver-pod-1
+$ podman pod logs --since 10m myserver-pod-1
 ```
 
 To view a pod's logs until 30 minutes ago:
 ```
-podman pod logs --until 30m myserver-pod-1
+$ podman pod logs --until 30m myserver-pod-1
 ```
 
 ## SEE ALSO

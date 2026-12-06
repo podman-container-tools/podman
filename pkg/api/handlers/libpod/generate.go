@@ -1,21 +1,29 @@
+//go:build !remote && (linux || freebsd)
+
 package libpod
 
 import (
 	"fmt"
 	"net/http"
 
-	"github.com/containers/podman/v4/libpod"
-	"github.com/containers/podman/v4/pkg/api/handlers/utils"
-	api "github.com/containers/podman/v4/pkg/api/types"
-	"github.com/containers/podman/v4/pkg/domain/entities"
-	"github.com/containers/podman/v4/pkg/domain/infra/abi"
-	"github.com/containers/podman/v4/pkg/util"
 	"github.com/gorilla/schema"
+	"go.podman.io/common/pkg/config"
+	"go.podman.io/podman/v6/libpod"
+	"go.podman.io/podman/v6/pkg/api/handlers/utils"
+	api "go.podman.io/podman/v6/pkg/api/types"
+	"go.podman.io/podman/v6/pkg/domain/entities"
+	"go.podman.io/podman/v6/pkg/domain/infra/abi"
 )
 
 func GenerateSystemd(w http.ResponseWriter, r *http.Request) {
 	runtime := r.Context().Value(api.RuntimeKey).(*libpod.Runtime)
 	decoder := r.Context().Value(api.DecoderKey).(*schema.Decoder)
+	cfg, err := config.Default()
+	if err != nil {
+		utils.Error(w, http.StatusInternalServerError, fmt.Errorf("reading containers.conf: %w", err))
+		return
+	}
+
 	query := struct {
 		Name                   bool     `schema:"useName"`
 		New                    bool     `schema:"new"`
@@ -34,7 +42,7 @@ func GenerateSystemd(w http.ResponseWriter, r *http.Request) {
 		AdditionalEnvVariables []string `schema:"additionalEnvVariables"`
 	}{
 		StartTimeout: 0,
-		StopTimeout:  util.DefaultContainerConfig().Engine.StopTimeout,
+		StopTimeout:  cfg.Engine.StopTimeout,
 	}
 
 	if err := decoder.Decode(&query, r.URL.Query()); err != nil {
@@ -130,7 +138,5 @@ func GenerateKube(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// FIXME: Content-Type is being set as application/x-tar NOT text/vnd.yaml
-	// https://mailarchive.ietf.org/arch/msg/media-types/e9ZNC0hDXKXeFlAVRWxLCCaG9GI/
-	utils.WriteResponse(w, http.StatusOK, report.Reader)
+	utils.WriteResponseWithContentType(w, http.StatusOK, report.Reader, "text/vnd.yaml")
 }

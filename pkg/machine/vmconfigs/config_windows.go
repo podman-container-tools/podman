@@ -1,21 +1,39 @@
 package vmconfigs
 
 import (
-	"github.com/containers/podman/v4/pkg/machine/hyperv/vsock"
+	"go.podman.io/podman/v6/pkg/machine/define"
+	"go.podman.io/podman/v6/pkg/machine/hyperv/vsock"
+	"go.podman.io/podman/v6/pkg/machine/qemu/command"
 )
 
 type HyperVConfig struct {
+	// ReadyVSock is the pipeline for the guest to alert the host
+	// it is running
+	ReadyVsock vsock.HVSockRegistryEntry
 	// NetworkVSock is for the user networking
-	NetworkHVSock vsock.HVSockRegistryEntry
-	// MountVsocks contains the currently-active vsocks, mapped to the
-	// directory they should be mounted on.
-	MountVsocks map[string]uint64
+	NetworkVSock vsock.HVSockRegistryEntry
+	// FileserverVSocks are for machine mounts (one entry per mount)
+	FileserverVSocks []vsock.HVSockRegistryEntry
 }
 
 type WSLConfig struct {
-	wslstuff *aThing
+	// Uses usermode networking
+	UserModeNetworking bool
+}
+
+type QEMUConfig struct {
+	// QMPMonitor is the qemu monitor object for sending commands
+	QMPMonitor command.Monitor
+	// QEMUPidPath is where to write the PID for QEMU when running
+	QEMUPidPath *define.VMFile
 }
 
 // Stubs
-type QEMUConfig struct{}
-type AppleHVConfig struct{}
+type (
+	AppleHVConfig struct{}
+	LibKrunConfig struct{}
+)
+
+func getHostUID() int {
+	return 1000
+}

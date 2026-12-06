@@ -46,7 +46,7 @@ After=local-fs.target
 [Container]
 Image=registry.fedoraproject.org/fedora
 ContainerName=podmansh
-RemapUsers=keep-id
+UserNS=keep-id
 RunInit=yes
 DropCapability=all
 NoNewPrivileges=true
@@ -58,7 +58,7 @@ RequiredBy=default.target
 _EOF
 ```
 
-Alternatively, while running as root, create a Quadlet where the user is allowed to become root within the user namespace. They can also permanently read/write content from their home directory which is volume mounted from the actual host's users account, rather than being inside of the container.
+Alternatively, while running as root, create a Quadlet where the user is allowed to become root within the user namespace. They can also permanently read/write content from their home directory which is volume mounted from the actual host's user account, rather than being inside of the container.
 
 ```
 # useradd -s /usr/bin/podmansh confinedu
@@ -74,7 +74,7 @@ After=local-fs.target
 [Container]
 Image=registry.fedoraproject.org/fedora
 ContainerName=podmansh
-RemapUsers=keep-id
+UserNS=keep-id
 RunInit=yes
 
 Volume=%h/data:%h:Z
@@ -88,7 +88,7 @@ RequiredBy=default.target
 _EOF
 ```
 
-Another example, while running as root, create a Quadlet where the users inside this container are allowed to execute containers with SELinux separation and able to read and write content in the $HOME/data directory.
+Another example, while running as root, create a Quadlet where the users inside this container are allowed to execute containers with SELinux separation and to read and write content in the $HOME/data directory.
 
 ```
 # useradd -s /usr/bin/podmansh fullu
@@ -104,7 +104,7 @@ After=local-fs.target
 [Container]
 Image=registry.fedoraproject.org/fedora
 ContainerName=podmansh
-RemapUsers=keep-id
+UserNS=keep-id
 RunInit=yes
 PodmanArgs=--security-opt=unmask=/sys/fs/selinux \
 	--security-opt=label=nested \
@@ -127,7 +127,4 @@ _EOF
 ```
 
 ## SEE ALSO
-**[containers.conf(5)](containers.conf.5.md)**, **[podman(1)](podman.1.md)**, **[podman-exec(1)](podman-exec.1.md)**, **quadlet(5)**
-
-## HISTORY
-May 2023, Originally compiled by Dan Walsh <dwalsh@redhat.com>
+**[containers.conf(5)](containers.conf.5.md)**, **[podman(1)](podman.1.md)**, **[podman-exec(1)](podman-exec.1.md)**, **[podman-systemd.unit(5)](podman-systemd.unit.5.md)**

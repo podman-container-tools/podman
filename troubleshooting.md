@@ -9,8 +9,7 @@
 
 A large number of issues reported against Podman are often found to already be fixed
 in more current versions of the project.  Before reporting an issue, please verify the
-version you are running with `podman version` and compare it to the latest release
-documented on the top of Podman's [README.md](README.md).
+version you are running with `podman version` and compare it to the latest release on our [GitHub Releases page](https://github.com/podman-container-tools/podman/releases/latest).
 
 If they differ, please update your version of PODMAN to the latest possible
 and retry your command before reporting the issue.
@@ -121,13 +120,13 @@ communicate with a registry and not use TLS verification.
 For a global workaround, users[1] can create the file `/etc/containers/registries.conf.d/registry-NAME.conf`
 (replacing NAME with the name of this registry) with the following content (replacing FULLY.QUALIFIED.NAME.OF.REGISTRY with the address of this registry):
 
-```
+```toml
 [[registry]]
 location = "FULLY.QUALIFIED.NAME.OF.REGISTRY"
 insecure = true
 ```
 
-[1] If you are using a Mac / Windows, you should execute `podman machine ssh` to login into podman machine before adding the insecure entry to the registry—conf file.
+[1] If you are using a Mac / Windows, you should execute `podman machine ssh` to log in to the podman machine before adding the insecure entry to the registry-conf file.
 
 **This is an insecure method and should be used cautiously.**
 
@@ -169,7 +168,7 @@ When the Dockerfile contains a command like `RUN useradd -u 99999000 -g users ne
 
 #### Symptom
 
-If you are using a useradd command within a Dockerfile with a large UID/GID, it will create a large sparse file `/var/log/lastlog`.  This can cause the build to hang forever.  Go language does not support sparse files correctly, which can lead to some huge files being created in your container image.
+If you are using a useradd command within a Dockerfile with a large UID/GID, it will create a large sparse file `/var/log/lastlog`.  This can cause the build to hang forever.  The Go language does not support sparse files correctly, which can lead to some huge files being created in your container image.
 
 #### Solution
 
@@ -177,7 +176,7 @@ If the entry in the Dockerfile looked like: RUN useradd -u 99999000 -g users new
 
 ### 7) Permission denied when running Podman commands
 
-When rootless Podman attempts to execute a container on a non exec home directory a permission error will be raised.
+When rootless Podman attempts to execute a container on a non-exec home directory a permission error will be raised.
 
 #### Symptom
 
@@ -218,12 +217,12 @@ the system.
 
 #### Solution
 
-Newer versions of Podman (2.0 or greater) support running init based containers
-with a different SELinux labels, which allow the container process access to the
+Newer versions of Podman (2.0 or greater) support running init-based containers
+with different SELinux labels, which allow the container process access to the
 cgroup file system. This feature requires container-selinux-2.132 or newer
 versions.
 
-Prior to Podman 2.0, the SELinux boolean `container_manage_cgroup` allows
+Prior to Podman 2.0, the SELinux boolean `container_manage_cgroup` allowed
 container processes to write to the cgroup file system. Turn on this boolean,
 on SELinux separated systems, to allow systemd to run properly in the container.
 Only do this on systems running older versions of Podman.
@@ -464,7 +463,7 @@ You'll need to either:
 
 ### 17) rootless containers exit once the user session exits
 
-You need to set lingering mode through loginctl to prevent user processes to be killed once
+You need to set lingering mode through loginctl to prevent user processes from being killed once
 the user session completed.
 
 #### Symptom
@@ -477,7 +476,7 @@ Once the user logs out all the containers exit.
 # loginctl enable-linger $UID
 ```
 
-### 18) `podman run` fails with "bpf create: permission denied error"
+### 18) `podman run` fails with 'bpf create: permission denied error'
 
 The Kernel Lockdown patches deny eBPF programs when Secure Boot is enabled in the BIOS. [Matthew Garrett's post](https://mjg59.dreamwidth.org/50577.html) describes the relationship between Lockdown and Secure Boot and [Jan-Philip Gehrcke's](https://gehrcke.de/2019/09/running-an-ebpf-program-may-require-lifting-the-kernel-lockdown/) connects this with eBPF. [RH bug 1768125](https://bugzilla.redhat.com/show_bug.cgi?id=1768125) contains some additional details.
 
@@ -485,7 +484,9 @@ The Kernel Lockdown patches deny eBPF programs when Secure Boot is enabled in th
 
 Attempts to run podman result in
 
-```Error: bpf create : Operation not permitted: OCI runtime permission denied error```
+```
+Error: bpf create : Operation not permitted: OCI runtime permission denied error
+```
 
 #### Solution
 
@@ -531,8 +532,9 @@ Any access inside the container is rejected with "Permission denied".
 
 The runtime uses `setgroups(2)` hence the process loses all additional groups
 the non-root user has. Use the `--group-add keep-groups` flag to pass the
-user's supplementary group access into the container. Currently only available
-with the `crun` OCI runtime.
+user's supplementary group access into the container. For it to work,
+the container itself must not call `setgroups()`.
+Currently only available with the `crun` OCI runtime.
 
 ### 21) A rootless container running in detached mode is closed at logout
 <!-- This is the same as section 17 above and should be deleted -->
@@ -557,7 +559,7 @@ LOGINCTL(1), SYSTEMD(1)
 
 ### 22) Containers default detach keys conflict with shell history navigation
 
-Podman defaults to `ctrl-p,ctrl-q` to detach from a running containers. The
+Podman defaults to `ctrl-p,ctrl-q` to detach from a running container. The
 bash and zsh shells default to `ctrl-p` for the displaying of the previous
 command.  This causes issues when running a shell inside of a container.
 
@@ -569,7 +571,7 @@ display this previous command, or anything else.  Conmon is waiting for an
 additional character to see if the user wants to detach from the container.
 Adding additional characters to the command will cause it to be displayed along
 with the additional character. If the user types ctrl-p a second time the shell
-display the 2nd to last command.
+displays the 2nd to last command.
 
 #### Solution
 
@@ -581,8 +583,8 @@ $ podman run -ti --detach-keys ctrl-q,ctrl-q fedora sh
 ```
 
 To make this change the default for all containers, users can modify the
-containers.conf file. This can be done simply in your home directory, but adding the
-following lines to users containers.conf
+containers.conf file. This can be done simply in your home directory, by adding the
+following lines to the user's containers.conf
 
 ```console
 $ cat >> ~/.config/containers/containers.conf << _eof
@@ -591,14 +593,14 @@ detach_keys="ctrl-q,ctrl-q"
 _eof
 ```
 
-In order to effect root running containers and all users, modify the system
+In order to affect root running containers and all users, modify the system
 wide defaults in `/etc/containers/containers.conf`.
 
 
 ### 23) Container with exposed ports won't run in a pod
 
 A container with ports that have been published with the `--publish` or `-p` option
-can not be run within a pod.
+cannot be run within a pod.
 
 #### Symptom
 
@@ -656,7 +658,7 @@ file to `/etc/modules.load.d`.  See `man modules-load.d` for more details.
 
 ### 25) podman run --rootfs link/to//read/only/dir does not work
 
-An error such as "OCI runtime error" on a read-only filesystem or the error "{image} is not an absolute path or is a symlink" are often times indicators for this issue.  For more details, review this [issue](
+An error such as "OCI runtime error" on a read-only filesystem or the error "{image} is not an absolute path or is a symlink" is often an indicator of this issue.  For more details, review this [issue](
 https://github.com/containers/podman/issues/5895).
 
 #### Symptom
@@ -698,7 +700,7 @@ permissions. This causes setting resource limits to fail.
 
 #### Symptom
 
-Running a container with a resource limit options will fail with an error similar to the following:
+Running a container with a resource limit option will fail with an error similar to the following:
 
 `--cpus`, `--cpu-period`, `--cpu-quota`, `--cpu-shares`:
 
@@ -740,16 +742,16 @@ CPU and CPUSET limits.
 
 This can happen when running a container from an image for another architecture than the one you are running on.
 
-For example, if a remote repository only has, and thus send you, a `linux/arm64` _OS/ARCH_ but you run on `linux/amd64` (as happened in https://github.com/openMF/community-app/issues/3323 due to https://github.com/timbru31/docker-ruby-node/issues/564).
+For example, if a remote repository only has, and thus sends you, a `linux/arm64` _OS/ARCH_ but you run on `linux/amd64` (as happened in https://github.com/openMF/community-app/issues/3323 due to https://github.com/timbru31/docker-ruby-node/issues/564).
 
 ### 28) `Error: failed to create sshClient: Connection to bastion host (ssh://user@host:22/run/user/.../podman/podman.sock) failed.: ssh: handshake failed: ssh: unable to authenticate, attempted methods [none publickey], no supported methods remain`
 
-In some situations where the client is not on the same machine as where the podman daemon is running the client key could be using a cipher not supported by the host. This indicates an issue with one's SSH config. Until remedied using podman over ssh
+In some situations where the client is not on the same machine as where the Podman daemon is running, the client key could be using a cipher not supported by the host. This indicates an issue with one's SSH config. Until remedied, using Podman over ssh
 with a pre-shared key will be impossible.
 
 #### Symptom
 
-The accepted ciphers per `/etc/crypto-policies/back-ends/openssh.config` are not one that was used to create the public/private key pair that was transferred over to the host for ssh authentication.
+The accepted ciphers per `/etc/crypto-policies/back-ends/openssh.config` are not ones that were used to create the public/private key pair that was transferred over to the host for ssh authentication.
 
 You can confirm this is the case by attempting to connect to the host via `podman-remote info` from the client and simultaneously on the host running `journalctl -f` and watching for the error `userauth_pubkey: key type ssh-rsa not in PubkeyAcceptedAlgorithms [preauth]`.
 
@@ -779,30 +781,11 @@ And now this should work:
 $ podman-remote info
 ```
 
-### 29) Rootless CNI networking fails in RHEL with Podman v2.2.1 to v3.0.1.
-
-A failure is encountered when trying to use networking on a rootless
-container in Podman v2.2.1 through v3.0.1 on RHEL.  This error does not
-occur on other Linux distributions.
-
-#### Symptom
-
-A rootless container is created using a CNI network, but the `podman run` command
-returns an error that an image must be built.
-
-#### Solution
-
-In order to use a CNI network in a rootless container on RHEL,
-an Infra container image for CNI-in-slirp4netns must be created.  The
-instructions for building the Infra container image can be found for
-v2.2.1 [here](https://github.com/containers/podman/tree/v2.2.1-rhel/contrib/rootless-cni-infra),
-and for v3.0.1 [here](https://github.com/containers/podman/tree/v3.0.1-rhel/contrib/rootless-cni-infra).
-
 ### 30) Container related firewall rules are lost after reloading firewalld
 Container network can't be reached after `firewall-cmd --reload` and `systemctl restart firewalld` Running `podman network reload` will fix it but it has to be done manually.
 
 #### Symptom
-The firewall rules created by podman are lost when the firewall is reloaded.
+The firewall rules created by Podman are lost when the firewall is reloaded.
 
 #### Solution
 [@ranjithrajaram](https://github.com/containers/podman/issues/5431#issuecomment-847758377) has created a systemd-hook to fix this issue
@@ -839,8 +822,8 @@ ExecStart=/usr/bin/podman network reload --all
 WantedBy=default.target
 ```
 
-However, If you use busctl monitor then you can't get machine-readable output on RHEL 8.
-Since it doesn't have `busctl -j` as mentioned here by [@yrro](https://github.com/containers/podman/issues/5431#issuecomment-896943018).
+However, if you use busctl monitor then you can't get machine-readable output on RHEL 8.
+It doesn't have `busctl -j` as mentioned here by [@yrro](https://github.com/containers/podman/issues/5431#issuecomment-896943018).
 
 For RHEL 8, you can use the following one-liner bash script.
 ```ini
@@ -956,7 +939,7 @@ Error: creating tmpdir: mkdir /run/user/1000: permission denied
 
 #### Solution
 
-Podman expects a valid login session for the `rootless+cgroupv2` use-case. Podman execution is expected to fail if the login session is not present. In most cases, podman will figure out a solution on its own but if `XDG_RUNTIME_DIR` is pointing to a path that is not writable execution will most likely fail. Typical scenarios of such cases are seen when users are trying to use Podman with `su - <user> -c '<podman-command>'`, or `sudo -l` and badly configured systemd session.
+Podman expects a valid login session for the `rootless+cgroupv2` use-case. Podman execution is expected to fail if the login session is not present. In most cases, podman will figure out a solution on its own but if `XDG_RUNTIME_DIR` is pointing to a path that is not writable execution will most likely fail. Typical scenarios of such cases are seen when users are trying to use Podman with `su - <user> -c '<Podman-command>'`, `sudo -l`, or a badly configured systemd session.
 
 Alternatives:
 
@@ -1004,8 +987,8 @@ If the `/proc/self/loginuid` file is already initialized then the
 
 This happens when running Podman from a user session since the
 `/proc/self/loginuid` file is already initialized.  The solution is to
-run Podman from a system service, either using the Podman service, and
-then using podman -remote to start the container or simply by running
+run Podman from a system service, either by using the Podman service, or
+simply by running
 something like `systemd-run podman run ...`.  In this case the
 container will only need `CAP_AUDIT_WRITE`.
 
@@ -1114,8 +1097,8 @@ the same problem could also occur even without specifying `--user`.
 
 Another variant of the same problem could occur when using
 `--user=root:root` (the default), but where the root user creates non-root owned files
-in some way (e.g by creating them themselves, or switching the effective UID to
-a rootless user and then creates files).
+in some way (e.g., by creating them themselves, or switching the effective UID to
+a rootless user and then creating files).
 
 See also the troubleshooting tip:
 
@@ -1177,7 +1160,7 @@ user: hpc
 and then look it up in `/etc/passwd` of the container.
 
 If the problem occurs in a container that is started to run as root but later
-switches to an effictive UID of a rootless user, it might be less
+switches to an effective UID of a rootless user, it might be less
 straightforward to find out the UID and the GID. Reading the
 `Containerfile`, `Dockerfile` or the `/etc/passwd` could give a clue.
 
@@ -1212,7 +1195,7 @@ See also the troubleshooting tip:
 
 ### 36) Images in the additional stores can be deleted even if there are containers using them
 
-When an image in an additional store is used, it is not locked thus it
+When an image in an additional store is used, it is not locked, so it
 can be deleted even if there are containers using it.
 
 #### Symptom
@@ -1221,7 +1204,7 @@ WARN[0000] Can't stat lower layer "/var/lib/containers/storage/overlay/l/7HS76F2
 
 #### Solution
 
-It is the user responsibility to make sure images in an additional
+It is the user's responsibility to make sure images in an additional
 store are not deleted while being used by containers in another
 store.
 
@@ -1235,9 +1218,9 @@ While running podman remote commands with the most updated Podman, issues that w
 
 #### Solution
 
-When upgrading Podman to a particular version for the required fixes, users often make the mistake of only upgrading the Podman client. However, suppose a setup uses `podman-remote` or uses a client that communicates with the Podman server on a remote machine via the REST API. In that case, it is required to upgrade both the Podman client and the Podman server running on the remote machine. Both the Podman client and server must be upgraded to the same version.
+When upgrading Podman to a particular version for the required fixes, users often make the mistake of only upgrading the Podman client. If a setup uses `podman-remote` or uses a client that communicates with the Podman server on a remote machine via the REST API, then it is required to upgrade both the Podman client and the Podman server running on the remote machine. Both the Podman client and server must be upgraded to the same version.
 
-Example: If a particular bug was fixed in `v4.1.0` then the Podman client must have version `v4.1.0` as well the Podman server must have version `v4.1.0`.
+Example: If a particular bug was fixed in `v4.1.0` then the Podman client must have version `v4.1.0` as well as the Podman server must have version `v4.1.0`.
 
 ### 38) Unexpected carriage returns are outputted on the terminal
 
@@ -1247,7 +1230,7 @@ When using the __--tty__ (__-t__) flag, unexpected carriage returns are outputte
 
 The container program prints a newline (`\n`) but the terminal outputs a carriage return and a newline (`\r\n`).
 
-```
+```console
 $ podman run --rm -t fedora echo abc | od -c
 0000000   a   b   c  \r  \n
 0000005
@@ -1255,7 +1238,7 @@ $ podman run --rm -t fedora echo abc | od -c
 
 When run directly on the host, the result is as expected.
 
-```
+```console
 $ echo abc | od -c
 0000000   a   b   c  \n
 0000004
@@ -1263,7 +1246,7 @@ $ echo abc | od -c
 
 Extra carriage returns can also shift the prompt to the right.
 
-```
+```console
 $ podman run --rm -t fedora sh -c "echo 1; echo 2; echo 3" | cat -A
 1^M$
     2^M$
@@ -1275,20 +1258,20 @@ $ podman run --rm -t fedora sh -c "echo 1; echo 2; echo 3" | cat -A
 
 Run Podman without the __--tty__ (__-t__) flag.
 
-```
+```console
 $ podman run --rm fedora echo abc | od -c
 0000000   a   b   c  \n
 0000004
 ```
 
-The __--tty__ (__-t__) flag should only be used when the program requires user interaction in the termainal, for instance expecting
+The __--tty__ (__-t__) flag should only be used when the program requires user interaction in the terminal, for instance expecting
 the user to type an answer to a question.
 
 Where does the extra carriage return `\r` come from?
 
 The extra `\r` is not outputted by Podman but by the terminal. In fact, a reconfiguration of the terminal can make the extra `\r` go away.
 
-```
+```console
 $ podman run --rm -t fedora /bin/sh -c "stty -onlcr && echo abc" | od -c
 0000000   a   b   c  \n
 0000004
@@ -1302,7 +1285,7 @@ Podman 4.3.0 introduced the options _uid_ and _gid_ that can be given to `--user
 
 When using a Podman version older than 4.3.0, the options _uid_ and _gid_ are not recognized, and an "unrecognized namespace mode" error is raised.
 
-```
+```console
 $ uid=1000
 $ gid=1000
 $ podman run --rm
@@ -1319,7 +1302,7 @@ Use __--uidmap__ and __--gidmap__ options to describe the same UID and GID mappi
 
 Run
 
-```
+```console
 $ uid=1000
 $ gid=1000
 $ subuidSize=$(( $(podman info --format "{{ range \
@@ -1343,7 +1326,7 @@ $ podman run --rm \
 which uses the same UID and GID mapping as when specifying
 `--userns keep-id:uid=$uid,gid=$gid` with Podman 4.3.0 (or greater)
 
-```
+```console
 $ uid=1000
 $ gid=1000
 $ podman run --rm \
@@ -1358,7 +1341,7 @@ $ podman run --rm \
 Replace `/bin/cat /proc/self/uid_map` with
 `/bin/cat /proc/self/gid_map` to show the GID mapping.
 
-### 40) Podman fails to find expected image with "error locating pulled image", "image not known"
+### 40) Podman fails to find expected image with 'error locating pulled image', 'image not known'
 
 When trying to do a Podman command that pulls an image from local storage or a remote repository,
 an error is raised saying "image not known" or "error locating pulled image".  Even though the image
@@ -1368,7 +1351,7 @@ had been verified before the Podman command was invoked.
 
 After verifying that an image is in place either locally or on a remote repository, a Podman command
 referencing that image will fail in a manner like:
-```
+```console
 # ls Containerfile
 FROM registry.access.redhat.com/ubi8-minimal:latest
 MAINTAINER Podman Community
@@ -1406,7 +1389,7 @@ Executing a step in a `Dockerfile`/`Containerfile` which mounts secrets using `-
 
 #### Symptom
 
-A `RUN` line in the `Dockerfile`/`Containerfile` contains a [secret mount](https://github.com/containers/common/blob/main/docs/Containerfile.5.md) such as `--mount=type=secret,id=MY_USER,target=/etc/dnf/vars/MY_USER`.
+A `RUN` line in the `Dockerfile`/`Containerfile` contains a [secret mount](https://github.com/containers/container-libs/blob/main/common/docs/Containerfile.5.md) such as `--mount=type=secret,id=MY_USER,target=/etc/dnf/vars/MY_USER`.
 When running `podman build` the process fails with an error message like:
 
 ```
@@ -1422,9 +1405,9 @@ ERRO[0002] did not get container create message from subprocess: EOF
 
 See also [Buildah issue 4228](https://github.com/containers/buildah/issues/4228) for a full discussion of the problem.
 
-### 42) podman-in-podman builds that are file I/0 intensive are very slow
+### 42) podman-in-podman builds that are file I/O intensive are very slow
 
-When using the `overlay` storage driver to do a nested `podman build` inside a running container, file I/O operations such as `COPY` of a large amount of data is very slow or can hang completely.
+When using the `overlay` storage driver to do a nested `podman build` inside a running container, file I/O operations such as `COPY` of a large amount of data are very slow or can hang completely.
 
 #### Symptom
 
@@ -1434,4 +1417,574 @@ Using the default `overlay` storage driver, a `COPY`, `ADD`, or an I/O intensive
 
 This could be caused by the child container using `fuse-overlayfs` for writing to `/var/lib/containers/storage`. Writes can be slow with `fuse-overlayfs`. The solution is to use the native `overlay` filesystem by using a local directory on the host system as a volume to `/var/lib/containers/storage` like so: `podman run --privileged --rm -it -v ./nested_storage:/var/lib/containers/storage parent:latest`. Ensure that the base image of `parent:latest` in this example has no contents in `/var/lib/containers/storage` in the image itself for this to work. Once using the native volume, the nested container should not fall back to `fuse-overlayfs` to write files and the nested build will complete much faster.
 
-If you don't have access to the parent run process, such as in a CI environment, then the second option is to change the storage driver to `vfs` in the parent image by changing changing this line in your `storage.conf` file: `driver = "vfs"`. You may have to run `podman system reset` for this to take effect. You know it's changed when `podman info |grep graphDriverName` outputs `graphDriverName: vfs`. This method is slower performance than using the volume method above but is significantly faster than `fuse-overlayfs`
+If you don't have access to the parent run process, such as in a CI environment, then the second option is to change the storage driver to `vfs` in the parent image by changing this line in your `storage.conf` file: `driver = "vfs"`. You may have to run `podman system reset` for this to take effect. You know it's changed when `podman info |grep graphDriverName` outputs `graphDriverName: vfs`. This method offers slower performance than using the volume method above but is significantly faster than `fuse-overlayfs`
+
+### 43) `podman run --userns=auto` fails with 'Error: creating container storage: not enough unused IDs in user namespace'
+
+Using `--userns=auto` when creating new containers does not work as long as any containers exist that were created with `--userns=keep-id` or `--userns=nomap`
+
+#### Symptom
+
+1. Run with `--userns=auto`:
+   ```
+   $ podman run --rm -d --userns=auto alpine sleep 3600
+   ```
+   The command succeeds.
+2. Run with `--userns=auto`:
+   ```
+   $ podman run --rm -d --userns=auto alpine sleep 3600
+   ```
+   The command succeeds.
+3. Run with `--userns=keep-id`:
+   ```
+   $ podman run --rm -d --userns=keep-id alpine sleep 3600
+   ```
+   The command succeeds.
+4. Run with `--userns=auto`:
+   ```
+   $ podman run --rm -d --userns=auto alpine sleep 3600
+   ```
+   The command fails with the error message
+   ```
+   Error: creating container storage: not enough unused IDs in user namespace
+   ```
+
+#### Solution
+
+Any existing containers that were created using `--userns=keep-id` or `--userns=nomap` must first be deleted before any new container can be created with `--userns=auto`.
+By default, the option `--userns=keep-id` allocates all unused IDs in the user namespace.
+To avoid this, specify the `size` option, for example `--userns=keep-id:size=2000`
+
+### 44) `sudo podman run --userns=auto` fails with `Cannot find mappings for user "containers"`
+
+When rootful Podman is invoked with `--userns=auto`, Podman needs to
+pick subranges of subuids and subgids for the user namespace of the container.
+Rootful Podman ensures that the subuid and subgid ranges for such containers
+do not overlap, but how can rootful Podman prevent other tools
+from accidentally using these IDs?
+
+It's not possible to block other tools that are running as root from using these IDs,
+but such tools would normally not use subuids and subgids that have already
+been assigned to a user in _/etc/subuid_ and _/etc/subgid_.
+
+The username _containers_ on the host has a special function for rootful Podman.
+Rootful Podman uses the subuids and subgids of the user _containers_ when
+running `--userns=auto` containers. The user _containers_ has no need for these
+subuids and subgids because no processes should be started as the user _containers_.
+In other words, the user _containers_ is a special user that only exists on the system
+to reserve _subuids_ and _subgids_ for rootful Podman.
+
+_containers_ is the default username but it can be changed by setting the
+option `root-auto-userns-user` in the file _/etc/containers/storage.conf_
+
+#### Symptom
+
+Run rootful Podman with `--userns=auto`
+```sh
+sudo podman run --rm --userns=auto alpine echo hello
+```
+The command fails with the error message:
+```
+ERRO[0000] Cannot find mappings for user "containers": no subuid ranges found for user "containers" in /etc/subuid
+Error: creating container storage: not enough unused IDs in user namespace
+```
+
+The files _/etc/subuid_ and _/etc/subgid_ do not have any lines that start with `containers:`
+
+#### Solution
+
+Add subuid and subgid ranges for the user _containers_ in _/etc/subuid_ and _/etc/subgid_
+or provide such ranges with _/etc/nsswitch.conf_.
+For details, see [subid(5)](https://man7.org/linux/man-pages/man5/subuid.5.html).
+
+The following steps create the user _containers_ and assign big subuid and subgid ranges to it:
+
+1. Create the user _containers_
+   ```sh
+   sudo useradd --comment "Helper user to reserve subuids and subgids for Podman" \
+                --no-create-home \
+                --shell /usr/sbin/nologin \
+                containers
+   ```
+2. Check the subuid and subgid ranges of the user _containers_
+   ```console
+   $ grep ^containers: /etc/subuid
+   containers:720896:65536
+   $ grep ^containers: /etc/subgid
+   containers:720896:65536
+   ```
+   By default __useradd__ assigns 65536 subuids and 65536 subgids to a new user.
+   Typically you would like the reserved pool to be bigger than that. The bigger
+   the size, the more containers could be started with `sudo podman run --userns=auto ...`
+3. Edit the line for the user _containers_ in the files  _/etc/subuid_ and _/etc/subgid_
+   to make the ranges bigger. Ensure that the subuid range of the user _containers_ does
+   not overlap with any other subuid ranges in the files _/etc/subuid_. Ensure that the
+   subgid range of the user _containers_ does not overlap with any other subgid ranges in
+   the files _/etc/subgid_.
+
+Test the echo command again
+
+```sh
+sudo podman run --rm --userns=auto alpine echo hello
+```
+
+The command succeeds and prints `hello`
+
+### 45) Podman fails with `lsetxattr(label=system_u:object_r:container_file_t:s0) /dir: operation not permitted`
+
+Strict file permissions prevent Podman from modifying SELinux context file labels
+in a bind-mounted directory. The error might also occur when using bind-mounted
+directories that reside on file systems that do not support XATTR (such as
+old versions of NFS).
+
+#### Symptom
+
+1. Create a directory owned by root
+   ```
+   sudo mkdir /var/test
+   ```
+2. Give everyone read access to the directory
+   ```
+   sudo chmod 755 /var/test
+   ```
+3. Run `ls` directly on the host
+   ```
+   ls /var/test
+   ```
+   The command succeeds.
+4. Run rootless podman with the directory bind-mounted. Set `z` as volume option.
+   ```
+   podman run --rm -v /var/test:/dir:z fedora ls /dir
+   ```
+   The command fails with the following error message:
+   ```
+   Error: lsetxattr(label=system_u:object_r:container_file_t:s0) /var/test: operation not permitted
+   ```
+   The error is expected because the unprivileged user does not have the privileges to modify the SELinux
+   context of the directory `/var/test`
+5. Repeat the previous command but remove the volume option
+   ```
+   podman run --rm -v /var/test:/dir fedora ls /dir
+   ```
+   The command is blocked by SELinux and fails with the
+   following error message:
+   ```
+   ls: cannot open directory '/dir': Permission denied
+   ```
+
+Note, access to the bind-mounted directory depends on SELinux rules.
+For example, bind-mounting the directory `/usr/share` succeeds even though
+the user does not have write permissions to the directory. The following
+command succeeds:
+
+```sh
+podman run --rm -v /usr/share:/dir fedora ls /dir
+```
+
+#### Solution
+
+Alternative 1
+
+Use the `O` flag to mount the directory from the host
+as a temporary storage using the overlay file system.
+
+```console
+podman run --rm -v /var/test:/dir:O fedora ls /dir
+```
+
+Modifications to the mount point are destroyed when the container
+finishes executing, similar to a tmpfs mount point being unmounted.
+
+The following command succeeds:
+
+```sh
+podman run --rm -v /var/test:/dir:O fedora touch /dir/file
+```
+
+The command `touch` creates the file but the file is discarded when the container finishes.
+
+Alternative 2
+
+If the directory `/var/test` resides on a file system that supports XATTR,
+set a directory SELinux context that corresponds to the podman volume flag `:z`
+
+```sh
+sudo chcon -R system_u:object_r:container_file_t:s0 /var/test
+```
+
+The following command now succeeds
+
+```sh
+podman run --rm -v /var/test:/dir ls /dir
+```
+
+Alternative 3
+
+Modify the default SELinux context configuration for the directory `/var/test`
+with the command
+
+```sh
+sudo semanage fcontext -a -s system_u -t container_file_t "/var/test(/.*)?"
+```
+
+Change the SELinux contexts recursively for files and directories under `/var/test`
+to match the new configuration
+
+```sh
+sudo restorecon -R -F -v /var/test
+```
+
+Alternative 4
+
+Add the option `--security-opt label=disable` to disable SELinux for the Podman command.
+
+```sh
+podman run --rm --security-opt label=disable -v /var/test:/dir fedora ls /dir
+```
+
+### 46) Creating container fails with `Error: cannot specify a new uid/gid map when entering a pod with an infra container: invalid argument`
+
+Specifying `podman run` command-line options related to UID/GID mapping (such as `--userns`, `--uidmap` or `--gidmap`) fails when running in a pod.
+
+#### Symptom
+
+Example 1
+
+```console
+$ podman pod create pod1
+2d99a6c3d736b3b5e9f105e6c89c91ae719f954b8486d54bccb7b94dde697cde
+$ podman run --rm --pod pod1 --uidmap 0:0:2000 --name ctr1 alpine sleep 100
+Error: cannot specify a new uid/gid map when entering a pod with an infra container: invalid argument
+```
+
+Example 2
+
+```console
+$ podman pod create --uidmap 0:0:2000 pod1
+aa445fb0163c43ca5c6400d36557914f36194b9b9917e1d51b7f57719802dc46
+$ podman run --rm --pod pod1 --uidmap 0:0:2000 --name ctr1 alpine sleep 100
+Error: cannot specify a new uid/gid map when entering a pod with an infra container: invalid argument
+```
+
+#### Solution
+
+Alternative 1
+
+When running containers in a pod, any UID/GID mapping should be specified
+when creating the pod and not when creating the container.
+
+In other words, options such as `--userns`, `--uidmap`, `--gidmap`, should only be passed
+to `podman pod create`.
+
+```sh
+podman pod create --uidmap 0:0:2000 pod1
+podman run --rm -d --pod pod1 --name ctr1 alpine sleep 100
+podman run --rm -d --pod pod1 --name ctr2 alpine sleep 100
+```
+
+Container ctr1 and container ctr2 run with the same UID/GID mapping.
+
+Alternative 2
+
+If the containers can't run with the same UID/GID mapping, run the containers in a custom network
+instead of a pod.
+
+Containers in a pod can communicate directly over 127.0.0.1. When using a custom network, the containers
+have different IP addresses. Podman provides an internal DNS server that resolves hostnames that are set with
+`--name` (quadlet directive `ContainerName=`) or `--network-alias` (quadlet directive `NetworkAlias=`).
+
+Example using pod without specifying UID/GID mapping:
+
+```sh
+podman pod create pod1
+podman run --pod pod1 --rm -d docker.io/library/python python3 -m http.server 8080 --bind 127.0.0.1
+podman run --pod pod1 --rm docker.io/library/fedora curl -s -S http://127.0.0.1:8080
+```
+
+Example using a custom network without specifying UID/GID mapping:
+
+```sh
+podman network create --opt=isolate=strict mynet
+podman run --network mynet --rm -d --name ctr1 --network-alias ctr1alias docker.io/library/python python3 -m http.server 8080 --bind 0.0.0.0
+podman run --network mynet --rm docker.io/library/fedora curl -s -S http://ctr1:8080
+podman run --network mynet --rm docker.io/library/fedora curl -s -S http://ctr1alias:8080
+```
+
+As the containers are not running in a pod, it's possible to run them with different UID/GID mappings.
+Add `--uidmap 0:0:2000`, `--uidmap 0:0:5000` and  `--uidmap 0:0:3000` to demonstrate
+that different UID/GID mappings are possible.
+
+```sh
+podman network create --opt=isolate=strict mynet
+podman run --uidmap 0:0:2000 --network mynet --rm -d --name ctr1 --network-alias ctr1alias docker.io/library/python python3 -m http.server 8080 --bind 0.0.0.0
+podman run --uidmap 0:0:5000 --network mynet --rm docker.io/library/fedora curl -s -S http://ctr1:8080
+podman run --uidmap 0:0:3000 --network mynet --rm docker.io/library/fedora curl -s -S http://ctr1alias:8080
+```
+
+### 47) Connecting to published port fails with `Connection reset by peer`
+
+Connecting to a published port fails with `Connection reset by peer` when the
+local address of the listening TCP socket is 127.0.0.1 in the container.
+
+#### Symptom
+
+Start a web server that is bound to 127.0.0.1 in a container.
+The container name is _test_.
+
+```sh
+bind=127.0.0.1
+podman run --rm -d \
+           --name test \
+           -p 8080:8080 \
+           docker.io/library/python \
+             python3 -m http.server 8080 --bind $bind
+```
+
+Run curl to access the web server
+
+```console
+$ curl -s -S 127.0.0.1:8080/
+curl: (56) Recv failure: Connection reset by peer
+```
+
+To show the port and local address of the listening TCP socket
+in the container _test_, run
+
+```console
+$ path=$(podman inspect --format '{{.NetworkSettings.SandboxKey}}' test)
+$ echo $path
+/run/user/1001/netns/netns-35f6df1f-1622-5d6d-3bbb-70f5d16e09bc
+$ podman unshare nsenter -n=$path ss -tln
+State   Recv-Q  Send-Q   Local Address:Port   Peer Address:Port
+LISTEN  0       5            127.0.0.1:8080        0.0.0.0:*
+```
+
+#### Solution
+
+Alternative 1
+
+Let the web server bind to 0.0.0.0 instead of 127.0.0.1
+
+```sh
+bind=0.0.0.0
+podman run --rm \
+           -d \
+           -p 127.0.0.1:8080:8080 \
+           docker.io/library/python \
+             python3 -m http.server 8080 --bind $bind
+```
+
+Run curl to access the web server
+
+```console
+$ curl -s -S 127.0.0.1:8080/ | head -1
+<!DOCTYPE HTML>
+```
+
+If you want to also allow access from the internet, use `-p 8080:8080` instead of `-p 127.0.0.1:8080:8080`
+
+Alternative 2
+
+Use [socket activation](https://github.com/containers/podman/blob/main/docs/tutorials/socket_activation.md#socket-activation-of-containers).
+This alternative is only possible when the software in the container supports socket activation.
+
+Alternative 3
+
+Use `--network=host`
+
+Start a web server that is bound to 127.0.0.1
+
+```sh
+bind=127.0.0.1
+podman run --rm \
+           -d \
+           --network=host \
+           docker.io/library/python \
+             python3 -m http.server 8080 --bind $bind
+```
+
+Run curl to access the web server
+
+```console
+$ curl -s -S 127.0.0.1:8080/ | head -1
+<!DOCTYPE HTML>
+```
+
+Note: the option `-p` should not be provided when using `--network=host`
+
+Note: this alternative is less secure than the other two.
+For security considerations regarding using `--network=host`,
+see [**podman-run(1)**](https://docs.podman.io/en/latest/markdown/podman-run.1.html#network-mode-net).
+
+### 48) Pasta fails with `Listen failed` or rootless podman fails with `bind: permission denied`
+
+Unprivileged users on a Linux system cannot bind to ports below 1024 by default.
+This limit can be configured in `/proc/sys/net/ipv4/ip_unprivileged_port_start`
+
+#### Symptom
+
+Pasta does not have the privileges to create a listening socket on a port below 1024.
+
+```console
+$ cat /proc/sys/net/ipv4/ip_unprivileged_port_start
+1024
+$ podman run --rm -d -p 80:80 docker.io/library/nginx
+Error: pasta failed with exit code 1:
+Listen failed for HOST TCP port */80: Permission denied
+Couldn't listen on requested TCP ports
+```
+
+A similar problem can be seen when using `--network=host`
+
+```console
+$ cat /proc/sys/net/ipv4/ip_unprivileged_port_start
+1024
+$ podman run --rm --network=host docker.io/traefik/whoami
+2026/05/04 13:54:20 Starting up on port 80
+2026/05/04 13:54:20 listen tcp :80: bind: permission denied
+```
+
+#### Solution
+
+Configure `ip_unprivileged_port_start` to allow unprivileged users to
+bind to port numbers 80 and above.
+
+```console
+$ sudo sh -c "echo 80 > /proc/sys/net/ipv4/ip_unprivileged_port_start"
+$ cat /proc/sys/net/ipv4/ip_unprivileged_port_start
+80
+$ podman run --rm -d -p 80:80 docker.io/library/nginx
+ad9a50a3728bf5d290fd809431a2876285c4dd9e715b70c5d25dec1e2323ff58
+```
+
+To permanently set the value `80`, create the file _/etc/sysctl.d/99-mysettings.conf_
+with the contents:
+
+```
+net.ipv4.ip_unprivileged_port_start=80
+```
+
+and reload the configuration
+
+```sh
+sudo sysctl --system
+```
+
+### 49) Can't connect to host's main network interface
+
+Connecting from a container to a service that is listening on
+host's main network interface fails when using Pasta.
+
+#### Symptom
+
+Show the IP address of the main network interface
+
+```console
+$ hostname -I
+192.168.64.3 fd06:cd88:fba4:8d1:fa83:8dc1:f5fd:d3e0
+```
+
+Result: 192.168.64.3
+
+Start a web server that listens on that IP address
+
+```console
+$ addr=192.168.64.3
+$ podman run
+    --rm \
+    -d \
+    --network=host \
+    docker.io/library/python \
+      python3 -m http.server 8080 --bind $addr
+bb662dc47c32f62dc735367dde43ae488fd5b64570c2e4415f0083d6617f5dec
+```
+
+Connecting to the service fails when running curl in another container.
+
+```console
+$ podman run --rm docker.io/library/fedora curl -sS ${addr}:8080
+curl: (7) Failed to connect to 192.168.64.3 port 8080 after 0 ms: Could not connect to server
+```
+
+#### Solution
+
+Alternative 1
+
+Instead of connecting to the IP address of the host's main network interface,
+connect to `host.containers.internal` or `host.docker.internal`
+
+```console
+$ podman run --rm docker.io/library/fedora curl -sS host.containers.internal:8080 | head -1
+<!DOCTYPE HTML>
+```
+
+Alternative 2
+
+Instead of connecting to `host.containers.internal` or `host.docker.internal`, you can
+also connect to an arbitrary hostname such as `my.example.com`, by adding
+the option `--add-host my.example.com:host-gateway`.
+
+```console
+$ podman run --rm --add-host my.example.com:host-gateway docker.io/library/fedora curl -sS my.example.com:8080 | head -1
+<!DOCTYPE HTML>
+```
+
+### 50) Cannot enable a quadlet unit
+
+A user wants to configure a container unit service to start automatically on system boot.
+The user mistakenly runs `systemctl enable` instead of adding an install section
+to the container unit file. The following error message is printed
+`Failed to enable unit: Unit` ... `is transient or generated`.
+
+#### Symptom
+
+Create directory
+
+```sh
+mkdir -p ~/.config/containers/systemd
+```
+
+Create file `~/.config/containers/systemd/my.container` containing
+
+```ini
+[Container]
+Image=docker.io/library/alpine sh -c "sleep inf"
+```
+
+Reload the systemd manager
+
+```sh
+systemctl --user daemon-reload
+```
+
+Enable linger
+
+```sh
+sudo loginctl enable-linger $USER
+```
+
+Despite being incorrect, some users might believe that the following
+command is needed
+
+```sh
+systemctl --user enable my.service
+```
+
+The command fails with the following error message
+
+```
+Failed to enable unit: Unit /run/user/1000/systemd/generator/my.service is transient or generated
+```
+
+#### Solution
+
+Quadlets should not be enabled with `systemctl --user enable`, instead add
+an install section to the container unit.
+
+```ini
+[Install]
+WantedBy=multi-user.target
+```
+
+For details,
+see [**podman-systemd.unit(5)**](https://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html#enabling-unit-files).

@@ -7,7 +7,7 @@ podman\-pod\-clone - Create a copy of an existing pod
 **podman pod clone** [*options*] *pod* *name*
 
 ## DESCRIPTION
-**podman pod clone** creates a copy of a pod, recreating the identical config for the pod and for all of its containers. Users can modify the pods new name and select pod details within the infra container
+**podman pod clone** creates a copy of a pod, recreating the identical config for the pod and for all of its containers. Users can modify the pod's new name and select pod details within the infra container
 
 ## OPTIONS
 
@@ -21,7 +21,7 @@ podman\-pod\-clone - Create a copy of an existing pod
 
 #### **--cpus**
 
-Set a number of CPUs for the pod that overrides the original pods CPU limits. If none are specified, the original pod's Nano CPUs are used.
+Set a number of CPUs for the pod that overrides the original pod's CPU limits. If none are specified, the original pod's Nano CPUs are used.
 
 @@option cpuset-cpus
 
@@ -40,6 +40,8 @@ Note: the pod implements devices by storing the initial configuration passed by 
 @@option device-write-bps
 
 @@option gidmap.pod
+
+@@option gpus
 
 #### **--help**, **-h**
 
@@ -124,11 +126,20 @@ Clone the specified pod to a new named pod.
 # podman pod clone 2d4d4fca7219b4437e0d74fcdc272c4f031426a6eacd207372691207079551de new_name
 5a9b7851013d326aa4ac4565726765901b3ecc01fcbc0f237bc7fd95588a24f9
 ```
+
+Clone a pod with memory limits.
+```
+# podman pod clone --memory=1g --memory-swap=2g pod-name
+6b2c73ff8a1982828c9ae2092954bcd59836a131960f7e05221af9df5939c584
+```
+
+Clone a pod with CPU limits.
+```
+# podman pod clone --cpus=2.5 --cpu-shares=1024 pod-name
+6b2c73ff8a1982828c9ae2092954bcd59836a131960f7e05221af9df5939c584
+```
 ## SEE ALSO
 **[podman-pod-create(1)](podman-pod-create.1.md)**
-
-## HISTORY
-May 2022, Originally written by Charlie Doern <cdoern@redhat.com>
 
 ## FOOTNOTES
 <a name="Footnote1">1</a>: The Podman project is committed to inclusivity, a core value of open source. The `master` and `slave` mount propagation terminology used here is problematic and divisive, and needs to be changed. However, these terms are currently used within the Linux kernel and must be used as-is at this time. When the kernel maintainers rectify this usage, Podman will follow suit immediately.

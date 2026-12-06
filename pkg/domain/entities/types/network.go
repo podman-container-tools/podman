@@ -1,7 +1,7 @@
 package types
 
 import (
-	commonTypes "github.com/containers/common/libnetwork/types"
+	commonTypes "go.podman.io/common/libnetwork/types"
 )
 
 // NetworkPruneReport containers the name of network and an error
@@ -14,7 +14,6 @@ type NetworkPruneReport struct {
 
 // NetworkReloadReport describes the results of reloading a container network.
 type NetworkReloadReport struct {
-	//nolint:stylecheck,revive
 	Id  string
 	Err error
 }
@@ -34,4 +33,18 @@ type NetworkRmReport struct {
 
 type NetworkCreateReport struct {
 	Name string
+}
+
+type NetworkInspectReport struct {
+	commonTypes.Network
+
+	Containers map[string]NetworkContainerInfo `json:"containers"`
+}
+
+type NetworkContainerInfo struct {
+	// Name of the container
+	Name string `json:"name"`
+
+	// Interfaces configured for this container with their addresses
+	Interfaces map[string]commonTypes.NetInterface `json:"interfaces,omitempty"`
 }

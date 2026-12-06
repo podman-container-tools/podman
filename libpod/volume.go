@@ -1,14 +1,21 @@
-//go:build !remote
+//go:build !remote && (linux || freebsd)
 
 package libpod
 
 import (
+	"errors"
+	"fmt"
+	"io"
+	"maps"
 	"time"
 
-	"github.com/containers/podman/v4/libpod/define"
-	"github.com/containers/podman/v4/libpod/lock"
-	"github.com/containers/podman/v4/libpod/plugin"
-	"github.com/containers/storage/pkg/directory"
+	"github.com/sirupsen/logrus"
+	"go.podman.io/podman/v6/libpod/define"
+	"go.podman.io/podman/v6/libpod/lock"
+	"go.podman.io/podman/v6/libpod/plugin"
+	"go.podman.io/podman/v6/utils"
+	"go.podman.io/storage/pkg/chrootarchive"
+	"go.podman.io/storage/pkg/directory"
 )
 
 // Volume is a libpod named volume.
@@ -21,7 +28,7 @@ type Volume struct {
 
 	ignoreIfExists bool
 	valid          bool
-	plugin         *plugin.VolumePlugin
+	volumePlugin   func() (*plugin.VolumePlugin, error)
 	runtime        *Runtime
 	lock           lock.Locker
 }
@@ -40,7 +47,7 @@ type VolumeConfig struct {
 	// The location the volume is mounted at.
 	MountPoint string `json:"mountPoint"`
 	// Time the volume was created.
-	CreatedTime time.Time `json:"createdAt,omitempty"`
+	CreatedTime time.Time `json:"createdAt"`
 	// Options to pass to the volume driver. For the local driver, this is
 	// a list of mount options. For other drivers, they are passed to the
 	// volume driver handling the volume.
@@ -98,6 +105,10 @@ type VolumeState struct {
 	// a container, the container will chown the volume to the container process
 	// UID/GID.
 	NeedsChown bool `json:"notYetChowned,omitempty"`
+	// CopiedUp indicates that a copy-up event occurred during the current mount of
+	// the volume into a container.
+	// We use this to determine if a chown is appropriate.
+	CopiedUp bool `json:"copiedUp,omitempty"`
 	// UIDChowned is the UID the volume was chowned to.
 	UIDChowned int `json:"uidChowned,omitempty"`
 	// GIDChowned is the GID the volume was chowned to.
@@ -130,9 +141,7 @@ func (v *Volume) Scope() string {
 // Labels returns the volume's labels
 func (v *Volume) Labels() map[string]string {
 	labels := make(map[string]string)
-	for key, value := range v.config.Labels {
-		labels[key] = value
-	}
+	maps.Copy(labels, v.config.Labels)
 	return labels
 }
 
@@ -174,9 +183,7 @@ func (v *Volume) mountPoint() string {
 // Options return the volume's options
 func (v *Volume) Options() map[string]string {
 	options := make(map[string]string)
-	for k, v := range v.config.Options {
-		options[k] = v
-	}
+	maps.Copy(options, v.config.Options)
 	return options
 }
 
@@ -271,14 +278,14 @@ func (v *Volume) UsesVolumeDriver() bool {
 		}
 		return false
 	}
-	return !(v.config.Driver == define.VolumeDriverLocal || v.config.Driver == "")
+	return v.config.Driver != define.VolumeDriverLocal && v.config.Driver != ""
 }
 
 func (v *Volume) Mount() (string, error) {
 	v.lock.Lock()
 	defer v.lock.Unlock()
 	err := v.mount()
-	return v.config.MountPoint, err
+	return v.mountPoint(), err
 }
 
 func (v *Volume) Unmount() error {
@@ -289,4 +296,86 @@ func (v *Volume) Unmount() error {
 
 func (v *Volume) NeedsMount() bool {
 	return v.needsMount()
+}
+
+type volumeExportReadCloser struct {
+	io.ReadCloser
+	vol *Volume
+}
+
+func (v *volumeExportReadCloser) Close() error {
+	err := v.ReadCloser.Close()
+	v.vol.lock.Lock()
+	defer v.vol.lock.Unlock()
+	unmountErr := v.vol.unmount(false)
+	return errors.Join(err, unmountErr)
+}
+
+// Export volume to tar.
+// Returns a ReadCloser which points to a tar of all the volume's contents.
+func (v *Volume) Export() (io.ReadCloser, error) {
+	v.lock.Lock()
+	err := v.mount()
+	mountPoint := v.mountPoint()
+	v.lock.Unlock()
+	if err != nil {
+		return nil, err
+	}
+
+	volContents, err := utils.TarWithChroot(mountPoint)
+	if err != nil {
+		v.lock.Lock()
+		if unmountErr := v.unmount(false); unmountErr != nil {
+			logrus.Errorf("Error unmounting volume %s: %v", v.Name(), unmountErr)
+		}
+		v.lock.Unlock()
+		return nil, fmt.Errorf("creating tar of volume %s contents: %w", v.Name(), err)
+	}
+
+	return &volumeExportReadCloser{
+		ReadCloser: volContents,
+		vol:        v,
+	}, nil
+}
+
+// Import a volume from a tar file, provided as an io.Reader.
+func (v *Volume) Import(r io.Reader) error {
+	v.lock.Lock()
+	err := v.mount()
+	mountPoint := v.mountPoint()
+	v.lock.Unlock()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		v.lock.Lock()
+		defer v.lock.Unlock()
+
+		if err := v.unmount(false); err != nil {
+			logrus.Errorf("Error unmounting volume %s: %v", v.Name(), err)
+		}
+	}()
+
+	if err := chrootarchive.Untar(r, mountPoint, nil); err != nil {
+		return fmt.Errorf("extracting into volume %s: %w", v.Name(), err)
+	}
+
+	empty, err := isDirEmpty(mountPoint)
+	if err != nil {
+		return fmt.Errorf("reading contents of imported volume %s: %w", v.Name(), err)
+	}
+	if !empty {
+		v.lock.Lock()
+		defer v.lock.Unlock()
+		if err := v.update(); err != nil {
+			return err
+		}
+		if v.state.NeedsCopyUp && v.state.NeedsChown {
+			v.state.NeedsCopyUp = false
+			v.state.CopiedUp = true
+			return v.save()
+		}
+	}
+
+	return nil
 }

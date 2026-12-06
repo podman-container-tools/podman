@@ -5,8 +5,13 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/containers/podman/v4/pkg/domain/entities/types"
+	"go.podman.io/podman/v6/pkg/domain/entities/types"
 )
+
+// ExternalContainerFilter is a function to determine whether a container list is included
+// in command output. Container lists to be outputted are tested using the function.
+// A true return will include the container list, a false return will exclude it.
+type ExternalContainerFilter func(*ListContainer) bool
 
 // ListContainer describes a container suitable for listing
 type ListContainer = types.ListContainer
@@ -46,7 +51,7 @@ func (a psSortedNames) Less(i, j int) bool {
 type psSortedPod struct{ SortListContainers }
 
 func (a psSortedPod) Less(i, j int) bool {
-	return a.SortListContainers[i].Pod < a.SortListContainers[j].Pod
+	return a.SortListContainers[i].PodName < a.SortListContainers[j].PodName
 }
 
 type psSortedRunningFor struct{ SortListContainers }
@@ -97,7 +102,7 @@ func SortPsOutput(sortBy string, psOutput SortListContainers) (SortListContainer
 	case "pod":
 		sort.Sort(psSortedPod{psOutput})
 	default:
-		return nil, errors.New("invalid option for --sort, options are: command, created, id, image, names, runningfor, size, or status")
+		return nil, errors.New("invalid option for --sort, options are: command, created, id, image, names, pod, runningfor, size, or status")
 	}
 	return psOutput, nil
 }

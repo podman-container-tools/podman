@@ -3,164 +3,95 @@ package utils
 import (
 	"encoding/json"
 	"fmt"
-	"net/url"
+	"regexp"
+	"strings"
 
-	"github.com/containers/common/pkg/config"
-	. "github.com/onsi/gomega" //nolint:revive,stylecheck
 	"github.com/onsi/gomega/format"
 	"github.com/onsi/gomega/gexec"
-	"github.com/onsi/gomega/matchers"
 	"github.com/onsi/gomega/types"
 )
 
-// HaveActiveService verifies the given service is the active service.
-func HaveActiveService(name interface{}) OmegaMatcher {
-	return WithTransform(
-		func(cfg *config.Config) string {
-			return cfg.Engine.ActiveService
-		},
-		Equal(name))
+type podmanSession interface {
+	ExitCode() int
+	ErrorToString() string
 }
 
-type ServiceMatcher struct {
+type ExitMatcher struct {
 	types.GomegaMatcher
-	Name                  interface{}
-	URI                   interface{}
-	Identity              interface{}
-	failureMessage        string
-	negatedFailureMessage string
+	ExpectedExitCode    int
+	ExitCode            int
+	ExpectedStderr      string
+	ExpectedStderrRegex string
+	msg                 string
 }
 
-func VerifyService(name, uri, identity interface{}) OmegaMatcher {
-	return &ServiceMatcher{
-		Name:     name,
-		URI:      uri,
-		Identity: identity,
-	}
+// ExitWithError checks both exit code and stderr, fails if either does not match
+// Modeled after the gomega Exit() matcher and also operates on sessions.
+func ExitWithError(expectExitCode int, expectStderr string) *ExitMatcher {
+	return &ExitMatcher{ExpectedExitCode: expectExitCode, ExpectedStderr: expectStderr}
 }
 
-func (matcher *ServiceMatcher) Match(actual interface{}) (success bool, err error) {
-	cfg, ok := actual.(*config.Config)
+// ExitWithErrorRegex checks both exit code and the stderr regex, fails if either does not match
+// Modeled after the gomega Exit() matcher and also operates on sessions.
+func ExitWithErrorRegex(expectExitCode int, expectStderrRegex string) *ExitMatcher {
+	return &ExitMatcher{ExpectedExitCode: expectExitCode, ExpectedStderrRegex: expectStderrRegex}
+}
+
+// Match follows gexec.Matcher interface.
+func (matcher *ExitMatcher) Match(actual any) (success bool, err error) {
+	session, ok := actual.(podmanSession)
 	if !ok {
-		return false, fmt.Errorf("ServiceMatcher matcher expects a config.Config")
+		return false, fmt.Errorf("ExitWithError must be passed a gexec.Exiter (Missing method ExitCode() int) Got:\n#{format.Object(actual, 1)}")
 	}
 
-	if _, err = url.Parse(matcher.URI.(string)); err != nil {
-		return false, err
+	matcher.ExitCode = session.ExitCode()
+	if matcher.ExitCode == -1 {
+		matcher.msg = "Expected process to exit. It did not."
+		return false, nil
 	}
 
-	success, err = HaveKey(matcher.Name).Match(cfg.Engine.ServiceDestinations)
-	if !success || err != nil {
-		matcher.failureMessage = HaveKey(matcher.Name).FailureMessage(cfg.Engine.ServiceDestinations)
-		matcher.negatedFailureMessage = HaveKey(matcher.Name).NegatedFailureMessage(cfg.Engine.ServiceDestinations)
-		return
+	// Check exit code first. If it's not what we want, there's no point
+	// in checking error substrings
+	if matcher.ExitCode != matcher.ExpectedExitCode {
+		matcher.msg = fmt.Sprintf("Command exited with status %d (expected %d)", matcher.ExitCode, matcher.ExpectedExitCode)
+		return false, nil
 	}
 
-	sd := cfg.Engine.ServiceDestinations[matcher.Name.(string)]
-	success, err = Equal(matcher.URI).Match(sd.URI)
-	if !success || err != nil {
-		matcher.failureMessage = Equal(matcher.URI).FailureMessage(sd.URI)
-		matcher.negatedFailureMessage = Equal(matcher.URI).NegatedFailureMessage(sd.URI)
-		return
-	}
-
-	success, err = Equal(matcher.Identity).Match(sd.Identity)
-	if !success || err != nil {
-		matcher.failureMessage = Equal(matcher.Identity).FailureMessage(sd.Identity)
-		matcher.negatedFailureMessage = Equal(matcher.Identity).NegatedFailureMessage(sd.Identity)
-		return
+	switch {
+	case matcher.ExpectedStderrRegex != "":
+		matched, err := regexp.MatchString(matcher.ExpectedStderrRegex, session.ErrorToString())
+		if err != nil {
+			matcher.msg = fmt.Sprintf("Invalid regex pattern: %s", err)
+			return false, err
+		}
+		if !matched {
+			matcher.msg = fmt.Sprintf("Command exited %d as expected, but stderr did not match regex '%s'", matcher.ExitCode, matcher.ExpectedStderrRegex)
+			return false, nil
+		}
+	case matcher.ExpectedStderr != "":
+		if !strings.Contains(session.ErrorToString(), matcher.ExpectedStderr) {
+			matcher.msg = fmt.Sprintf("Command exited %d as expected, but did not emit '%s'", matcher.ExitCode, matcher.ExpectedStderr)
+			return false, nil
+		}
+	default:
+		if session.ErrorToString() != "" {
+			matcher.msg = "Command exited with expected exit status, but emitted unwanted stderr"
+			return false, nil
+		}
 	}
 
 	return true, nil
 }
 
-func (matcher *ServiceMatcher) FailureMessage(_ interface{}) string {
-	return matcher.failureMessage
+func (matcher *ExitMatcher) FailureMessage(_ any) (message string) {
+	return matcher.msg
 }
 
-func (matcher *ServiceMatcher) NegatedFailureMessage(_ interface{}) string {
-	return matcher.negatedFailureMessage
+func (matcher *ExitMatcher) NegatedFailureMessage(_ any) (message string) {
+	panic("There is no conceivable reason to call Not(ExitWithError) !")
 }
 
-type URLMatcher struct {
-	matchers.EqualMatcher
-}
-
-// VerifyURL matches when actual is a valid URL and matches expected.
-func VerifyURL(uri interface{}) OmegaMatcher {
-	return &URLMatcher{matchers.EqualMatcher{Expected: uri}}
-}
-
-func (matcher *URLMatcher) Match(actual interface{}) (bool, error) {
-	e, ok := matcher.Expected.(string)
-	if !ok {
-		return false, fmt.Errorf("VerifyURL requires string inputs %T is not supported", matcher.Expected)
-	}
-	eURI, err := url.Parse(e)
-	if err != nil {
-		return false, err
-	}
-
-	a, ok := actual.(string)
-	if !ok {
-		return false, fmt.Errorf("VerifyURL requires string inputs %T is not supported", actual)
-	}
-	aURI, err := url.Parse(a)
-	if err != nil {
-		return false, err
-	}
-
-	return (&matchers.EqualMatcher{Expected: eURI}).Match(aURI)
-}
-
-type ExitMatcher struct {
-	types.GomegaMatcher
-	Expected int
-	Actual   int
-}
-
-// ExitWithError matches when assertion is > argument.  Default 0
-// Modeled after the gomega Exit() matcher and also operates on sessions.
-func ExitWithError(optionalExitCode ...int) *ExitMatcher {
-	exitCode := 0
-	if len(optionalExitCode) > 0 {
-		exitCode = optionalExitCode[0]
-	}
-	return &ExitMatcher{Expected: exitCode}
-}
-
-// Match follows gexec.Matcher interface.
-func (matcher *ExitMatcher) Match(actual interface{}) (success bool, err error) {
-	exiter, ok := actual.(gexec.Exiter)
-	if !ok {
-		return false, fmt.Errorf("ExitWithError must be passed a gexec.Exiter (Missing method ExitCode() int) Got:\n#{format.Object(actual, 1)}")
-	}
-
-	matcher.Actual = exiter.ExitCode()
-	if matcher.Actual == -1 {
-		return false, nil
-	}
-	return matcher.Actual > matcher.Expected, nil
-}
-
-func (matcher *ExitMatcher) FailureMessage(_ interface{}) (message string) {
-	if matcher.Actual == -1 {
-		return "Expected process to exit.  It did not."
-	}
-	return format.Message(matcher.Actual, "to be greater than exit code: ", matcher.Expected)
-}
-
-func (matcher *ExitMatcher) NegatedFailureMessage(_ interface{}) (message string) {
-	switch {
-	case matcher.Actual == -1:
-		return "you really shouldn't be able to see this!"
-	case matcher.Expected == -1:
-		return "Expected process not to exit.  It did."
-	}
-	return format.Message(matcher.Actual, "is less than or equal to exit code: ", matcher.Expected)
-}
-
-func (matcher *ExitMatcher) MatchMayChangeInTheFuture(actual interface{}) bool {
+func (matcher *ExitMatcher) MatchMayChangeInTheFuture(actual any) bool {
 	session, ok := actual.(*gexec.Session)
 	if ok {
 		return session.ExitCode() == -1
@@ -169,6 +100,7 @@ func (matcher *ExitMatcher) MatchMayChangeInTheFuture(actual interface{}) bool {
 }
 
 // ExitCleanly asserts that a PodmanSession exits 0 and with no stderr
+// Consider using PodmanTestIntegration.PodmanExitCleanly instead of directly using this matcher.
 func ExitCleanly() types.GomegaMatcher {
 	return &exitCleanlyMatcher{}
 }
@@ -177,12 +109,7 @@ type exitCleanlyMatcher struct {
 	msg string
 }
 
-type podmanSession interface {
-	ExitCode() int
-	ErrorToString() string
-}
-
-func (matcher *exitCleanlyMatcher) Match(actual interface{}) (success bool, err error) {
+func (matcher *exitCleanlyMatcher) Match(actual any) (success bool, err error) {
 	session, ok := actual.(podmanSession)
 	if !ok {
 		return false, fmt.Errorf("ExitCleanly must be passed a PodmanSession; Got:\n %+v\n%q", actual, format.Object(actual, 1))
@@ -207,40 +134,46 @@ func (matcher *exitCleanlyMatcher) Match(actual interface{}) (success bool, err 
 	return true, nil
 }
 
-func (matcher *exitCleanlyMatcher) FailureMessage(_ interface{}) (message string) {
+func (matcher *exitCleanlyMatcher) FailureMessage(_ any) (message string) {
 	return matcher.msg
 }
 
-func (matcher *exitCleanlyMatcher) NegatedFailureMessage(_ interface{}) (message string) {
+func (matcher *exitCleanlyMatcher) NegatedFailureMessage(_ any) (message string) {
 	// FIXME - I see no situation in which we could ever want this?
 	return matcher.msg + " (NOT!)"
 }
 
 type ValidJSONMatcher struct {
 	types.GomegaMatcher
+	// err is why the input was not valid JSON, reported in FailureMessage.
+	err error
 }
 
 func BeValidJSON() *ValidJSONMatcher {
 	return &ValidJSONMatcher{}
 }
 
-func (matcher *ValidJSONMatcher) Match(actual interface{}) (success bool, err error) {
+func (matcher *ValidJSONMatcher) Match(actual any) (success bool, err error) {
 	s, ok := actual.(string)
 	if !ok {
 		return false, fmt.Errorf("ValidJSONMatcher expects a string, not %q", actual)
 	}
 
-	var i interface{}
+	var i any
 	if err := json.Unmarshal([]byte(s), &i); err != nil {
-		return false, err
+		// Not valid JSON is a mismatch, not a failure to evaluate. Returning
+		// the error here makes ToNot(BeValidJSON()) fail on exactly the input
+		// it is meant to accept, so keep it for FailureMessage instead.
+		matcher.err = err
+		return false, nil //nolint:nilerr // reported by FailureMessage
 	}
 	return true, nil
 }
 
-func (matcher *ValidJSONMatcher) FailureMessage(actual interface{}) (message string) {
-	return format.Message(actual, "to be valid JSON")
+func (matcher *ValidJSONMatcher) FailureMessage(actual any) (message string) {
+	return format.Message(actual, fmt.Sprintf("to be valid JSON: %v", matcher.err))
 }
 
-func (matcher *ValidJSONMatcher) NegatedFailureMessage(actual interface{}) (message string) {
+func (matcher *ValidJSONMatcher) NegatedFailureMessage(actual any) (message string) {
 	return format.Message(actual, "to _not_ be valid JSON")
 }

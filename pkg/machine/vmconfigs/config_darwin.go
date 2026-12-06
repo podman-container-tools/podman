@@ -1,15 +1,27 @@
 package vmconfigs
 
 import (
-	"github.com/containers/podman/v4/pkg/machine/applehv/vfkit"
+	"os"
+
+	"go.podman.io/podman/v6/pkg/machine/apple/vfkit"
 )
 
 type AppleHVConfig struct {
 	// The VFKit endpoint where we can interact with the VM
-	Vfkit vfkit.VfkitHelper
+	Vfkit vfkit.Helper
+}
+
+type LibKrunConfig struct {
+	KRun vfkit.Helper
 }
 
 // Stubs
-type HyperVConfig struct{}
-type WSLConfig struct{}
-type QEMUConfig struct{}
+type (
+	HyperVConfig struct{}
+	WSLConfig    struct{}
+	QEMUConfig   struct{}
+)
+
+func getHostUID() int {
+	return os.Getuid()
+}

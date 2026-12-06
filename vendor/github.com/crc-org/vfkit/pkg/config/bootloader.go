@@ -18,16 +18,23 @@ type Bootloader interface {
 // LinuxBootloader determines which kernel/initrd/kernel args to use when starting
 // the virtual machine.
 type LinuxBootloader struct {
-	VmlinuzPath   string
-	KernelCmdLine string
-	InitrdPath    string
+	VmlinuzPath   string `json:"vmlinuzPath"`
+	KernelCmdLine string `json:"kernelCmdLine"`
+	InitrdPath    string `json:"initrdPath"`
 }
 
 // EFIBootloader allows to set a few options related to EFI variable storage
 type EFIBootloader struct {
-	EFIVariableStorePath string
+	EFIVariableStorePath string `json:"efiVariableStorePath"`
 	// TODO: virtualization framework allow both create and overwrite
-	CreateVariableStore bool
+	CreateVariableStore bool `json:"createVariableStore"`
+}
+
+// MacOSBootloader provides necessary objects for booting macOS guests
+type MacOSBootloader struct {
+	MachineIdentifierPath string `json:"machineIdentifierPath"`
+	HardwareModelPath     string `json:"hardwareModelPath"`
+	AuxImagePath          string `json:"auxImagePath"`
 }
 
 // NewLinuxBootloader creates a new bootloader to start a VM with the file at
@@ -52,7 +59,7 @@ func (bootloader *LinuxBootloader) FromOptions(options []option) error {
 		case "initrd":
 			bootloader.InitrdPath = option.value
 		default:
-			return fmt.Errorf("Unknown option for linux bootloaders: %s", option.key)
+			return fmt.Errorf("unknown option for Linux bootloaders: %s", option.key)
 		}
 	}
 	return nil
@@ -61,17 +68,17 @@ func (bootloader *LinuxBootloader) FromOptions(options []option) error {
 func (bootloader *LinuxBootloader) ToCmdLine() ([]string, error) {
 	args := []string{}
 	if bootloader.VmlinuzPath == "" {
-		return nil, fmt.Errorf("Missing kernel path")
+		return nil, fmt.Errorf("missing kernel path")
 	}
 	args = append(args, "--kernel", bootloader.VmlinuzPath)
 
 	if bootloader.InitrdPath == "" {
-		return nil, fmt.Errorf("Missing initrd path")
+		return nil, fmt.Errorf("missing initrd path")
 	}
 	args = append(args, "--initrd", bootloader.InitrdPath)
 
 	if bootloader.KernelCmdLine == "" {
-		return nil, fmt.Errorf("Missing kernel command line")
+		return nil, fmt.Errorf("missing kernel command line")
 	}
 	args = append(args, "--kernel-cmdline", bootloader.KernelCmdLine)
 
@@ -95,11 +102,11 @@ func (bootloader *EFIBootloader) FromOptions(options []option) error {
 			bootloader.EFIVariableStorePath = option.value
 		case "create":
 			if option.value != "" {
-				return fmt.Errorf("Unexpected value for EFI bootloader 'create' option: %s", option.value)
+				return fmt.Errorf("unexpected value for EFI bootloader 'create' option: %s", option.value)
 			}
 			bootloader.CreateVariableStore = true
 		default:
-			return fmt.Errorf("Unknown option for EFI bootloaders: %s", option.key)
+			return fmt.Errorf("unknown option for EFI bootloaders: %s", option.key)
 		}
 	}
 	return nil
@@ -107,17 +114,39 @@ func (bootloader *EFIBootloader) FromOptions(options []option) error {
 
 func (bootloader *EFIBootloader) ToCmdLine() ([]string, error) {
 	if bootloader.EFIVariableStorePath == "" {
-		return nil, fmt.Errorf("Missing EFI store path")
+		return nil, fmt.Errorf("missing EFI store path")
 	}
 
 	builder := strings.Builder{}
 	builder.WriteString("efi")
-	builder.WriteString(fmt.Sprintf(",variable-store=%s", bootloader.EFIVariableStorePath))
+	fmt.Fprintf(&builder, ",variable-store=%s", bootloader.EFIVariableStorePath)
 	if bootloader.CreateVariableStore {
 		builder.WriteString(",create")
 	}
 
 	return []string{"--bootloader", builder.String()}, nil
+}
+
+func (bootloader *MacOSBootloader) FromOptions(options []option) error {
+	for _, option := range options {
+		switch option.key {
+		case "machineIdentifierPath":
+			bootloader.MachineIdentifierPath = option.value
+		case "hardwareModelPath":
+			bootloader.HardwareModelPath = option.value
+		case "auxImagePath":
+			bootloader.AuxImagePath = option.value
+		default:
+			return fmt.Errorf("unknown option for macOS bootloaders: %s", option.key)
+		}
+	}
+	return nil
+}
+
+func (bootloader *MacOSBootloader) ToCmdLine() ([]string, error) {
+	args := []string{}
+
+	return args, nil
 }
 
 func BootloaderFromCmdLine(optsStrv []string) (Bootloader, error) {
@@ -132,6 +161,8 @@ func BootloaderFromCmdLine(optsStrv []string) (Bootloader, error) {
 		bootloader = &EFIBootloader{}
 	case "linux":
 		bootloader = &LinuxBootloader{}
+	case "macos":
+		bootloader = &MacOSBootloader{}
 	default:
 		return nil, fmt.Errorf("unknown bootloader type: %s", bootloaderType)
 	}

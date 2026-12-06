@@ -2,13 +2,14 @@ package images
 
 import (
 	"archive/tar"
-	"compress/gzip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"os"
@@ -17,21 +18,27 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/containers/buildah/define"
-	imageTypes "github.com/containers/image/v5/types"
-	ldefine "github.com/containers/podman/v4/libpod/define"
-	"github.com/containers/podman/v4/pkg/auth"
-	"github.com/containers/podman/v4/pkg/bindings"
-	"github.com/containers/podman/v4/pkg/domain/entities/types"
-	"github.com/containers/podman/v4/pkg/util"
-	"github.com/containers/storage/pkg/fileutils"
-	"github.com/containers/storage/pkg/ioutils"
-	"github.com/containers/storage/pkg/regexp"
-	"github.com/docker/docker/pkg/jsonmessage"
+	"github.com/blang/semver/v4"
 	"github.com/docker/go-units"
 	"github.com/hashicorp/go-multierror"
 	jsoniter "github.com/json-iterator/go"
+	gzip "github.com/klauspost/pgzip"
+	"github.com/moby/moby/api/types/jsonstream"
 	"github.com/sirupsen/logrus"
+	"go.podman.io/buildah/define"
+	"go.podman.io/buildah/pkg/parse"
+	imageTypes "go.podman.io/image/v5/types"
+	"go.podman.io/podman/v6/internal/remote_build_helpers"
+	ldefine "go.podman.io/podman/v6/libpod/define"
+	"go.podman.io/podman/v6/pkg/auth"
+	"go.podman.io/podman/v6/pkg/bindings"
+	"go.podman.io/podman/v6/pkg/domain/entities/types"
+	"go.podman.io/podman/v6/pkg/specgen"
+	"go.podman.io/podman/v6/pkg/util"
+	"go.podman.io/storage/pkg/archive"
+	"go.podman.io/storage/pkg/fileutils"
+	"go.podman.io/storage/pkg/ioutils"
+	"go.podman.io/storage/pkg/regexp"
 )
 
 type devino struct {
@@ -42,19 +49,90 @@ type devino struct {
 var iidRegex = regexp.Delayed(`^[0-9a-f]{12}`)
 
 type BuildResponse struct {
-	Stream string                 `json:"stream,omitempty"`
-	Error  *jsonmessage.JSONError `json:"errorDetail,omitempty"`
+	Stream string            `json:"stream,omitempty"`
+	Error  *jsonstream.Error `json:"errorDetail,omitempty"`
 	// NOTE: `error` is being deprecated check https://github.com/moby/moby/blob/master/pkg/jsonmessage/jsonmessage.go#L148
 	ErrorMessage string          `json:"error,omitempty"` // deprecate this slowly
 	Aux          json.RawMessage `json:"aux,omitempty"`
 }
 
-// Build creates an image using a containerfile reference
-func Build(ctx context.Context, containerFiles []string, options types.BuildOptions) (*types.BuildReport, error) {
-	if options.CommonBuildOpts == nil {
-		options.CommonBuildOpts = new(define.CommonBuildOptions)
+// BuildFilePaths contains the file paths and exclusion patterns for the build context.
+type BuildFilePaths struct {
+	tarContent        []string
+	newContainerFiles []string // dockerfile paths, relative to context dir, ToSlash()ed
+	dontexcludes      []string
+	excludes          []string
+}
+
+// RequestParts contains the components of an HTTP request for the build API.
+type RequestParts struct {
+	Headers http.Header
+	Params  url.Values
+	Body    io.ReadCloser
+}
+
+// Modify the build contexts that uses a local windows path. The windows path is
+// converted into the corresping guest path in the default Windows machine
+// (e.g. C:\test ==> /mnt/c/test).
+func convertAdditionalBuildContexts(additionalBuildContexts map[string]*define.AdditionalBuildContext) {
+	for _, context := range additionalBuildContexts {
+		if !context.IsImage && !context.IsURL {
+			path, err := specgen.ConvertWinMountPath(context.Value)
+			// It's not worth failing if the path can't be converted
+			if err == nil {
+				context.Value = path
+			}
+		}
+	}
+}
+
+// convertVolumeSrcPath converts windows paths in the HOST-DIR part of a volume
+// into the corresponding path in the default Windows machine.
+// (e.g. C:\test:/src/docs ==> /mnt/c/test:/src/docs).
+// If any error occurs while parsing the volume string, the original volume
+// string is returned.
+func convertVolumeSrcPath(volume string) string {
+	splitVol := specgen.SplitVolumeString(volume)
+	if len(splitVol) < 2 || len(splitVol) > 3 {
+		return volume
+	}
+	convertedSrcPath, err := specgen.ConvertWinMountPath(splitVol[0])
+	if err != nil {
+		return volume
+	}
+	if len(splitVol) == 2 {
+		return convertedSrcPath + ":" + splitVol[1]
+	} else {
+		return convertedSrcPath + ":" + splitVol[1] + ":" + splitVol[2]
+	}
+}
+
+// isSupportedVersion checks if the server version is greater than or equal to the specified minimum version.
+// It extracts version numbers from the server version string, removing any suffixes like -dev or -rc,
+// and compares them using semantic versioning.
+func isSupportedVersion(ctx context.Context, minVersion string) (bool, error) {
+	serverVersion := bindings.ServiceVersion(ctx)
+
+	// Extract just the version numbers (remove -dev, -rc, etc)
+	versionStr := serverVersion.String()
+	if idx := strings.Index(versionStr, "-"); idx > 0 {
+		versionStr = versionStr[:idx]
 	}
 
+	serverVer, err := semver.ParseTolerant(versionStr)
+	if err != nil {
+		return false, fmt.Errorf("parsing server version %q: %w", serverVersion, err)
+	}
+
+	minMultipartVersion, _ := semver.ParseTolerant(minVersion)
+
+	return serverVer.GTE(minMultipartVersion), nil
+}
+
+// prepareParams converts BuildOptions into URL parameters for the build API request.
+// It handles various build options including capabilities, annotations, CPU settings,
+// devices, labels, platforms, volumes, and other build configuration parameters.
+func prepareParams(options types.BuildOptions) (url.Values, error) {
 	params := url.Values{}
 
 	if caps := options.AddCapabilities; len(caps) > 0 {
@@ -89,19 +167,24 @@ func Build(ctx context.Context, containerFiles []string, options types.BuildOpti
 	for _, tag := range options.AdditionalTags {
 		params.Add("t", tag)
 	}
-	if additionalBuildContexts := options.AdditionalBuildContexts; len(additionalBuildContexts) > 0 {
-		additionalBuildContextMap, err := jsoniter.Marshal(additionalBuildContexts)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("additionalbuildcontexts", string(additionalBuildContextMap))
-	}
+
 	if options.IDMappingOptions != nil {
 		idmappingsOptions, err := jsoniter.Marshal(options.IDMappingOptions)
 		if err != nil {
 			return nil, err
 		}
 		params.Set("idmappingoptions", string(idmappingsOptions))
+	}
+	if options.CompressionFormat != nil {
+		params.Set("compressionFormat", options.CompressionFormat.Name())
+	}
+	if options.CompressionLevel != nil {
+		params.Set("compressionLevel", strconv.Itoa(*options.CompressionLevel))
+	}
+	if options.ForceCompressionFormat {
+		params.Set("forceCompressionFormat", "1")
+	} else {
+		params.Set("forceCompressionFormat", "0")
 	}
 	if buildArgs := options.Args; len(buildArgs) > 0 {
 		bArgs, err := jsoniter.MarshalToString(buildArgs)
@@ -116,6 +199,15 @@ func Build(ctx context.Context, containerFiles []string, options types.BuildOpti
 			return nil, err
 		}
 		params.Set("excludes", bArgs)
+	}
+	if options.IgnoreFile != "" {
+		ignoreFile := options.IgnoreFile
+		if absIgnore, err := filepath.Abs(ignoreFile); err == nil {
+			if relPath, ok := strings.CutPrefix(absIgnore, options.ContextDirectory+string(filepath.Separator)); ok {
+				ignoreFile = relPath
+			}
+		}
+		params.Set("ignorefile", ignoreFile)
 	}
 	if cpuPeriod := options.CommonBuildOpts.CPUPeriod; cpuPeriod > 0 {
 		params.Set("cpuperiod", strconv.Itoa(int(cpuPeriod)))
@@ -196,6 +288,25 @@ func Build(ctx context.Context, containerFiles []string, options types.BuildOpti
 	if options.IgnoreUnrecognizedInstructions {
 		params.Set("ignore", "1")
 	}
+	switch options.CreatedAnnotation {
+	case imageTypes.OptionalBoolFalse:
+		params.Set("createdannotation", "0")
+	case imageTypes.OptionalBoolTrue:
+		params.Set("createdannotation", "1")
+	}
+	switch options.InheritLabels {
+	case imageTypes.OptionalBoolFalse:
+		params.Set("inheritlabels", "0")
+	case imageTypes.OptionalBoolTrue:
+		params.Set("inheritlabels", "1")
+	}
+
+	if options.InheritAnnotations == imageTypes.OptionalBoolFalse {
+		params.Set("inheritannotations", "0")
+	} else {
+		params.Set("inheritannotations", "1")
+	}
+
 	params.Set("isolation", strconv.Itoa(int(options.Isolation)))
 	if options.CommonBuildOpts.HTTPProxy {
 		params.Set("httpproxy", "1")
@@ -239,6 +350,10 @@ func Build(ctx context.Context, containerFiles []string, options types.BuildOpti
 	if len(options.RusageLogFile) > 0 {
 		params.Set("rusagelogfile", options.RusageLogFile)
 	}
+
+	params.Set("retry", strconv.Itoa(options.MaxPullPushRetries))
+	params.Set("retry-delay", options.PullPushRetryDelay.String())
+
 	if len(options.Manifest) > 0 {
 		params.Set("manifest", options.Manifest)
 	}
@@ -281,8 +396,20 @@ func Build(ctx context.Context, containerFiles []string, options types.BuildOpti
 	if mem := options.CommonBuildOpts.Memory; mem > 0 {
 		params.Set("memory", strconv.Itoa(int(mem)))
 	}
+	switch options.CompatVolumes {
+	case imageTypes.OptionalBoolTrue:
+		params.Set("compatvolumes", "1")
+	case imageTypes.OptionalBoolFalse:
+		params.Set("compatvolumes", "0")
+	}
 	if options.NoCache {
 		params.Set("nocache", "1")
+	}
+	for _, stage := range options.NoCacheFilter {
+		params.Add("nocachefilter", stage)
+	}
+	if options.CommonBuildOpts.NoHosts {
+		params.Set("nohosts", "1")
 	}
 	if t := options.Output; len(t) > 0 {
 		params.Set("output", t)
@@ -326,17 +453,14 @@ func Build(ctx context.Context, containerFiles []string, options types.BuildOpti
 	}
 
 	for _, volume := range options.CommonBuildOpts.Volumes {
-		params.Add("volume", volume)
+		params.Add("volume", convertVolumeSrcPath(volume))
+	}
+	for _, mount := range options.TransientRunMounts {
+		params.Add("transientRunMounts", mount)
 	}
 
 	for _, group := range options.GroupAdd {
 		params.Add("groupadd", group)
-	}
-
-	var err error
-	var contextDir string
-	if contextDir, err = filepath.EvalSymlinks(options.ContextDirectory); err == nil {
-		options.ContextDirectory = contextDir
 	}
 
 	params.Set("pullpolicy", options.PullPolicy.String())
@@ -382,8 +506,24 @@ func Build(ctx context.Context, containerFiles []string, options types.BuildOpti
 		params.Set("squash", "1")
 	}
 
+	if options.SourceDateEpoch != nil {
+		t := options.SourceDateEpoch
+		params.Set("sourcedateepoch", strconv.FormatInt(t.Unix(), 10))
+	}
+	if options.SourcePolicyFile != "" {
+		rawSourcePolicy, err := os.ReadFile(options.SourcePolicyFile)
+		if err != nil {
+			return nil, fmt.Errorf("loading source policy: %w", err)
+		}
+		params.Set("sourcePolicy", string(bytes.TrimSpace(rawSourcePolicy)))
+	}
+	if options.RewriteTimestamp {
+		params.Set("rewritetimestamp", "1")
+	} else {
+		params.Set("rewritetimestamp", "0")
+	}
 	if options.Timestamp != nil {
-		t := *options.Timestamp
+		t := options.Timestamp
 		params.Set("timestamp", strconv.FormatInt(t.Unix(), 10))
 	}
 
@@ -407,59 +547,79 @@ func Build(ctx context.Context, containerFiles []string, options types.BuildOpti
 		params.Add("unsetlabel", ulabel)
 	}
 
-	var (
-		headers http.Header
-	)
-	if options.SystemContext != nil {
-		if options.SystemContext.DockerAuthConfig != nil {
-			headers, err = auth.MakeXRegistryAuthHeader(options.SystemContext, options.SystemContext.DockerAuthConfig.Username, options.SystemContext.DockerAuthConfig.Password)
-		} else {
-			headers, err = auth.MakeXRegistryConfigHeader(options.SystemContext, "", "")
-		}
-		if options.SystemContext.DockerInsecureSkipTLSVerify == imageTypes.OptionalBoolTrue {
-			params.Set("tlsVerify", "false")
-		}
-	}
-	if err != nil {
-		return nil, err
+	for _, uannotation := range options.UnsetAnnotations {
+		params.Add("unsetannotation", uannotation)
 	}
 
-	stdout := io.Writer(os.Stdout)
-	if options.Out != nil {
-		stdout = options.Out
+	if options.SaveStages {
+		params.Set("save-stages", "1")
+	}
+	if options.StageLabels {
+		params.Set("stage-labels", "1")
 	}
 
-	contextDir, err = filepath.Abs(options.ContextDirectory)
-	if err != nil {
-		logrus.Errorf("Cannot find absolute path of %v: %v", options.ContextDirectory, err)
-		return nil, err
+	return params, nil
+}
+
+// prepareAuthHeaders sets up authentication headers for the build request.
+// It handles Docker authentication configuration and TLS verification settings
+// from the system context.
+func prepareAuthHeaders(options types.BuildOptions, requestParts *RequestParts) (*RequestParts, error) {
+	var err error
+
+	if options.SystemContext == nil {
+		return requestParts, err
 	}
 
-	tarContent := []string{options.ContextDirectory}
-	newContainerFiles := []string{} // dockerfile paths, relative to context dir, ToSlash()ed
+	if options.SystemContext.DockerAuthConfig != nil {
+		requestParts.Headers, err = auth.MakeXRegistryAuthHeader(options.SystemContext, options.SystemContext.DockerAuthConfig.Username, options.SystemContext.DockerAuthConfig.Password)
+	} else {
+		requestParts.Headers, err = auth.MakeXRegistryConfigHeader(options.SystemContext, "", "")
+	}
+	if options.SystemContext.DockerInsecureSkipTLSVerify == imageTypes.OptionalBoolTrue {
+		requestParts.Params.Set("tlsVerify", "false")
+	}
 
-	dontexcludes := []string{"!Dockerfile", "!Containerfile", "!.dockerignore", "!.containerignore"}
+	return requestParts, err
+}
+
+// prepareContainerFiles processes container files (Dockerfiles/Containerfiles) for the build.
+// It handles URLs, stdin input, symlinks, and determines which files need to be included
+// in the tar archive versus which are already in the context directory.
+// The stdinDestination parameter specifies where to save stdin content when processing /dev/stdin.
+// WARNING: Caller must ensure tempManager.Cleanup() is called to remove any temporary files created.
+func prepareContainerFiles(containerFiles []string, contextDir string, stdinDestination string, tempManager *remote_build_helpers.TempFileManager) (*BuildFilePaths, error) {
+	out := BuildFilePaths{
+		tarContent:        []string{contextDir},
+		newContainerFiles: []string{}, // dockerfile paths, relative to context dir, ToSlash()ed
+		dontexcludes:      []string{"!Dockerfile", "!Containerfile", "!.dockerignore", "!.containerignore"},
+		excludes:          []string{},
+	}
+
 	for _, c := range containerFiles {
-		// Don not add path to containerfile if it is a URL
+		// Do not add path to containerfile if it is a URL
 		if strings.HasPrefix(c, "http://") || strings.HasPrefix(c, "https://") {
-			newContainerFiles = append(newContainerFiles, c)
+			out.newContainerFiles = append(out.newContainerFiles, c)
 			continue
 		}
 		if c == "/dev/stdin" {
-			content, err := io.ReadAll(os.Stdin)
+			stdinFile, err := tempManager.CreateTempFileFromReader(stdinDestination, "podman-build-stdin-*", os.Stdin)
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("processing stdin: %w", err)
 			}
-			tmpFile, err := os.CreateTemp("", "build")
+			c = stdinFile
+		} else if strings.HasPrefix(c, "/dev/fd/") || strings.HasPrefix(c, "/proc/self/fd") {
+			// Handle process substitution: read from the file descriptor and create a temp file
+			fdFile, err := os.Open(c)
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("opening file descriptor %q: %w", c, err)
 			}
-			defer os.Remove(tmpFile.Name()) // clean up
-			defer tmpFile.Close()
-			if _, err := tmpFile.Write(content); err != nil {
-				return nil, err
+			tempFile, err := tempManager.CreateTempFileFromReader(stdinDestination, "podman-build-fd-*", fdFile)
+			fdFile.Close()
+			if err != nil {
+				return nil, fmt.Errorf("processing file descriptor %q: %w", c, err)
 			}
-			c = tmpFile.Name()
+			c = tempFile
 		}
 		c = filepath.Clean(c)
 		cfDir := filepath.Dir(c)
@@ -476,127 +636,275 @@ func Build(ctx context.Context, containerFiles []string, options types.BuildOpti
 
 		// Check if Containerfile is in the context directory, if so truncate the context directory off path
 		// Do NOT add to tarfile
-		if strings.HasPrefix(containerfile, contextDir+string(filepath.Separator)) {
-			containerfile = strings.TrimPrefix(containerfile, contextDir+string(filepath.Separator))
-			dontexcludes = append(dontexcludes, "!"+containerfile)
-			dontexcludes = append(dontexcludes, "!"+containerfile+".dockerignore")
-			dontexcludes = append(dontexcludes, "!"+containerfile+".containerignore")
+		if after, ok := strings.CutPrefix(containerfile, contextDir+string(filepath.Separator)); ok {
+			containerfile = after
+			out.dontexcludes = append(out.dontexcludes, "!"+containerfile)
+			out.dontexcludes = append(out.dontexcludes, "!"+containerfile+".dockerignore")
+			out.dontexcludes = append(out.dontexcludes, "!"+containerfile+".containerignore")
 		} else {
 			// If Containerfile does not exist, assume it is in context directory and do Not add to tarfile
-			if _, err := os.Lstat(containerfile); err != nil {
-				if !os.IsNotExist(err) {
+			if err := fileutils.Lexists(containerfile); err != nil {
+				if !errors.Is(err, os.ErrNotExist) {
 					return nil, err
 				}
 				containerfile = c
-				dontexcludes = append(dontexcludes, "!"+containerfile)
-				dontexcludes = append(dontexcludes, "!"+containerfile+".dockerignore")
-				dontexcludes = append(dontexcludes, "!"+containerfile+".containerignore")
+				out.dontexcludes = append(out.dontexcludes, "!"+containerfile)
+				out.dontexcludes = append(out.dontexcludes, "!"+containerfile+".dockerignore")
+				out.dontexcludes = append(out.dontexcludes, "!"+containerfile+".containerignore")
 			} else {
 				// If Containerfile does exist and not in the context directory, add it to the tarfile
-				tarContent = append(tarContent, containerfile)
+				out.tarContent = append(out.tarContent, containerfile)
 			}
 		}
-		newContainerFiles = append(newContainerFiles, filepath.ToSlash(containerfile))
+		out.newContainerFiles = append(out.newContainerFiles, filepath.ToSlash(containerfile))
 	}
 
-	if len(newContainerFiles) > 0 {
-		cFileJSON, err := json.Marshal(newContainerFiles)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("dockerfile", string(cFileJSON))
+	return &out, nil
+}
+
+// prepareSecrets processes build secrets by creating temporary files for them.
+// It moves secrets to the context directory and modifies the secret configuration
+// to use relative paths suitable for remote builds.
+// WARNING: Caller must ensure tempManager.Cleanup() is called to remove any temporary files created.
+func prepareSecrets(secrets []string, contextDir string, tempManager *remote_build_helpers.TempFileManager) ([]string, []string, error) {
+	if len(secrets) == 0 {
+		return nil, nil, nil
 	}
 
-	excludes := options.Excludes
-	if len(excludes) == 0 {
-		excludes, _, err = util.ParseDockerignore(newContainerFiles, options.ContextDirectory)
-		if err != nil {
-			return nil, err
-		}
-	}
+	secretsForRemote := []string{}
+	tarContent := []string{}
 
-	saveFormat := ldefine.OCIArchive
-	if options.OutputFormat == define.Dockerv2ImageManifest {
-		saveFormat = ldefine.V2s2Archive
-	}
-
-	// build secrets are usually absolute host path or relative to context dir on host
-	// in any case move secret to current context and ship the tar.
-	if secrets := options.CommonBuildOpts.Secrets; len(secrets) > 0 {
-		secretsForRemote := []string{}
-
-		for _, secret := range secrets {
-			secretOpt := strings.Split(secret, ",")
-			if len(secretOpt) > 0 {
-				modifiedOpt := []string{}
-				for _, token := range secretOpt {
-					opt, val, hasVal := strings.Cut(token, "=")
-					if hasVal {
-						if opt == "src" {
-							// read specified secret into a tmp file
-							// move tmp file to tar and change secret source to relative tmp file
-							tmpSecretFile, err := os.CreateTemp(options.ContextDirectory, "podman-build-secret")
-							if err != nil {
-								return nil, err
-							}
-							defer os.Remove(tmpSecretFile.Name()) // clean up
-							defer tmpSecretFile.Close()
-							srcSecretFile, err := os.Open(val)
-							if err != nil {
-								return nil, err
-							}
-							defer srcSecretFile.Close()
-							_, err = io.Copy(tmpSecretFile, srcSecretFile)
-							if err != nil {
-								return nil, err
-							}
-
-							// add tmp file to context dir
-							tarContent = append(tarContent, tmpSecretFile.Name())
-
-							modifiedSrc := fmt.Sprintf("src=%s", filepath.Base(tmpSecretFile.Name()))
-							modifiedOpt = append(modifiedOpt, modifiedSrc)
-						} else {
-							modifiedOpt = append(modifiedOpt, token)
-						}
-					}
-				}
-				secretsForRemote = append(secretsForRemote, strings.Join(modifiedOpt, ","))
-			}
-		}
-
-		c, err := jsoniter.MarshalToString(secretsForRemote)
-		if err != nil {
-			return nil, err
-		}
-		params.Add("secrets", c)
-	}
-
-	tarfile, err := nTar(append(excludes, dontexcludes...), tarContent...)
+	parsed, err := parse.Secrets(secrets)
 	if err != nil {
-		logrus.Errorf("Cannot tar container entries %v error: %v", tarContent, err)
+		return nil, nil, err
+	}
+
+	for _, secret := range parsed {
+		contents, err := secret.ResolveValue()
+		if err != nil {
+			return nil, nil, err
+		}
+
+		tmpSecret, err := tempManager.CreateTempFileFromReader(contextDir, "podman-build-secret-*", bytes.NewReader(contents))
+		if err != nil {
+			return nil, nil, err
+		}
+
+		tarContent = append(tarContent, tmpSecret)
+		secretsForRemote = append(secretsForRemote, fmt.Sprintf("id=%s,src=%s", secret.ID, filepath.Base(tmpSecret)))
+	}
+
+	return secretsForRemote, tarContent, nil
+}
+
+// prepareRemoteRequestBody creates the request body for the build API call.
+// It handles both simple tar archives and multipart form data for builds with
+// additional build contexts, supporting URLs, images, and local directories.
+// WARNING: Caller must close request body.
+func prepareRemoteRequestBody(ctx context.Context, requestParts *RequestParts, buildFilePaths *BuildFilePaths, options types.BuildOptions) (*RequestParts, error) {
+	tarfile, err := nTar(append(buildFilePaths.excludes, buildFilePaths.dontexcludes...), buildFilePaths.tarContent...)
+	if err != nil {
+		logrus.Errorf("Cannot tar container entries %v error: %v", buildFilePaths.tarContent, err)
 		return nil, err
 	}
-	defer func() {
-		if err := tarfile.Close(); err != nil {
-			logrus.Errorf("%v\n", err)
+
+	var contentType string
+
+	// If there are additional build contexts, we need to handle them based on the server version
+	// podman version >= 5.6.0 supports multipart/form-data for additional build contexts that
+	// are local directories or archives. URLs and images are still sent as query parameters.
+	isSupported, err := isSupportedVersion(ctx, "5.6.0")
+	if err != nil {
+		return nil, err
+	}
+
+	if len(options.SBOMScanOptions) > 0 {
+		for _, sbomScanOpts := range options.SBOMScanOptions {
+			if sbomScanOpts.SBOMOutput != "" {
+				requestParts.Params.Set("sbom-output", sbomScanOpts.SBOMOutput)
+			}
+
+			if sbomScanOpts.PURLOutput != "" {
+				requestParts.Params.Set("sbom-purl-output", sbomScanOpts.PURLOutput)
+			}
+
+			if sbomScanOpts.ImageSBOMOutput != "" {
+				requestParts.Params.Set("sbom-image-output", sbomScanOpts.ImageSBOMOutput)
+			}
+
+			if sbomScanOpts.ImagePURLOutput != "" {
+				requestParts.Params.Set("sbom-image-purl-output", sbomScanOpts.ImagePURLOutput)
+			}
+
+			if sbomScanOpts.Image != "" {
+				requestParts.Params.Set("sbom-scanner-image", sbomScanOpts.Image)
+			}
+
+			if commands := sbomScanOpts.Commands; len(commands) > 0 {
+				c, err := jsoniter.MarshalToString(commands)
+				if err != nil {
+					return nil, err
+				}
+				requestParts.Params.Add("sbom-scanner-command", c)
+			}
+
+			if sbomScanOpts.MergeStrategy != "" {
+				requestParts.Params.Set("sbom-merge-strategy", string(sbomScanOpts.MergeStrategy))
+			}
+		}
+	}
+
+	if len(options.AdditionalBuildContexts) == 0 {
+		requestParts.Body = tarfile
+		logrus.Debugf("Using main build context: %q", options.ContextDirectory)
+		return requestParts, nil
+	}
+
+	if !isSupported {
+		convertAdditionalBuildContexts(options.AdditionalBuildContexts)
+		additionalBuildContextMap, err := jsoniter.Marshal(options.AdditionalBuildContexts)
+		if err != nil {
+			return nil, err
+		}
+		requestParts.Params.Set("additionalbuildcontexts", string(additionalBuildContextMap))
+
+		requestParts.Body = tarfile
+		logrus.Debugf("Using main build context: %q", options.ContextDirectory)
+		return requestParts, nil
+	}
+
+	imageContexts := make(map[string]string)
+	urlContexts := make(map[string]string)
+	localContexts := make(map[string]*define.AdditionalBuildContext)
+
+	for name, context := range options.AdditionalBuildContexts {
+		switch {
+		case context.IsImage:
+			imageContexts[name] = context.Value
+		case context.IsURL:
+			urlContexts[name] = context.Value
+		default:
+			localContexts[name] = context
+		}
+	}
+
+	logrus.Debugf("URL Contexts: %v", urlContexts)
+	for name, url := range urlContexts {
+		requestParts.Params.Add("additionalbuildcontexts", fmt.Sprintf("%s=url:%s", name, url))
+	}
+
+	logrus.Debugf("Image Contexts: %v", imageContexts)
+	for name, imageRef := range imageContexts {
+		requestParts.Params.Add("additionalbuildcontexts", fmt.Sprintf("%s=image:%s", name, imageRef))
+	}
+
+	if len(localContexts) == 0 {
+		requestParts.Body = tarfile
+		logrus.Debugf("Using main build context: %q", options.ContextDirectory)
+		return requestParts, nil
+	}
+	// Multipart request structure:
+	// - "MainContext": The main build context as a tar file
+	// - "build-context-<name>": Each additional local context as a tar file
+	logrus.Debugf("Using additional local build contexts: %v", localContexts)
+	pr, pw := io.Pipe()
+	writer := multipart.NewWriter(pw)
+	contentType = writer.FormDataContentType()
+	requestParts.Body = pr
+
+	if requestParts.Headers == nil {
+		requestParts.Headers = make(http.Header)
+	}
+	requestParts.Headers.Set("Content-Type", contentType)
+
+	go func() {
+		defer pw.Close()
+		defer writer.Close()
+
+		mainContext, err := writer.CreateFormFile("MainContext", "MainContext.tar")
+		if err != nil {
+			pw.CloseWithError(fmt.Errorf("creating form file for main context: %w", err))
+			return
+		}
+
+		if _, err := io.Copy(mainContext, tarfile); err != nil {
+			pw.CloseWithError(fmt.Errorf("copying main context: %w", err))
+			return
+		}
+
+		defer func() {
+			if err := tarfile.Close(); err != nil {
+				logrus.Errorf("failed to close context tarfile: %v\n", err)
+			}
+		}()
+
+		for name, context := range localContexts {
+			logrus.Debugf("Processing additional local context: %s", name)
+			part, err := writer.CreateFormFile(fmt.Sprintf("build-context-%s", name), name)
+			if err != nil {
+				pw.CloseWithError(fmt.Errorf("creating form file for context %q: %w", name, err))
+				return
+			}
+
+			// Context is already a tar
+			if archive.IsArchivePath(context.Value) {
+				file, err := os.Open(context.Value)
+				if err != nil {
+					pw.CloseWithError(fmt.Errorf("opening archive %q: %w", name, err))
+					return
+				}
+				if _, err := io.Copy(part, file); err != nil {
+					file.Close()
+					pw.CloseWithError(fmt.Errorf("copying context %q: %w", name, err))
+					return
+				}
+				file.Close()
+			} else {
+				tarContent, err := nTar(nil, context.Value)
+				if err != nil {
+					pw.CloseWithError(fmt.Errorf("creating tar content %q: %w", name, err))
+					return
+				}
+				if _, err = io.Copy(part, tarContent); err != nil {
+					pw.CloseWithError(fmt.Errorf("copying tar content %q: %w", name, err))
+					return
+				}
+				if err := tarContent.Close(); err != nil {
+					logrus.Errorf("Error closing tar content for context %q: %v\n", name, err)
+				}
+			}
 		}
 	}()
+	logrus.Debugf("Multipart body is created with content type: %s", contentType)
 
+	return requestParts, nil
+}
+
+// executeBuildRequest sends the build request to the API endpoint and returns the response.
+// It handles the HTTP request creation and error checking for the build operation.
+// WARNING: Caller must close the response body.
+func executeBuildRequest(ctx context.Context, endpoint string, requestParts *RequestParts) (*bindings.APIResponse, error) {
 	conn, err := bindings.GetClient(ctx)
 	if err != nil {
 		return nil, err
 	}
-	response, err := conn.DoRequest(ctx, tarfile, http.MethodPost, "/build", params, headers)
+
+	response, err := conn.DoRequest(ctx, requestParts.Body, http.MethodPost, endpoint, requestParts.Params, requestParts.Headers)
 	if err != nil {
 		return nil, err
 	}
-	defer response.Body.Close()
 
 	if !response.IsSuccess() {
 		return nil, response.Process(err)
 	}
 
+	return response, nil
+}
+
+// processBuildResponse processes the streaming build response from the API.
+// It reads the JSON stream, extracts build output and errors, writes to stdout,
+// and returns a build report with the final image ID.
+func processBuildResponse(response *bindings.APIResponse, stdout io.Writer, saveFormat string) (*types.BuildReport, error) {
 	body := response.Body.(io.Reader)
 	if logrus.IsLevelEnabled(logrus.DebugLevel) {
 		if v, found := os.LookupEnv("PODMAN_RETAIN_BUILD_ARTIFACT"); found {
@@ -653,6 +961,188 @@ func Build(ctx context.Context, containerFiles []string, options types.BuildOpti
 	return &types.BuildReport{ID: id, SaveFormat: saveFormat}, nil
 }
 
+// prepareLocalRequestBody prepares HTTP request parameters for local build API calls.
+// It sets up local context directory and additional build contexts using already translated paths.
+func prepareLocalRequestBody(_ context.Context, requestParts *RequestParts, _ *BuildFilePaths, options types.BuildOptions) (*RequestParts, error) {
+	// ContextDirectory is the client's path (build() creates secret and stdin files under it); the
+	// server's path is in RemoteContextDirectory when localapi translated it, and empty when the
+	// caller already passed a server path as ContextDirectory.
+	remoteContextDir := options.ContextDirectory
+	if options.RemoteContextDirectory != "" {
+		remoteContextDir = options.RemoteContextDirectory
+	}
+	requestParts.Params.Set("localcontextdir", remoteContextDir)
+
+	for name, context := range options.AdditionalBuildContexts {
+		switch {
+		case context.IsImage:
+			requestParts.Params.Add("additionalbuildcontexts", fmt.Sprintf("%s=image:%s", name, context.Value))
+		case context.IsURL:
+			requestParts.Params.Add("additionalbuildcontexts", fmt.Sprintf("%s=url:%s", name, context.Value))
+		default:
+			requestParts.Params.Add("additionalbuildcontexts", fmt.Sprintf("%s=localpath:%s", name, context.Value))
+		}
+	}
+	return requestParts, nil
+}
+
+// BuildFromServerContext performs a container image build using the local build API to build image with files present on server.
+//
+// Unlike the standard Build function, this uses existing files on the remote server's filesystem
+// rather than uploading build contexts. The containerFiles and options parameters should contain
+// already translated paths pointing to files on the remote server, making it suitable for scenarios
+// where build contexts already exist on the server (e.g., shared filesystems, mounted volumes).
+// options.ContextDirectory stays the client's path to the shared context directory, where secret
+// and stdin files are written; options.RemoteContextDirectory, when set, is the path the request
+// sends for it.
+//
+// The context directory and containerFiles paths must be accessible on the remote server.
+// Missing paths will result in build errors.
+//
+// Returns a BuildReport containing the final image ID and save format.
+func BuildFromServerContext(ctx context.Context, containerFiles []string, options types.BuildOptions) (*types.BuildReport, error) {
+	return build(ctx, containerFiles, options, "/local/build", prepareLocalRequestBody)
+}
+
+// Build performs a container image build on the remote API using the standard build API.
+//
+// Prepares build contexts and container files by creating tar archives from local directories,
+// processes build secrets and authentication, and streams the build to the remote server.
+// Supports additional build contexts (URLs, images, local directories) via multipart uploads
+// for servers >= v5.6.0, otherwise uses query parameters for compatibility.
+//
+// Returns a BuildReport containing the final image ID and save format.
+func Build(ctx context.Context, containerFiles []string, options types.BuildOptions) (*types.BuildReport, error) {
+	return build(ctx, containerFiles, options, "/build", prepareRemoteRequestBody)
+}
+
+type prepareRequestBodyFunc func(ctx context.Context, requestParts *RequestParts, buildFilePaths *BuildFilePaths, options types.BuildOptions) (*RequestParts, error)
+
+func build(ctx context.Context, containerFiles []string, options types.BuildOptions, endpoint string, prepareRequestBody prepareRequestBodyFunc) (*types.BuildReport, error) {
+	if options.CommonBuildOpts == nil {
+		options.CommonBuildOpts = new(define.CommonBuildOptions)
+	}
+
+	tempManager := remote_build_helpers.NewTempFileManager()
+	defer tempManager.Cleanup()
+
+	params_, err := prepareParams(options)
+	if err != nil {
+		return nil, err
+	}
+
+	var headers http.Header
+	var requestBody io.ReadCloser
+	requestParts := &RequestParts{
+		Params:  params_,
+		Headers: headers,
+		Body:    requestBody,
+	}
+
+	var contextDir string
+	if contextDir, err = filepath.EvalSymlinks(options.ContextDirectory); err == nil {
+		options.ContextDirectory = contextDir
+	}
+
+	requestParts, err = prepareAuthHeaders(options, requestParts)
+	if err != nil {
+		return nil, err
+	}
+
+	contextDirAbs, err := filepath.Abs(options.ContextDirectory)
+	if err != nil {
+		logrus.Errorf("Cannot find absolute path of %v: %v", options.ContextDirectory, err)
+		return nil, err
+	}
+	stdinDestination := ""
+	if endpoint == "/local/build" {
+		stdinDestination = contextDirAbs
+	}
+	buildFilePaths, err := prepareContainerFiles(containerFiles, contextDirAbs, stdinDestination, tempManager)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(buildFilePaths.newContainerFiles) > 0 {
+		cFileJSON, err := json.Marshal(buildFilePaths.newContainerFiles)
+		if err != nil {
+			return nil, err
+		}
+		requestParts.Params.Set("dockerfile", string(cFileJSON))
+	}
+
+	buildFilePaths.excludes = options.Excludes
+	if len(buildFilePaths.excludes) == 0 && options.IgnoreFile == "" {
+		buildFilePaths.excludes, _, err = util.ParseDockerignore(buildFilePaths.newContainerFiles, options.ContextDirectory)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	// build secrets are usually absolute host path or relative to context dir on host
+	// in any case move secret to current context and ship the tar.
+	secretsForRemote, secretsTarContent, err := prepareSecrets(options.CommonBuildOpts.Secrets, options.ContextDirectory, tempManager)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(secretsForRemote) > 0 {
+		c, err := jsoniter.MarshalToString(secretsForRemote)
+		if err != nil {
+			return nil, err
+		}
+		requestParts.Params.Add("secrets", c)
+		buildFilePaths.tarContent = append(buildFilePaths.tarContent, secretsTarContent...)
+	}
+
+	// If ignorefile is outside the context directory, add it to tarball (same as containerfile)
+	if options.IgnoreFile != "" {
+		absIgnore, err := filepath.Abs(options.IgnoreFile)
+		if err != nil {
+			return nil, fmt.Errorf("cannot resolve ignore file path: %w", err)
+		}
+		if _, ok := strings.CutPrefix(absIgnore, contextDirAbs+string(filepath.Separator)); !ok {
+			if err := fileutils.Lexists(absIgnore); err == nil {
+				buildFilePaths.tarContent = append(buildFilePaths.tarContent, absIgnore)
+			}
+		}
+	}
+
+	requestParts, err = prepareRequestBody(ctx, requestParts, buildFilePaths, options)
+	if err != nil {
+		return nil, fmt.Errorf("building tar file: %w", err)
+	}
+	defer func() {
+		if requestParts.Body != nil {
+			if err := requestParts.Body.Close(); err != nil {
+				logrus.Errorf("failed to close build request body: %v\n", err)
+			}
+		}
+	}()
+
+	response, err := executeBuildRequest(ctx, endpoint, requestParts)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+
+	saveFormat := ldefine.OCIArchive
+	if options.OutputFormat == define.Dockerv2ImageManifest {
+		saveFormat = ldefine.V2s2Archive
+	}
+
+	stdout := io.Writer(os.Stdout)
+	if options.Out != nil {
+		stdout = options.Out
+	}
+
+	return processBuildResponse(response, stdout, saveFormat)
+}
+
+// nTar builds a gzip-compressed tar of sources and returns it as a ReadCloser.
+// sources[0] is the build context directory (walked recursively). Remaining entries
+// are extra regular files (e.g. secrets) that are always archived; exclude patterns
+// apply only to the first source.
 func nTar(excludes []string, sources ...string) (io.ReadCloser, error) {
 	pm, err := fileutils.NewPatternMatcher(excludes)
 	if err != nil {
@@ -673,12 +1163,16 @@ func nTar(excludes []string, sources ...string) (io.ReadCloser, error) {
 		defer gw.Close()
 		defer tw.Close()
 		seen := make(map[devino]string)
+		firstSourceAbs := ""
 		for i, src := range sources {
 			source, err := filepath.Abs(src)
 			if err != nil {
 				logrus.Errorf("Cannot stat one of source context: %v", err)
 				merr = multierror.Append(merr, err)
 				return
+			}
+			if i == 0 {
+				firstSourceAbs = source
 			}
 			err = filepath.WalkDir(source, func(path string, dentry fs.DirEntry, err error) error {
 				if err != nil {
@@ -701,7 +1195,7 @@ func nTar(excludes []string, sources ...string) (io.ReadCloser, error) {
 						if err == nil {
 							return nil // non empty root dir, need to return
 						}
-						if err != io.EOF {
+						if !errors.Is(err, io.EOF) {
 							logrus.Errorf("While reading directory %v: %v", path, err)
 						}
 					}
@@ -713,16 +1207,24 @@ func nTar(excludes []string, sources ...string) (io.ReadCloser, error) {
 					if !dentry.Type().IsRegular() {
 						return fmt.Errorf("path %s must be a regular file", path)
 					}
-					name = filepath.ToSlash(path)
+					// Additional sources are absolute host paths (Containerfiles passed by path, or
+					// temp files such as secrets placed under the context directory). Strip the
+					// resolved context directory so tar member names are relative to that root,
+					// like entries from the primary walk (i == 0). Using the raw absolute path would
+					// produce members that unpack as a spurious host path tree (e.g. Users/...)
+					// instead of files beside the Dockerfile.
+					// https://github.com/containers/podman/issues/28334
+					after, _ := strings.CutPrefix(path, firstSourceAbs)
+					name = filepath.ToSlash(after)
 				}
 				// If name is absolute path, then it has to be containerfile outside of build context.
 				// If not, we should check it for being excluded via pattern matcher.
 				if !filepath.IsAbs(name) {
-					excluded, err := pm.Matches(name) //nolint:staticcheck
+					res, err := pm.MatchesResult(name)
 					if err != nil {
 						return fmt.Errorf("checking if %q is excluded: %w", name, err)
 					}
-					if excluded {
+					if res.IsMatched() {
 						// Note: filepath.SkipDir is not possible to use given .dockerignore semantics.
 						// An exception to exclusions may include an excluded directory, therefore we
 						// are required to visit all files. :(
@@ -736,9 +1238,6 @@ func nTar(excludes []string, sources ...string) (io.ReadCloser, error) {
 						return err
 					}
 					di, isHardLink := checkHardLink(info)
-					if err != nil {
-						return err
-					}
 
 					hdr, err := tar.FileInfoHeader(info, "")
 					if err != nil {

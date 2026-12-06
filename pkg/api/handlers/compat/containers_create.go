@@ -1,3 +1,5 @@
+//go:build !remote && (linux || freebsd)
+
 package compat
 
 import (
@@ -8,27 +10,75 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
-	"github.com/containers/buildah/pkg/parse"
-	"github.com/containers/common/libimage"
-	"github.com/containers/common/libnetwork/types"
-	"github.com/containers/common/pkg/cgroups"
-	"github.com/containers/common/pkg/config"
-	"github.com/containers/podman/v4/libpod"
-	"github.com/containers/podman/v4/libpod/define"
-	"github.com/containers/podman/v4/pkg/api/handlers"
-	"github.com/containers/podman/v4/pkg/api/handlers/utils"
-	api "github.com/containers/podman/v4/pkg/api/types"
-	"github.com/containers/podman/v4/pkg/domain/entities"
-	"github.com/containers/podman/v4/pkg/domain/infra/abi"
-	"github.com/containers/podman/v4/pkg/rootless"
-	"github.com/containers/podman/v4/pkg/specgen"
-	"github.com/containers/podman/v4/pkg/specgenutil"
-	"github.com/containers/storage"
-	"github.com/docker/docker/api/types/mount"
+	"github.com/moby/moby/api/types/mount"
+	"github.com/moby/moby/api/types/network"
+	"go.podman.io/buildah/pkg/parse"
+	"go.podman.io/common/libimage"
+	"go.podman.io/common/libnetwork/types"
+	"go.podman.io/common/pkg/config"
+	"go.podman.io/image/v5/manifest"
+	"go.podman.io/podman/v6/libpod"
+	"go.podman.io/podman/v6/libpod/define"
+	"go.podman.io/podman/v6/pkg/api/handlers"
+	"go.podman.io/podman/v6/pkg/api/handlers/utils"
+	"go.podman.io/podman/v6/pkg/api/handlers/utils/apiutil"
+	api "go.podman.io/podman/v6/pkg/api/types"
+	"go.podman.io/podman/v6/pkg/domain/entities"
+	"go.podman.io/podman/v6/pkg/domain/infra/abi"
+	"go.podman.io/podman/v6/pkg/rootless"
+	"go.podman.io/podman/v6/pkg/specgen"
+	"go.podman.io/podman/v6/pkg/specgenutil"
+	"go.podman.io/storage"
+	"go.podman.io/storage/pkg/fileutils"
 )
+
+// volumeDriverWarning mirrors moby's handleVolumeDriverBC: the container wide
+// VolumeDriver is ignored for volumes defined via Mounts (API >= 1.48.0)
+func volumeDriverWarning(r *http.Request, driver string, mounts []mount.Mount) string {
+	if driver == "" {
+		return ""
+	}
+	if _, err := utils.SupportedVersion(r, ">=1.48.0"); err != nil && !errors.Is(err, apiutil.ErrVersionNotGiven) {
+		return ""
+	}
+	for _, m := range mounts {
+		if m.Type != mount.TypeVolume {
+			continue
+		}
+		// A driver set on the mount itself is unambiguous
+		if m.VolumeOptions != nil && m.VolumeOptions.DriverConfig != nil && m.VolumeOptions.DriverConfig.Name != "" {
+			continue
+		}
+		return "WARNING: the container-wide volume-driver configuration is ignored for volumes specified via 'mount'. Use '--mount type=volume,volume-driver=...' instead"
+	}
+	return ""
+}
+
+// handlePortBindingsBC mirrors moby's handlePortBindingsBC, empty port binding
+// lists are backfilled with an unspecified HostIP/HostPort. For API >= 1.52.0
+// a deprecation warning listing the affected ports is returned
+func handlePortBindingsBC(r *http.Request, portBindings network.PortMap) string {
+	var emptyPBs []string
+	for port, bindings := range portBindings {
+		if len(bindings) > 0 {
+			continue
+		}
+		emptyPBs = append(emptyPBs, port.String())
+		portBindings[port] = []network.PortBinding{{}}
+	}
+	if len(emptyPBs) == 0 {
+		return ""
+	}
+	if _, err := utils.SupportedVersion(r, ">=1.52.0"); err != nil && !errors.Is(err, apiutil.ErrVersionNotGiven) {
+		return ""
+	}
+	sort.Strings(emptyPBs)
+	return fmt.Sprintf("Following container port(s) have an empty list of port-bindings: %s. Such bindings will be discarded in a future version.", strings.Join(emptyPBs, ", "))
+}
 
 func CreateContainer(w http.ResponseWriter, r *http.Request) {
 	runtime := r.Context().Value(api.RuntimeKey).(*libpod.Runtime)
@@ -46,8 +96,8 @@ func CreateContainer(w http.ResponseWriter, r *http.Request) {
 
 	// compatible configuration
 	body := handlers.CreateContainerConfig{}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		utils.Error(w, http.StatusInternalServerError, fmt.Errorf("decode(): %w", err))
+	if err := utils.ReadJSONFromBody(r, &body); err != nil {
+		utils.Error(w, http.StatusBadRequest, err)
 		return
 	}
 
@@ -91,6 +141,13 @@ func CreateContainer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Docker clients send the seccomp profile JSON inline in
+	// HostConfig.SecurityOpt, FillOutSpecGen would treat it as a path.
+	var inlineSeccompProfile string
+	inlineSeccompProfile, body.HostConfig.SecurityOpt = extractInlineSeccompProfile(body.HostConfig.SecurityOpt)
+
+	portBindingsWarning := handlePortBindingsBC(r, body.HostConfig.PortBindings)
+
 	// Take body structure and convert to cliopts
 	cliOpts, args, err := cliOpts(body, rtc)
 	if err != nil {
@@ -114,22 +171,64 @@ func CreateContainer(w http.ResponseWriter, r *http.Request) {
 		utils.Error(w, http.StatusInternalServerError, fmt.Errorf("fill out specgen: %w", err))
 		return
 	}
+	if inlineSeccompProfile != "" {
+		sg.SeccompProfile = inlineSeccompProfile
+		// keep SecurityOpt in inspect output matching what the client sent
+		sg.Annotations[define.InspectAnnotationSeccomp] = inlineSeccompProfile
+	}
+
+	// empty test command means inherit the image healthcheck, but we need to preserve the other health config fields if provided
+	if hc := body.Config.Healthcheck; hc != nil && len(hc.Test) == 0 && sg.HealthConfig == nil {
+		if hc.Interval != 0 || hc.Timeout != 0 || hc.Retries != 0 || hc.StartPeriod != 0 || hc.StartInterval != 0 {
+			sg.HealthConfig = &manifest.Schema2HealthConfig{
+				Interval:      hc.Interval,
+				Timeout:       hc.Timeout,
+				Retries:       hc.Retries,
+				StartPeriod:   hc.StartPeriod,
+				StartInterval: hc.StartInterval,
+			}
+		}
+	}
+
+	sg.OCIRuntime = body.HostConfig.Runtime
+
 	// moby always create the working directory
-	sg.CreateWorkingDir = true
-	// moby doesn't inherit /etc/hosts from host
-	sg.BaseHostsFile = "none"
+	localTrue := true
+	sg.CreateWorkingDir = &localTrue
+	// moby doesn't inherit /etc/hosts from host, but only overwrite if not set in containers.conf
+	if rtc.Containers.BaseHostsFile == "" {
+		sg.BaseHostsFile = "none"
+	}
 
 	ic := abi.ContainerEngine{Libpod: runtime}
 	report, err := ic.ContainerCreate(r.Context(), sg)
 	if err != nil {
-		utils.Error(w, http.StatusInternalServerError, fmt.Errorf("container create: %w", err))
+		utils.Error(w, containerCreateErrorStatus(err), fmt.Errorf("container create: %w", err))
 		return
+	}
+	warnings := []string{}
+	if warn := volumeDriverWarning(r, body.HostConfig.VolumeDriver, body.HostConfig.Mounts); warn != "" {
+		warnings = append(warnings, warn)
+	}
+	if portBindingsWarning != "" {
+		warnings = append(warnings, portBindingsWarning)
 	}
 	createResponse := entities.ContainerCreateResponse{
 		ID:       report.Id,
-		Warnings: []string{},
+		Warnings: warnings,
 	}
 	utils.WriteResponse(w, http.StatusCreated, createResponse)
+}
+
+func containerCreateErrorStatus(err error) int {
+	switch {
+	case errors.Is(err, define.ErrCtrExists), errors.Is(err, define.ErrVolumeExists), errors.Is(err, storage.ErrDuplicateName):
+		return http.StatusConflict
+	case errors.Is(err, define.ErrInvalidArg):
+		return http.StatusBadRequest
+	default:
+		return http.StatusInternalServerError
+	}
 }
 
 func stringMaptoArray(m map[string]string) []string {
@@ -140,24 +239,57 @@ func stringMaptoArray(m map[string]string) []string {
 	return a
 }
 
+// extractInlineSeccompProfile splits an inline JSON seccomp profile out of
+// securityOpts, returning the profile (or "") and the remaining options.
+// Only values starting with "{" are treated as inline profiles so that
+// path-based values keep working. Duplicate seccomp options resolve
+// last-one-wins, like docker, and only the winner is kept in the
+// remaining options.
+func extractInlineSeccompProfile(securityOpts []string) (string, []string) {
+	lastIdx := -1
+	lastVal := ""
+	for i, opt := range securityOpts {
+		if key, val, hasVal := specgenutil.CutSecurityOpt(opt); hasVal && key == "seccomp" {
+			lastIdx = i
+			lastVal = val
+		}
+	}
+	if lastIdx == -1 {
+		return "", securityOpts
+	}
+	inline := strings.HasPrefix(strings.TrimSpace(lastVal), "{")
+	rest := make([]string, 0, len(securityOpts))
+	for i, opt := range securityOpts {
+		if key, _, hasVal := specgenutil.CutSecurityOpt(opt); hasVal && key == "seccomp" {
+			// drop all seccomp options except a path-valued winner
+			if inline || i != lastIdx {
+				continue
+			}
+		}
+		rest = append(rest, opt)
+	}
+	if !inline {
+		return "", rest
+	}
+	return lastVal, rest
+}
+
 // cliOpts converts a compat input struct to cliopts
 func cliOpts(cc handlers.CreateContainerConfig, rtc *config.Config) (*entities.ContainerCreateOptions, []string, error) {
 	var (
-		capAdd     []string
-		cappDrop   []string
 		entrypoint *string
-		init       bool
 		specPorts  []types.PortMapping
 	)
-
-	if cc.HostConfig.Init != nil {
-		init = *cc.HostConfig.Init
-	}
 
 	// Iterate devices and convert to CLI expected string
 	devices := make([]string, 0, len(cc.HostConfig.Devices))
 	for _, dev := range cc.HostConfig.Devices {
-		devices = append(devices, fmt.Sprintf("%s:%s:%s", dev.PathOnHost, dev.PathInContainer, dev.CgroupPermissions))
+		devices = append(devices, utils.DockerDeviceMappingString(dev))
+	}
+	for _, r := range cc.HostConfig.Resources.DeviceRequests {
+		if r.Driver == "cdi" {
+			devices = append(devices, r.DeviceIDs...)
+		}
 	}
 
 	// iterate blkreaddevicebps
@@ -198,12 +330,18 @@ func cliOpts(cc handlers.CreateContainerConfig, rtc *config.Config) (*entities.C
 			jsonString := string(b)
 			entrypoint = &jsonString
 		}
+	} else if cc.Config.Entrypoint != nil {
+		// Entrypoint in HTTP request is set, but it is an empty slice.
+		// Set the entrypoint to empty string slice, because keeping it set to nil
+		// would later fallback to default entrypoint.
+		emptySlice := "[]"
+		entrypoint = &emptySlice
 	}
 
 	// expose ports
 	expose := make([]string, 0, len(cc.Config.ExposedPorts))
 	for p := range cc.Config.ExposedPorts {
-		expose = append(expose, fmt.Sprintf("%s/%s", p.Port(), p.Proto()))
+		expose = append(expose, p.String())
 	}
 
 	// mounts type=tmpfs/bind,source=...,target=...=,opt=val
@@ -235,10 +373,51 @@ func cliOpts(cc handlers.CreateContainerConfig, rtc *config.Config) (*entities.C
 			}
 		case mount.TypeTmpfs:
 			if m.TmpfsOptions != nil {
-				addField(&builder, "tmpfs-size", strconv.FormatInt(m.TmpfsOptions.SizeBytes, 10))
-				addField(&builder, "tmpfs-mode", strconv.FormatUint(uint64(m.TmpfsOptions.Mode), 8))
+				if m.TmpfsOptions.SizeBytes != 0 {
+					addField(&builder, "tmpfs-size", strconv.FormatInt(m.TmpfsOptions.SizeBytes, 10))
+				}
+				if m.TmpfsOptions.Mode != 0 {
+					addField(&builder, "tmpfs-mode", strconv.FormatUint(uint64(m.TmpfsOptions.Mode), 8))
+				}
+				for _, opt := range m.TmpfsOptions.Options {
+					switch len(opt) {
+					case 1:
+						if builder.Len() > 0 {
+							builder.WriteRune(',')
+						}
+						builder.WriteString(opt[0])
+					case 2:
+						addField(&builder, opt[0], opt[1])
+					default:
+						return nil, nil, fmt.Errorf("invalid tmpfs format %q,", opt)
+					}
+				}
 			}
 		case mount.TypeVolume:
+			if m.VolumeOptions != nil {
+				if driverConfig := m.VolumeOptions.DriverConfig; driverConfig != nil {
+					addField(&builder, "volume-driver", driverConfig.Name)
+					optionNames := make([]string, 0, len(driverConfig.Options))
+					for name := range driverConfig.Options {
+						optionNames = append(optionNames, name)
+					}
+					sort.Strings(optionNames)
+					for _, name := range optionNames {
+						addField(&builder, "volume-opt", name+"="+driverConfig.Options[name])
+					}
+				}
+				addField(&builder, "subpath", m.VolumeOptions.Subpath)
+			}
+		case mount.TypeImage:
+			if m.ImageOptions != nil {
+				subPath := m.ImageOptions.Subpath
+				if filepath.IsAbs(subPath) {
+					// Docker allows relative paths, podman doesn't
+					// Assume relative subpath intended to start with /
+					subPath = fmt.Sprintf("/%s", subPath)
+				}
+				addField(&builder, "subpath", subPath)
+			}
 			// All current VolumeOpts are handled above
 			// See vendor/github.com/containers/common/pkg/parse/parse.go:ValidateVolumeOpts()
 		}
@@ -249,7 +428,7 @@ func cliOpts(cc handlers.CreateContainerConfig, rtc *config.Config) (*entities.C
 	// dns
 	dns := make([]net.IP, 0, len(cc.HostConfig.DNS))
 	for _, d := range cc.HostConfig.DNS {
-		dns = append(dns, net.ParseIP(d))
+		dns = append(dns, net.IP(d.AsSlice()))
 	}
 
 	// publish
@@ -263,18 +442,22 @@ func cliOpts(cc handlers.CreateContainerConfig, rtc *config.Config) (*entities.C
 			if err != nil {
 				return nil, nil, err
 			}
+			hostIP := ""
+			if pb.HostIP.IsValid() {
+				hostIP = pb.HostIP.String()
+			}
 			tmpPort := types.PortMapping{
-				HostIP:        pb.HostIP,
-				ContainerPort: uint16(port.Int()),
+				HostIP:        hostIP,
+				ContainerPort: port.Num(),
 				HostPort:      uint16(hostport),
 				Range:         0,
-				Protocol:      port.Proto(),
+				Protocol:      string(port.Proto()),
 			}
 			specPorts = append(specPorts, tmpPort)
 		}
 	}
 
-	// special case for NetworkMode, the podman default is slirp4netns for
+	// special case for NetworkMode, the podman default is pasta for
 	// rootless but for better docker compat we want bridge. Do this only if
 	// the default config in containers.conf wasn't overridden to use another
 	// value than the default "private" one.
@@ -288,7 +471,7 @@ func cliOpts(cc handlers.CreateContainerConfig, rtc *config.Config) (*entities.C
 		}
 	}
 
-	nsmode, networks, netOpts, err := specgen.ParseNetworkFlag([]string{netmode}, false)
+	nsmode, networks, _, netOpts, err := specgen.ParseNetworkFlag([]string{netmode})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -313,7 +496,7 @@ func cliOpts(cc handlers.CreateContainerConfig, rtc *config.Config) (*entities.C
 	// This field is deprecated since API v1.44 where
 	// EndpointSettings.MacAddress is used instead (and has precedence
 	// below).  Let's still use it for backwards compat.
-	containerMacAddress := cc.MacAddress //nolint:staticcheck
+	containerMacAddress := cc.MacAddress
 
 	// network names
 	switch {
@@ -325,40 +508,22 @@ func cliOpts(cc handlers.CreateContainerConfig, rtc *config.Config) (*entities.C
 			if endpoint != nil {
 				netOpts.Aliases = endpoint.Aliases
 
-				// if IP address is provided
-				if len(endpoint.IPAddress) > 0 {
-					staticIP := net.ParseIP(endpoint.IPAddress)
-					if staticIP == nil {
-						return nil, nil, fmt.Errorf("failed to parse the ip address %q", endpoint.IPAddress)
-					}
-					netOpts.StaticIPs = append(netOpts.StaticIPs, staticIP)
-				}
-
 				if endpoint.IPAMConfig != nil {
 					// if IPAMConfig.IPv4Address is provided
-					if len(endpoint.IPAMConfig.IPv4Address) > 0 {
-						staticIP := net.ParseIP(endpoint.IPAMConfig.IPv4Address)
-						if staticIP == nil {
-							return nil, nil, fmt.Errorf("failed to parse the ipv4 address %q", endpoint.IPAMConfig.IPv4Address)
-						}
+					if endpoint.IPAMConfig.IPv4Address.IsValid() {
+						staticIP := net.IP(endpoint.IPAMConfig.IPv4Address.AsSlice())
 						netOpts.StaticIPs = append(netOpts.StaticIPs, staticIP)
 					}
+
 					// if IPAMConfig.IPv6Address is provided
-					if len(endpoint.IPAMConfig.IPv6Address) > 0 {
-						staticIP := net.ParseIP(endpoint.IPAMConfig.IPv6Address)
-						if staticIP == nil {
-							return nil, nil, fmt.Errorf("failed to parse the ipv6 address %q", endpoint.IPAMConfig.IPv6Address)
-						}
+					if endpoint.IPAMConfig.IPv6Address.IsValid() {
+						staticIP := net.IP(endpoint.IPAMConfig.IPv6Address.AsSlice())
 						netOpts.StaticIPs = append(netOpts.StaticIPs, staticIP)
 					}
 				}
 				// If MAC address is provided
-				if len(endpoint.MacAddress) > 0 {
-					staticMac, err := net.ParseMAC(endpoint.MacAddress)
-					if err != nil {
-						return nil, nil, fmt.Errorf("failed to parse the mac address %q", endpoint.MacAddress)
-					}
-					netOpts.StaticMAC = types.HardwareAddr(staticMac)
+				if len(endpoint.MacAddress) != 0 {
+					netOpts.StaticMAC = types.HardwareAddr(net.HardwareAddr(endpoint.MacAddress))
 				} else if len(containerMacAddress) > 0 {
 					// docker-compose only sets one mac address for the container on the container config
 					// If there are more than one network attached it will end up on the first one,
@@ -372,7 +537,17 @@ func cliOpts(cc handlers.CreateContainerConfig, rtc *config.Config) (*entities.C
 				}
 			}
 
-			networks[netName] = netOpts
+			// Report configuration error in case bridge mode is not used.
+			if !nsmode.IsBridge() && (len(netOpts.Aliases) > 0 || len(netOpts.StaticIPs) > 0 || len(netOpts.StaticMAC) > 0) {
+				return nil, nil, fmt.Errorf("networks and static ip/mac address can only be used with Bridge mode networking")
+			} else if nsmode.IsBridge() {
+				// Docker CLI now always sends the end point config when using the default (bridge) mode
+				// however podman configuration doesn't expect this to define this at all when not in bridge
+				// mode and the podman server config might override the default network mode to something
+				// else than bridge. So adapt to the podman expectation and define custom end point config
+				// only when really using the bridge mode.
+				networks[netName] = netOpts
+			}
 		}
 
 		netInfo.Networks = networks
@@ -394,84 +569,89 @@ func cliOpts(cc handlers.CreateContainerConfig, rtc *config.Config) (*entities.C
 	// like with start. We believe this is just a difference in podman/compat
 	cliOpts := entities.ContainerCreateOptions{
 		// Attach:            nil, // don't need?
+		Annotation:   stringMaptoArray(cc.HostConfig.Annotations),
+		Arch:         "",
 		Authfile:     "",
-		CapAdd:       append(capAdd, cc.HostConfig.CapAdd...),
-		CapDrop:      append(cappDrop, cc.HostConfig.CapDrop...),
+		CapAdd:       cc.HostConfig.CapAdd,
+		CapDrop:      cc.HostConfig.CapDrop,
+		CgroupNS:     string(cc.HostConfig.CgroupnsMode),
 		CgroupParent: cc.HostConfig.CgroupParent,
 		CIDFile:      cc.HostConfig.ContainerIDFile,
+		// CPUS:              0, // don't need?
 		CPUPeriod:    uint64(cc.HostConfig.CPUPeriod),
 		CPUQuota:     cc.HostConfig.CPUQuota,
 		CPURTPeriod:  uint64(cc.HostConfig.CPURealtimePeriod),
 		CPURTRuntime: cc.HostConfig.CPURealtimeRuntime,
+		CPUSetCPUs:   cc.HostConfig.CpusetCpus,
+		CPUSetMems:   cc.HostConfig.CpusetMems,
 		CPUShares:    uint64(cc.HostConfig.CPUShares),
-		// CPUS:              0, // don't need?
-		CPUSetCPUs: cc.HostConfig.CpusetCpus,
-		CPUSetMems: cc.HostConfig.CpusetMems,
 		// Detach:            false, // don't need
 		// DetachKeys:        "",    // don't need
-		Devices:           devices,
-		DeviceCgroupRule:  cc.HostConfig.DeviceCgroupRules,
-		DeviceReadBPs:     readBps,
-		DeviceReadIOPs:    readIops,
-		DeviceWriteBPs:    writeBps,
-		DeviceWriteIOPs:   writeIops,
-		Entrypoint:        entrypoint,
-		Env:               cc.Config.Env,
-		Expose:            expose,
-		GroupAdd:          cc.HostConfig.GroupAdd,
-		Hostname:          cc.Config.Hostname,
-		ImageVolume:       define.TypeBind,
-		Init:              init,
-		Interactive:       cc.Config.OpenStdin,
-		IPC:               string(cc.HostConfig.IpcMode),
-		Label:             stringMaptoArray(cc.Config.Labels),
-		LogDriver:         cc.HostConfig.LogConfig.Type,
-		LogOptions:        stringMaptoArray(cc.HostConfig.LogConfig.Config),
-		Name:              cc.Name,
-		OOMScoreAdj:       &cc.HostConfig.OomScoreAdj,
-		Arch:              "",
-		OS:                "",
-		Variant:           "",
-		PID:               string(cc.HostConfig.PidMode),
-		PIDsLimit:         cc.HostConfig.PidsLimit,
-		Privileged:        cc.HostConfig.Privileged,
-		PublishAll:        cc.HostConfig.PublishAllPorts,
-		Quiet:             false,
-		ReadOnly:          cc.HostConfig.ReadonlyRootfs,
-		ReadWriteTmpFS:    true, // podman default
-		Rm:                cc.HostConfig.AutoRemove,
-		SecurityOpt:       cc.HostConfig.SecurityOpt,
-		StopSignal:        cc.Config.StopSignal,
-		StopTimeout:       rtc.Engine.StopTimeout, // podman default
-		StorageOpts:       stringMaptoArray(cc.HostConfig.StorageOpt),
-		Sysctl:            stringMaptoArray(cc.HostConfig.Sysctls),
-		Systemd:           "true", // podman default
-		TmpFS:             parsedTmp,
-		TTY:               cc.Config.Tty,
-		EnvMerge:          cc.EnvMerge,
-		UnsetEnv:          cc.UnsetEnv,
-		UnsetEnvAll:       cc.UnsetEnvAll,
-		User:              cc.Config.User,
-		UserNS:            string(cc.HostConfig.UsernsMode),
-		UTS:               string(cc.HostConfig.UTSMode),
-		Mount:             mounts,
-		VolumesFrom:       cc.HostConfig.VolumesFrom,
-		Workdir:           cc.Config.WorkingDir,
-		Net:               &netInfo,
-		HealthInterval:    define.DefaultHealthCheckInterval,
-		HealthRetries:     define.DefaultHealthCheckRetries,
-		HealthTimeout:     define.DefaultHealthCheckTimeout,
-		HealthStartPeriod: define.DefaultHealthCheckStartPeriod,
+		DeviceCgroupRule:     cc.HostConfig.DeviceCgroupRules,
+		DeviceReadBPs:        readBps,
+		DeviceReadIOPs:       readIops,
+		Devices:              devices,
+		DeviceWriteBPs:       writeBps,
+		DeviceWriteIOPs:      writeIops,
+		Entrypoint:           entrypoint,
+		Env:                  cc.Env,
+		EnvMerge:             cc.EnvMerge,
+		Expose:               expose,
+		GroupAdd:             cc.HostConfig.GroupAdd,
+		HealthInterval:       define.DefaultHealthCheckInterval,
+		HealthLogDestination: define.DefaultHealthCheckLocalDestination,
+		HealthMaxLogCount:    define.DefaultHealthMaxLogCount,
+		HealthMaxLogSize:     define.DefaultHealthMaxLogSize,
+		HealthRetries:        define.DefaultHealthCheckRetries,
+		HealthStartPeriod:    define.DefaultHealthCheckStartPeriod,
+		HealthTimeout:        define.DefaultHealthCheckTimeout,
+		Hostname:             cc.Hostname,
+		ImageVolume:          "anonymous",
+		Init:                 cc.HostConfig.Init,
+		Interactive:          cc.OpenStdin,
+		IPC:                  string(cc.HostConfig.IpcMode),
+		Label:                stringMaptoArray(cc.Labels),
+		LogDriver:            cc.HostConfig.LogConfig.Type,
+		LogOptions:           stringMaptoArray(cc.HostConfig.LogConfig.Config),
+		Mount:                mounts,
+		Name:                 cc.Name,
+		Net:                  &netInfo,
+		OOMScoreAdj:          &cc.HostConfig.OomScoreAdj,
+		OS:                   "",
+		PID:                  string(cc.HostConfig.PidMode),
+		PIDsLimit:            cc.HostConfig.PidsLimit,
+		Privileged:           cc.HostConfig.Privileged,
+		PublishAll:           cc.HostConfig.PublishAllPorts,
+		Quiet:                false,
+		ReadOnly:             cc.HostConfig.ReadonlyRootfs,
+		ReadWriteTmpFS:       true, // podman default
+		Rm:                   cc.HostConfig.AutoRemove,
+		SecurityOpt:          cc.HostConfig.SecurityOpt,
+		StopSignal:           cc.StopSignal,
+		StopTimeout:          rtc.Engine.StopTimeout, // podman default
+		StorageOpts:          stringMaptoArray(cc.HostConfig.StorageOpt),
+		Sysctl:               stringMaptoArray(cc.HostConfig.Sysctls),
+		Systemd:              "true", // podman default
+		TmpFS:                parsedTmp,
+		TTY:                  cc.Tty,
+		UnsetEnv:             cc.UnsetEnv,
+		UnsetEnvAll:          cc.UnsetEnvAll,
+		User:                 cc.User,
+		UserNS:               string(cc.HostConfig.UsernsMode),
+		UTS:                  string(cc.HostConfig.UTSMode),
+		Variant:              "",
+		VolumesFrom:          cc.HostConfig.VolumesFrom,
+		Workdir:              cc.WorkingDir,
 	}
-	if !rootless.IsRootless() {
-		var ulimits []string
-		if len(cc.HostConfig.Ulimits) > 0 {
-			for _, ul := range cc.HostConfig.Ulimits {
-				ulimits = append(ulimits, ul.String())
-			}
-			cliOpts.Ulimit = ulimits
+
+	var ulimits []string
+	if len(cc.HostConfig.Ulimits) > 0 {
+		for _, ul := range cc.HostConfig.Ulimits {
+			ulimits = append(ulimits, ul.String())
 		}
+		cliOpts.Ulimit = ulimits
 	}
+
 	if cc.HostConfig.Resources.NanoCPUs > 0 {
 		if cliOpts.CPUPeriod != 0 || cliOpts.CPUQuota != 0 {
 			return nil, nil, fmt.Errorf("NanoCpus conflicts with CpuPeriod and CpuQuota")
@@ -515,11 +695,11 @@ func cliOpts(cc handlers.CreateContainerConfig, rtc *config.Config) (*entities.C
 			continue
 		}
 		// If volume already exists, there is nothing to do
-		if _, err := os.Stat(vol); err == nil {
+		if err := fileutils.Exists(vol); err == nil {
 			continue
 		}
 		if err := os.MkdirAll(vol, 0o755); err != nil {
-			if !os.IsExist(err) {
+			if !errors.Is(err, os.ErrExist) {
 				return nil, nil, fmt.Errorf("making volume mountpoint for volume %s: %w", vol, err)
 			}
 		}
@@ -543,11 +723,7 @@ func cliOpts(cc handlers.CreateContainerConfig, rtc *config.Config) (*entities.C
 		cliOpts.MemoryReservation = strconv.Itoa(int(cc.HostConfig.MemoryReservation))
 	}
 
-	cgroupsv2, err := cgroups.IsCgroup2UnifiedMode()
-	if err != nil {
-		return nil, nil, err
-	}
-	if cc.HostConfig.MemorySwap > 0 && (!rootless.IsRootless() || (rootless.IsRootless() && cgroupsv2)) {
+	if cc.HostConfig.MemorySwap > 0 {
 		cliOpts.MemorySwap = strconv.Itoa(int(cc.HostConfig.MemorySwap))
 	}
 
@@ -568,7 +744,7 @@ func cliOpts(cc handlers.CreateContainerConfig, rtc *config.Config) (*entities.C
 		cliOpts.Restart = policy
 	}
 
-	if cc.HostConfig.MemorySwappiness != nil && (!rootless.IsRootless() || rootless.IsRootless() && cgroupsv2 && rtc.Engine.CgroupManager == "systemd") {
+	if cc.HostConfig.MemorySwappiness != nil && (!rootless.IsRootless() || rootless.IsRootless() && rtc.Engine.CgroupManager == "systemd") {
 		cliOpts.MemorySwappiness = *cc.HostConfig.MemorySwappiness
 	} else {
 		cliOpts.MemorySwappiness = -1
@@ -576,15 +752,14 @@ func cliOpts(cc handlers.CreateContainerConfig, rtc *config.Config) (*entities.C
 	if cc.HostConfig.OomKillDisable != nil {
 		cliOpts.OOMKillDisable = *cc.HostConfig.OomKillDisable
 	}
-	if cc.Config.Healthcheck != nil {
-		finCmd := ""
-		for _, str := range cc.Config.Healthcheck.Test {
-			finCmd = finCmd + str + " "
+	if cc.Config.Healthcheck != nil && len(cc.Config.Healthcheck.Test) > 0 {
+		// Encode healthcheck test as JSON to preserve arguments with spaces.
+		// MakeHealthCheckFromCli will unmarshal this back to the original array.
+		cmdJSON, err := json.Marshal(cc.Config.Healthcheck.Test)
+		if err != nil {
+			return nil, nil, err
 		}
-		if len(finCmd) > 1 {
-			finCmd = finCmd[:len(finCmd)-1]
-		}
-		cliOpts.HealthCmd = finCmd
+		cliOpts.HealthCmd = string(cmdJSON)
 		if cc.Config.Healthcheck.Interval > 0 {
 			cliOpts.HealthInterval = cc.Config.Healthcheck.Interval.String()
 		}
@@ -600,8 +775,8 @@ func cliOpts(cc handlers.CreateContainerConfig, rtc *config.Config) (*entities.C
 	}
 
 	// specgen assumes the image name is arg[0]
-	cmd := []string{cc.Config.Image}
-	cmd = append(cmd, cc.Config.Cmd...)
+	cmd := append([]string{cc.Config.Image}, cc.Config.Cmd...)
+
 	return &cliOpts, cmd, nil
 }
 
@@ -614,7 +789,12 @@ func addField(b *strings.Builder, name, value string) {
 	if b.Len() > 0 {
 		b.WriteRune(',')
 	}
-	b.WriteString(name)
-	b.WriteRune('=')
-	b.WriteString(value)
+	field := name + "=" + value
+	if strings.ContainsAny(field, ",\"\r\n") {
+		b.WriteRune('"')
+		b.WriteString(strings.ReplaceAll(field, "\"", "\"\""))
+		b.WriteRune('"')
+		return
+	}
+	b.WriteString(field)
 }

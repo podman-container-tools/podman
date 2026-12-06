@@ -25,13 +25,15 @@ Alter the output into a different format.  The only valid format for **podman di
 
 @@option latest
 
-## EXAMPLE
+## EXAMPLES
 
+Show container-modified files versus the container's image:
 ```
 $ podman diff container1
 A /myscript.sh
 ```
 
+Show container-modified files versus the container's image in JSON format:
 ```
 $ podman diff --format json myimage
 {
@@ -46,6 +48,7 @@ $ podman diff --format json myimage
 }
 ```
 
+Show the difference between the specified container and the image:
 ```
 $ podman diff container1 image1
 A /test
@@ -53,6 +56,3 @@ A /test
 
 ## SEE ALSO
 **[podman(1)](podman.1.md)**, **[podman-container-diff(1)](podman-container-diff.1.md)**, **[podman-image-diff(1)](podman-image-diff.1.md)**
-
-## HISTORY
-August 2017, Originally compiled by Ryan Cole <rycole@redhat.com>

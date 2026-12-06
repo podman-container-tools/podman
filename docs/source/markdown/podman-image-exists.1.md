@@ -20,24 +20,19 @@ Print usage statement
 
 ## EXAMPLES
 
-Check if an image called `webclient` exists in local storage (the image does actually exist).
+Check if an image called `webclient` exists in local storage (the image does actually exist):
 ```
 $ podman image exists webclient
 $ echo $?
 0
-$
 ```
 
-Check if an image called `webbackend` exists in local storage (the image does not actually exist).
+Check if an image called `webbackend` exists in local storage (the image does not actually exist):
 ```
 $ podman image exists webbackend
 $ echo $?
 1
-$
 ```
 
 ## SEE ALSO
 **[podman(1)](podman.1.md)**, **[podman-image(1)](podman-image.1.md)**
-
-## HISTORY
-November 2018, Originally compiled by Brent Baude (bbaude at redhat dot com)

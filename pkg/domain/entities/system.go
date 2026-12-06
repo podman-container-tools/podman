@@ -1,25 +1,30 @@
 package entities
 
 import (
-	"github.com/containers/podman/v4/pkg/domain/entities/types"
+	"go.podman.io/podman/v6/pkg/domain/entities/types"
 )
 
 // ServiceOptions provides the input for starting an API and sidecar pprof services
-type ServiceOptions = types.ServiceOptions
-type SystemPruneOptions = types.SystemPruneOptions
-type SystemPruneReport = types.SystemPruneReport
-type SystemMigrateOptions = types.SystemMigrateOptions
-type SystemDfOptions = types.SystemDfOptions
-type SystemDfReport = types.SystemDfReport
-type SystemDfImageReport = types.SystemDfImageReport
-type SystemDfContainerReport = types.SystemDfContainerReport
-type SystemDfVolumeReport = types.SystemDfVolumeReport
-type SystemVersionReport = types.SystemVersionReport
-type SystemUnshareOptions = types.SystemUnshareOptions
-type ComponentVersion = types.SystemComponentVersion
-type ListRegistriesReport = types.ListRegistriesReport
+type (
+	ServiceOptions          = types.ServiceOptions
+	SystemPruneOptions      = types.SystemPruneOptions
+	SystemPruneReport       = types.SystemPruneReport
+	SystemMigrateOptions    = types.SystemMigrateOptions
+	SystemCheckOptions      = types.SystemCheckOptions
+	SystemCheckReport       = types.SystemCheckReport
+	SystemDfOptions         = types.SystemDfOptions
+	SystemDfReport          = types.SystemDfReport
+	SystemDfImageReport     = types.SystemDfImageReport
+	SystemDfContainerReport = types.SystemDfContainerReport
+	SystemDfVolumeReport    = types.SystemDfVolumeReport
+	SystemVersionReport     = types.SystemVersionReport
+	SystemUnshareOptions    = types.SystemUnshareOptions
+	ComponentVersion        = types.SystemComponentVersion
+	ListRegistriesReport    = types.ListRegistriesReport
+)
 
-// swagger:model AuthConfig
-type AuthConfig = types.AuthConfig
-type AuthReport = types.AuthReport
-type LocksReport = types.LocksReport
+type (
+	AuthConfig  = types.AuthConfig
+	AuthReport  = types.AuthReport
+	LocksReport = types.LocksReport
+)

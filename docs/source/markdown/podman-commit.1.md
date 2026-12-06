@@ -9,10 +9,10 @@ podman\-commit - Create new image based on the changed container
 **podman container commit** [*options*] *container* [*image*]
 
 ## DESCRIPTION
-**podman commit** creates an image based on a changed *container*. The author of the image can be set using the **--author** OPTION. Various image instructions can be configured with the **--change** OPTION and a commit message can be set using the **--message** OPTION. The *container* and its processes aren't paused while the image is committed. If this is not desired, the **--pause** OPTION can be set to *true*. When the commit is complete, Podman prints out the ID of the new image.
+**podman commit** creates an image based on a changed *container*. The author of the image can be set using the **--author** OPTION. Various image instructions can be configured with the **--change** OPTION and a commit message can be set using the **--message** OPTION. The *container* and its processes are paused while the image is committed. If this is not desired, the **--pause** OPTION can be set to *false*. When the commit is complete, Podman prints out the ID of the new image.
 
 If `image` does not begin with a registry name component, `localhost` is added to the name.
-If `image` is not provided, the values for the `REPOSITORY` and `TAG` values of the created image is set to `<none>`.
+If `image` is not provided, the values for the `REPOSITORY` and `TAG` values of the created image are set to `<none>`.
 
 ## OPTIONS
 #### **--author**, **-a**=*author*
@@ -55,7 +55,7 @@ Write the image ID to the file.
 #### **--include-volumes**
 
 Include in the committed image any volumes added to the container by the **--volume** or **--mount** OPTIONS to the **[podman create](podman-create.1.md)** and **[podman run](podman-run.1.md)** commands.\
-The default is **false**.
+This only takes effect when set to **true**. The default is **false** (volume contents are not copied into the image).
 
 #### **--message**, **-m**=*message*
 
@@ -64,8 +64,9 @@ Set commit message for committed image.\
 
 #### **--pause**, **-p**
 
-Pause the container when creating an image.\
-The default is **false**.
+Pause the container when creating an image.
+Pausing a running container during commit prevents race conditions and potential security issues caused by other processes accessing the container's rootfs while the image is being created.\
+The default is **true**.
 
 #### **--quiet**, **-q**
 
@@ -78,7 +79,7 @@ Squash newly built layers into a single new layer.\
 The default is **false**.
 
 ## EXAMPLES
-Create image from container with entrypoint and label
+Create image from container with entrypoint and label:
 ```
 $ podman commit --change CMD=/bin/bash --change ENTRYPOINT=/bin/sh --change "LABEL blue=image" reverent_golick image-committed
 Getting image source signatures
@@ -91,32 +92,32 @@ Storing signatures
 e3ce4d93051ceea088d1c242624d659be32cf1667ef62f1d16d6b60193e2c7a8
 ```
 
-Create image from container with commit message
+Create image from container with commit message:
 ```
 $ podman commit -q --message "committing container to image"
 reverent_golick image-committed
 e3ce4d93051ceea088d1c242624d659be32cf1667ef62f1d16d6b60193e2c7a8
 ```
 
-Create image from container with author
+Create image from container with author:
 ```
 $ podman commit -q --author "firstName lastName" reverent_golick image-committed
 e3ce4d93051ceea088d1c242624d659be32cf1667ef62f1d16d6b60193e2c7a8
 ```
 
-Pause a running container while creating the image
+Commit running container without pausing:
 ```
-$ podman commit -q --pause=true containerID image-committed
+$ podman commit -q --pause=false containerID image-committed
 e3ce4d93051ceea088d1c242624d659be32cf1667ef62f1d16d6b60193e2c7a8
 ```
 
-Create an image from a container with a default image tag
+Create image from container with default image tag:
 ```
 $ podman commit containerID
 e3ce4d93051ceea088d1c242624d659be32cf1667ef62f1d16d6b60193e2c7a8
 ```
 
-Create an image from container with default required capabilities are SETUID and SETGID
+Create image from container with default required capabilities:
 ```
 $ podman commit -q --change LABEL=io.containers.capabilities=setuid,setgid epic_nobel privimage
 400d31a3f36dca751435e80a0e16da4859beb51ff84670ce6bdc5edb30b94066
@@ -125,5 +126,7 @@ $ podman commit -q --change LABEL=io.containers.capabilities=setuid,setgid epic_
 ## SEE ALSO
 **[podman(1)](podman.1.md)**, **[podman-run(1)](podman-run.1.md)**, **[podman-create(1)](podman-create.1.md)**
 
-## HISTORY
-December 2017, Originally compiled by Urvashi Mohnani <umohnani@redhat.com>
+### Troubleshooting
+
+See [podman-troubleshooting(7)](https://github.com/containers/podman/blob/main/troubleshooting.md)
+for solutions to common issues.

@@ -1,8 +1,8 @@
 package driver
 
 import (
-	"github.com/containers/podman/v4/libpod/define"
-	"github.com/containers/storage"
+	"go.podman.io/podman/v6/libpod/define"
+	"go.podman.io/storage"
 )
 
 // GetDriverData returns information on a given store's running graph driver.

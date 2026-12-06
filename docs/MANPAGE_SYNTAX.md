@@ -1,4 +1,4 @@
-% podman-command(1)
+% podman-command 1
 
 ## NAME
 podman\-command - short description
@@ -11,7 +11,7 @@ Many manpages include the OPTIONS **--all**, **-a** and/or **--latest**, **-l**.
 
 **podman subcommand command** [*optional*] *mandatory value*
 
-(If there is the possibility to chose between two or more mandatory command values. There should also always be a space before and after a vertical bar to ensure better readability.)
+(If there is the possibility to choose between two or more mandatory command values. There should also always be a space before and after a vertical bar to ensure better readability.)
 
 **podman command** [*optional*] *value1* | *value2*
 
@@ -34,7 +34,7 @@ Many manpages include the OPTIONS **--all**, **-a** and/or **--latest**, **-l**.
 Example for the first sentence: **podman command** is an example command.
 
 Commands or files that are quoted from other podman manpages or podman repositories have to be linked to those. Non-podman commands are not to be linked.\
-Example sentence: Use **[podman-run](podman-run.1.md)** or **[containers.conf(5)](https://github.com/containers/common/blob/main/docs/containers.conf.5.md)** for the problem.
+Example sentence: Use **[podman-run](podman-run.1.md)** or **[containers.conf(5)](https://github.com/containers/container-libs/blob/main/common/docs/containers.conf.5.md)** for the problem.
 
 It should also be specified if the command can only be run as root. In addition, it should be described when a command, OPTION, or other content cannot be executed with the remote client or in combination with other commands, OPTIONS, or content. In this case, the following sentence is put at the end of a command, OPTION, or content:\
 *IMPORTANT: This command/OPTION/content is not available with the command/OPTION/content/on the remote Podman client.*\
@@ -50,7 +50,7 @@ All flags are referred to as OPTIONS. The term flags should not be used. All OPT
 OPTIONS that are quoted from other podman manpages or podman repositories have to be linked to those.\
 Example sentence: Use **[podman-generate-systemd --new](./source/markdown/podman-generate-systemd.1.md#--new)** for the problem.
 
- Each OPTION should be explained to the fullest extent below the OPTION itself. Each OPTION is behind an H4-header (`####`). If the OPTION has a default argument, it has to be explained in the description of the OPTION. If the OPTION is also not available with a command/OPTION/content/ on the remote Podman client, the sentence about the default argument should the second to last sentence. The sentence about the default argument should be in a new line as well as the *IMPORTANT* sentence.
+ Each OPTION should be explained to the fullest extent below the OPTION itself. Each OPTION is behind an H4-header (`####`). If the OPTION has a default argument, it has to be explained in the description of the OPTION. If the OPTION is also not available with a command/OPTION/content/ on the remote Podman client, the sentence about the default argument should be the second to last sentence. The sentence about the default argument should be in a new line as well as the *IMPORTANT* sentence.
 
  All OPTIONS are to be sorted in alphabetical order.
 
@@ -115,6 +115,20 @@ Text for SUBHEADINGS.
 ## EXAMPLES
 All EXAMPLES are listed in this section. This section should be at the end of each man page. Each EXAMPLE is always in one box. The box starts and ends with the last written line, **not** with a blank line. The `$` in front of the commands indicates that it can be run as a normal user, while the commands starting with `#` can only be run as root. If there is the need for a comment in a box the comment should have `###` in front of it.
 
+`hack/xref-helpmsgs-manpages`, run by `make man-page-check`, checks for a missing
+prompt on an initial `podman` or `sudo podman` command in fenced EXAMPLE or
+EXAMPLES blocks. This check covers unlabelled blocks and blocks labelled `sh`,
+`bash`, `shell`, or `console`. Later lines may be output, shell continuations,
+or file contents, so they are not checked. Choosing the correct prompt and
+including output where possible still require review.
+
+Label PowerShell blocks `powershell`, Windows command-prompt sessions `doscon`,
+and Windows batch scripts `bat`.
+These blocks are excluded from the Unix shell prompt check; their commands must
+not be given `$` or `#` prompts merely to satisfy it. Unlabelled blocks remain
+checked for compatibility with existing examples. Language labels and prompts
+appropriate to other shells still require review.
+
 Description of the EXAMPLE
 ```
 ### Example comment
@@ -128,15 +142,9 @@ Description of the EXAMPLE two
 # podman command --status=better
 ```
 ## SEE ALSO
-All commands, including commands with OPTIONS, and config-files mentioned in the manpage have to be listed here. Podman commands, including commands with OPTIONS, and config-files have to be linked. If a command is mentioned several times with different OPTIONS it just have to be linked once. All other commands, including commands with OPTIONS, and config-files just have to be mentioned. If a command is mentioned several times with different OPTIONS it just has to be linked once.
+All commands, including commands with OPTIONS, and config-files mentioned in the manpage have to be listed here. Podman commands, including commands with OPTIONS, and config-files have to be linked. If a command is mentioned several times with different OPTIONS it just has to be linked once. All other commands, including commands with OPTIONS, and config-files just have to be mentioned. If a command is mentioned several times with different OPTIONS it just has to be linked once.
 
 Example:
 **[podman(1)](podman.1.md)**, **[podman-run(1)](podman-run.1.md)**, **[podman-create(1)](podman-create.1.md)**
-
-## HISTORY
-Normally, the dates of changes, the content of the changes and the person who provided them is listed here. Most manpages don't keep this record.
-
-Example:\
-December 2021, Originally compiled by Alexander Richter <example@redhat.com>
 
 `Every manpage should end with an empty line.`

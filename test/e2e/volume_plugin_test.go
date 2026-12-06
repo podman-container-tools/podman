@@ -1,3 +1,5 @@
+//go:build linux || freebsd
+
 package integration
 
 import (
@@ -5,10 +7,10 @@ import (
 	"os"
 	"path/filepath"
 
-	. "github.com/containers/podman/v4/test/utils"
-	"github.com/containers/storage/pkg/stringid"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	. "go.podman.io/podman/v6/test/utils"
+	"go.podman.io/storage/pkg/stringid"
 )
 
 var _ = Describe("Podman volume plugins", func() {
@@ -16,7 +18,7 @@ var _ = Describe("Podman volume plugins", func() {
 		os.Setenv("CONTAINERS_CONF", "config/containers.conf")
 		SkipIfRemote("Volume plugins only supported as local")
 		SkipIfRootless("Root is required for volume plugin testing")
-		err = os.MkdirAll("/run/docker/plugins", 0755)
+		err = os.MkdirAll("/run/docker/plugins", 0o755)
 		Expect(err).ToNot(HaveOccurred())
 	})
 
@@ -27,20 +29,20 @@ var _ = Describe("Podman volume plugins", func() {
 	It("volume create with nonexistent plugin errors", func() {
 		session := podmanTest.Podman([]string{"volume", "create", "--driver", "notexist", "test_volume_name"})
 		session.WaitWithDefaultTimeout()
-		Expect(session).To(ExitWithError())
+		Expect(session).To(ExitWithError(125, "volume test_volume_name uses volume plugin notexist but it could not be retrieved: no volume plugin with name notexist available: required plugin missing"))
 	})
 
 	It("volume create with not-running plugin does not error", func() {
 		session := podmanTest.Podman([]string{"volume", "create", "--driver", "testvol0", "test_volume_name"})
 		session.WaitWithDefaultTimeout()
-		Expect(session).To(ExitWithError())
+		Expect(session).To(ExitWithError(125, `Error: volume test_volume_name uses volume plugin testvol0 but it could not be retrieved: cannot access plugin testvol0 socket "/run/docker/plugins/testvol0.sock": stat /run/docker/plugins/testvol0.sock: no such file or directory`))
 	})
 
 	It("volume create and remove with running plugin succeeds", func() {
 		podmanTest.AddImageToRWStore(volumeTest)
 
 		pluginStatePath := filepath.Join(podmanTest.TempDir, "volumes")
-		err := os.Mkdir(pluginStatePath, 0755)
+		err := os.Mkdir(pluginStatePath, 0o755)
 		Expect(err).ToNot(HaveOccurred())
 
 		// Keep this distinct within tests to avoid multiple tests using the same plugin.
@@ -86,7 +88,7 @@ var _ = Describe("Podman volume plugins", func() {
 		podmanTest.AddImageToRWStore(volumeTest)
 
 		pluginStatePath := filepath.Join(podmanTest.TempDir, "volumes")
-		err := os.Mkdir(pluginStatePath, 0755)
+		err := os.Mkdir(pluginStatePath, 0o755)
 		Expect(err).ToNot(HaveOccurred())
 
 		// Keep this distinct within tests to avoid multiple tests using the same plugin.
@@ -114,7 +116,7 @@ var _ = Describe("Podman volume plugins", func() {
 		podmanTest.AddImageToRWStore(volumeTest)
 
 		pluginStatePath := filepath.Join(podmanTest.TempDir, "volumes")
-		err := os.Mkdir(pluginStatePath, 0755)
+		err := os.Mkdir(pluginStatePath, 0o755)
 		Expect(err).ToNot(HaveOccurred())
 
 		// Keep this distinct within tests to avoid multiple tests using the same plugin.
@@ -140,14 +142,14 @@ var _ = Describe("Podman volume plugins", func() {
 		Expect(arrOutput).To(HaveLen(1))
 		Expect(arrOutput[0]).To(ContainSubstring(volName))
 
-		stop := podmanTest.Podman([]string{"stop", "--timeout", "0", ctrName})
-		stop.WaitWithDefaultTimeout()
-		Expect(stop).Should(ExitCleanly())
+		podmanTest.StopContainer(ctrName)
 
-		// Remove should exit non-zero because missing plugin
+		// The plugin socket is still present after the container stops, so rm
+		// reaches Plugin.Activate and fails with connection refused. The volume
+		// is still dropped from the Podman DB.
 		remove := podmanTest.Podman([]string{"volume", "rm", volName})
 		remove.WaitWithDefaultTimeout()
-		Expect(remove).To(ExitWithError())
+		Expect(remove).To(ExitWithError(125, `cannot remove volume testVolume1 from plugin testvol3, but it has been removed from Podman: sending request to plugin testvol3 activation endpoint: Post "http://plugin/Plugin.Activate": dial unix /run/docker/plugins/testvol3.sock: connect: connection refused`))
 
 		// But the volume should still be gone
 		ls2 := podmanTest.Podman([]string{"volume", "ls", "-q"})
@@ -160,7 +162,7 @@ var _ = Describe("Podman volume plugins", func() {
 		podmanTest.AddImageToRWStore(volumeTest)
 
 		pluginStatePath := filepath.Join(podmanTest.TempDir, "volumes")
-		err := os.Mkdir(pluginStatePath, 0755)
+		err := os.Mkdir(pluginStatePath, 0o755)
 		Expect(err).ToNot(HaveOccurred())
 
 		// Keep this distinct within tests to avoid multiple tests using the same plugin.
@@ -188,13 +190,57 @@ var _ = Describe("Podman volume plugins", func() {
 		ctr2.WaitWithDefaultTimeout()
 		Expect(ctr2).Should(ExitCleanly())
 		Expect(ctr2.OutputToString()).To(ContainSubstring("helloworld"))
+	})
 
-		// HACK: `volume rm -f` is timing out trying to remove containers using the volume.
-		// Solution: remove them manually...
-		// TODO: fix this when I get back
-		rmAll := podmanTest.Podman([]string{"rm", "-f", ctr2Name, ctr1Name})
-		rmAll.WaitWithDefaultTimeout()
-		Expect(rmAll).Should(ExitCleanly())
+	It("creates a plugin-backed named volume from --mount", func() {
+		podmanTest.AddImageToRWStore(volumeTest)
+
+		pluginStatePath := filepath.Join(podmanTest.TempDir, "volumes")
+		err := os.Mkdir(pluginStatePath, 0o755)
+		Expect(err).ToNot(HaveOccurred())
+
+		pluginName := "testvol9"
+		podmanTest.PodmanExitCleanly(
+			"run", "--network=none", "--security-opt", "label=disable",
+			"-v", "/run/docker/plugins:/run/docker/plugins",
+			"-v", fmt.Sprintf("%v:%v", pluginStatePath, pluginStatePath),
+			"-d", volumeTest, "--sock-name", pluginName, "--path", pluginStatePath,
+		)
+
+		// Make sure the socket is available before creating the volume.
+		err = WaitForFile(fmt.Sprintf("/run/docker/plugins/%s.sock", pluginName))
+		Expect(err).ToNot(HaveOccurred())
+
+		volName := "testVolumeFromMount"
+		mount := fmt.Sprintf("type=volume,source=%s,target=/test,volume-driver=%s", volName, pluginName)
+		podmanTest.PodmanExitCleanly(
+			"run", "--network=none", "--rm", "--security-opt", "label=disable",
+			"--mount", mount, ALPINE, "true",
+		)
+
+		inspect := podmanTest.PodmanExitCleanly("volume", "inspect", "--format", "{{.Driver}}", volName)
+		Expect(inspect.OutputToString()).To(Equal(pluginName))
+
+		// An existing volume may be reused when the requested driver matches.
+		sameDriverMount := fmt.Sprintf("type=volume,source=%s,target=/test,volume-driver=%s", volName, pluginName)
+		podmanTest.PodmanExitCleanly(
+			"run", "--network=none", "--rm", "--security-opt", "label=disable",
+			"--mount", sameDriverMount, ALPINE, "true",
+		)
+
+		// Omitting the driver also reuses an existing named volume.
+		noDriverMount := fmt.Sprintf("type=volume,source=%s,target=/test", volName)
+		podmanTest.PodmanExitCleanly(
+			"run", "--network=none", "--rm", "--security-opt", "label=disable",
+			"--mount", noDriverMount, ALPINE, "true",
+		)
+
+		// An explicit different driver must not silently reuse the existing volume.
+		conflictingDriverMount := fmt.Sprintf("type=volume,source=%s,target=/test,volume-driver=local", volName)
+		conflictingDriver := podmanTest.Podman([]string{"run", "--network=none", "--rm", "--security-opt", "label=disable", "--mount", conflictingDriverMount, ALPINE, "true"})
+		conflictingDriver.WaitWithDefaultTimeout()
+		Expect(conflictingDriver).To(ExitWithError(125,
+			fmt.Sprintf("Error: volume %q already exists with driver %q, but requested driver is %q: volume already exists", volName, pluginName, "local")))
 	})
 
 	It("podman volume reload", func() {
@@ -208,14 +254,16 @@ testvol5 = "/run/docker/plugins/testvol5.sock"`), 0o644)
 		os.Setenv("CONTAINERS_CONF", confFile)
 
 		pluginStatePath := filepath.Join(podmanTest.TempDir, "volumes")
-		err = os.Mkdir(pluginStatePath, 0755)
+		err = os.Mkdir(pluginStatePath, 0o755)
 		Expect(err).ToNot(HaveOccurred())
 
 		// Keep this distinct within tests to avoid multiple tests using the same plugin.
 		pluginName := "testvol5"
 		ctrName := "pluginCtr"
-		plugin := podmanTest.Podman([]string{"run", "--name", ctrName, "--security-opt", "label=disable", "-v", "/run/docker/plugins:/run/docker/plugins",
-			"-v", fmt.Sprintf("%v:%v", pluginStatePath, pluginStatePath), "-d", volumeTest, "--sock-name", pluginName, "--path", pluginStatePath})
+		plugin := podmanTest.Podman([]string{
+			"run", "--name", ctrName, "--security-opt", "label=disable", "-v", "/run/docker/plugins:/run/docker/plugins",
+			"-v", fmt.Sprintf("%v:%v", pluginStatePath, pluginStatePath), "-d", volumeTest, "--sock-name", pluginName, "--path", pluginStatePath,
+		})
 		plugin.WaitWithDefaultTimeout()
 		Expect(plugin).Should(ExitCleanly())
 
@@ -272,7 +320,7 @@ Removed:
 		podmanTest.AddImageToRWStore(volumeTest)
 
 		pluginStatePath := filepath.Join(podmanTest.TempDir, "volumes")
-		err := os.Mkdir(pluginStatePath, 0755)
+		err := os.Mkdir(pluginStatePath, 0o755)
 		Expect(err).ToNot(HaveOccurred())
 
 		// Keep this distinct within tests to avoid multiple tests using the same plugin.
@@ -304,5 +352,89 @@ Removed:
 		volInspect2.WaitWithDefaultTimeout()
 		Expect(volInspect2).Should(ExitCleanly())
 		Expect(volInspect2.OutputToString()).To(ContainSubstring("3"))
+	})
+
+	It("unrelated command after refresh does not log plugin errors for plugin volumes", func() {
+		podmanTest.AddImageToRWStore(volumeTest)
+
+		pluginStatePath := filepath.Join(podmanTest.TempDir, "volumes")
+		err := os.Mkdir(pluginStatePath, 0o755)
+		Expect(err).ToNot(HaveOccurred())
+
+		pluginName := "testvol7"
+		ctrName := "pluginCtrRefresh"
+		podmanTest.PodmanExitCleanly(
+			"run", "--name", ctrName, "--security-opt", "label=disable",
+			"-v", "/run/docker/plugins:/run/docker/plugins",
+			"-v", fmt.Sprintf("%v:%v", pluginStatePath, pluginStatePath),
+			"-d", volumeTest, "--sock-name", pluginName, "--path", pluginStatePath,
+		)
+
+		err = WaitForFile(fmt.Sprintf("/run/docker/plugins/%s.sock", pluginName))
+		Expect(err).ToNot(HaveOccurred())
+
+		vol1 := "refreshVol1-" + stringid.GenerateRandomID()
+		vol2 := "refreshVol2-" + stringid.GenerateRandomID()
+		podmanTest.PodmanExitCleanly("volume", "create", "--driver", pluginName, vol1)
+		podmanTest.PodmanExitCleanly("volume", "create", "--driver", pluginName, vol2)
+
+		podmanTest.StopContainer(ctrName)
+
+		// Simulate post-reboot: tmp state is gone but RunRoot (volume DB) persists.
+		// Use a fresh tmpdir instead of deleting the alive file from setup.
+		refreshTmp := filepath.Join(podmanTest.TempDir, "refresh-tmp")
+		err = os.MkdirAll(refreshTmp, 0o755)
+		Expect(err).ToNot(HaveOccurred())
+
+		// Unrelated command triggers refresh; must succeed with no stderr.
+		podmanTest.PodmanExitCleanly("--log-level=error", "--tmpdir", refreshTmp, "version")
+
+		for _, vol := range []string{vol1, vol2} {
+			remove := podmanTest.Podman([]string{"volume", "rm", vol})
+			remove.WaitWithDefaultTimeout()
+			Expect(remove).To(ExitWithErrorRegex(125, "has been removed from Podman"))
+		}
+		ls := podmanTest.PodmanExitCleanly("volume", "ls", "-q")
+		Expect(ls.OutputToStringArray()).To(BeEmpty())
+	})
+
+	It("volume inspect and ls with stopped plugin fail without finalize spam", func() {
+		podmanTest.AddImageToRWStore(volumeTest)
+
+		pluginStatePath := filepath.Join(podmanTest.TempDir, "volumes")
+		err := os.Mkdir(pluginStatePath, 0o755)
+		Expect(err).ToNot(HaveOccurred())
+
+		pluginName := "testvol8"
+		ctrName := "pluginCtrInspect"
+		podmanTest.PodmanExitCleanly(
+			"run", "--name", ctrName, "--security-opt", "label=disable",
+			"-v", "/run/docker/plugins:/run/docker/plugins",
+			"-v", fmt.Sprintf("%v:%v", pluginStatePath, pluginStatePath),
+			"-d", volumeTest, "--sock-name", pluginName, "--path", pluginStatePath,
+		)
+
+		err = WaitForFile(fmt.Sprintf("/run/docker/plugins/%s.sock", pluginName))
+		Expect(err).ToNot(HaveOccurred())
+
+		volName := "inspectVol-" + stringid.GenerateRandomID()
+		podmanTest.PodmanExitCleanly("volume", "create", "--driver", pluginName, volName)
+
+		podmanTest.StopContainer(ctrName)
+
+		inspect := podmanTest.Podman([]string{"volume", "inspect", volName})
+		inspect.WaitWithDefaultTimeout()
+		Expect(inspect).To(ExitWithErrorRegex(125, "cannot inspect"))
+
+		ls := podmanTest.Podman([]string{"volume", "ls", "-q"})
+		ls.WaitWithDefaultTimeout()
+		Expect(ls).To(ExitWithErrorRegex(125, "cannot inspect"))
+
+		remove := podmanTest.Podman([]string{"volume", "rm", volName})
+		remove.WaitWithDefaultTimeout()
+		Expect(remove).To(ExitWithErrorRegex(125, "has been removed from Podman"))
+
+		lsAfter := podmanTest.PodmanExitCleanly("volume", "ls", "-q")
+		Expect(lsAfter.OutputToStringArray()).To(BeEmpty())
 	})
 })

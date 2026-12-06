@@ -3,10 +3,10 @@ package images
 import (
 	"fmt"
 
-	"github.com/containers/podman/v4/cmd/podman/common"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/pkg/domain/entities"
 	"github.com/spf13/cobra"
+	"go.podman.io/podman/v6/cmd/podman/common"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/pkg/domain/entities"
 )
 
 var (
@@ -31,8 +31,8 @@ func init() {
 	treeCmd.Flags().BoolVar(&treeOpts.WhatRequires, "whatrequires", false, "Show all child images and layers of the specified image")
 }
 
-func tree(_ *cobra.Command, args []string) error {
-	results, err := registry.ImageEngine().Tree(registry.Context(), args[0], treeOpts)
+func tree(cmd *cobra.Command, args []string) error {
+	results, err := registry.ImageEngine().Tree(cmd.Context(), args[0], treeOpts)
 	if err != nil {
 		return err
 	}

@@ -4,7 +4,7 @@ package manifests
 import (
 	"net/url"
 
-	"github.com/containers/podman/v4/pkg/bindings/internal/util"
+	"go.podman.io/podman/v6/pkg/bindings/internal/util"
 )
 
 // Changed returns true if named field has been set
@@ -45,4 +45,19 @@ func (o *CreateOptions) GetAmend() bool {
 		return z
 	}
 	return *o.Amend
+}
+
+// WithAnnotation set field Annotation to given value
+func (o *CreateOptions) WithAnnotation(value map[string]string) *CreateOptions {
+	o.Annotation = value
+	return o
+}
+
+// GetAnnotation returns value of field Annotation
+func (o *CreateOptions) GetAnnotation() map[string]string {
+	if o.Annotation == nil {
+		var z map[string]string
+		return z
+	}
+	return o.Annotation
 }

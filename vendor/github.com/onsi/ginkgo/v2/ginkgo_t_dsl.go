@@ -1,6 +1,8 @@
 package ginkgo
 
 import (
+	"context"
+	"io"
 	"testing"
 
 	"github.com/onsi/ginkgo/v2/internal/testingtproxy"
@@ -10,7 +12,7 @@ import (
 /*
 GinkgoT() implements an interface that allows third party libraries to integrate with and build on top of Ginkgo.
 
-GinkgoT() is analogous to *testing.T and implements the majority of *testing.T's methods.  It can be typically be used a a drop-in replacement with third-party libraries that accept *testing.T through an interface.
+GinkgoT() is analogous to *testing.T and implements the majority of *testing.T's methods.  It can typically be used as a drop-in replacement with third-party libraries that accept *testing.T through an interface.
 
 GinkgoT() takes an optional offset argument that can be used to get the
 correct line number associated with the failure - though you do not need to use this if you call GinkgoHelper() or GinkgoT().Helper() appropriately
@@ -32,6 +34,7 @@ func GinkgoT(optionalOffset ...int) FullGinkgoTInterface {
 		Fail,
 		Skip,
 		DeferCleanup,
+		DeferOnFailure,
 		CurrentSpecReport,
 		AddReportEntry,
 		GinkgoRecover,
@@ -48,6 +51,8 @@ The portion of the interface returned by GinkgoT() that maps onto methods in the
 */
 type GinkgoTInterface interface {
 	Cleanup(func())
+	Chdir(dir string)
+	Context() context.Context
 	Setenv(kev, value string)
 	Error(args ...any)
 	Errorf(format string, args ...any)
@@ -66,6 +71,9 @@ type GinkgoTInterface interface {
 	Skipf(format string, args ...any)
 	Skipped() bool
 	TempDir() string
+	Attr(key, value string)
+	Output() io.Writer
+	ArtifactDir() string
 }
 
 /*
@@ -93,6 +101,7 @@ type FullGinkgoTInterface interface {
 
 	GinkgoRecover()
 	DeferCleanup(args ...any)
+	DeferOnFailure(args ...any)
 
 	RandomSeed() int64
 	ParallelProcess() int
@@ -126,6 +135,12 @@ type GinkgoTBWrapper struct {
 
 func (g *GinkgoTBWrapper) Cleanup(f func()) {
 	g.GinkgoT.Cleanup(f)
+}
+func (g *GinkgoTBWrapper) Chdir(dir string) {
+	g.GinkgoT.Chdir(dir)
+}
+func (g *GinkgoTBWrapper) Context() context.Context {
+	return g.GinkgoT.Context()
 }
 func (g *GinkgoTBWrapper) Error(args ...any) {
 	g.GinkgoT.Error(args...)
@@ -177,4 +192,13 @@ func (g *GinkgoTBWrapper) Skipped() bool {
 }
 func (g *GinkgoTBWrapper) TempDir() string {
 	return g.GinkgoT.TempDir()
+}
+func (g *GinkgoTBWrapper) Attr(key, value string) {
+	g.GinkgoT.Attr(key, value)
+}
+func (g *GinkgoTBWrapper) Output() io.Writer {
+	return g.GinkgoT.Output()
+}
+func (g *GinkgoTBWrapper) ArtifactDir() string {
+	return g.GinkgoT.ArtifactDir()
 }

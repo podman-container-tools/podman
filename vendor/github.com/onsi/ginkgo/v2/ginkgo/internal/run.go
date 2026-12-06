@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -18,6 +19,8 @@ import (
 	"github.com/onsi/ginkgo/v2/reporters"
 	"github.com/onsi/ginkgo/v2/types"
 )
+
+var goTestTimingRegexp = regexp.MustCompile(`\(\d+(\.\d+)?s\)`)
 
 func RunCompiledSuite(suite TestSuite, ginkgoConfig types.SuiteConfig, reporterConfig types.ReporterConfig, cliConfig types.CLIConfig, goFlagsConfig types.GoFlagsConfig, additionalArgs []string) TestSuite {
 	suite.State = TestSuiteStateFailed
@@ -107,6 +110,9 @@ func runSerial(suite TestSuite, ginkgoConfig types.SuiteConfig, reporterConfig t
 	if reporterConfig.JSONReport != "" {
 		reporterConfig.JSONReport = AbsPathForGeneratedAsset(reporterConfig.JSONReport, suite, cliConfig, 0)
 	}
+	if reporterConfig.GoJSONReport != "" {
+		reporterConfig.GoJSONReport = AbsPathForGeneratedAsset(reporterConfig.GoJSONReport, suite, cliConfig, 0)
+	}
 	if reporterConfig.JUnitReport != "" {
 		reporterConfig.JUnitReport = AbsPathForGeneratedAsset(reporterConfig.JUnitReport, suite, cliConfig, 0)
 	}
@@ -154,14 +160,27 @@ func runSerial(suite TestSuite, ginkgoConfig types.SuiteConfig, reporterConfig t
 	return suite
 }
 
+type parallelSuiteReporter struct {
+	reporters.Reporter
+	suiteSucceeded bool
+}
+
+func (reporter *parallelSuiteReporter) SuiteDidEnd(report types.Report) {
+	reporter.suiteSucceeded = report.SuiteSucceeded
+	reporter.Reporter.SuiteDidEnd(report)
+}
+
 func runParallel(suite TestSuite, ginkgoConfig types.SuiteConfig, reporterConfig types.ReporterConfig, cliConfig types.CLIConfig, goFlagsConfig types.GoFlagsConfig, additionalArgs []string) TestSuite {
 	type procResult struct {
+		proc                 int
+		exitResult           string
 		passed               bool
 		hasProgrammaticFocus bool
 	}
 
 	numProcs := cliConfig.ComputedProcs()
 	procOutput := make([]*bytes.Buffer, numProcs)
+	procResultsByID := make([]procResult, numProcs)
 	coverProfiles := []string{}
 
 	blockProfiles := []string{}
@@ -171,13 +190,23 @@ func runParallel(suite TestSuite, ginkgoConfig types.SuiteConfig, reporterConfig
 
 	procResults := make(chan procResult)
 
-	server, err := parallel_support.NewServer(numProcs, reporters.NewDefaultReporter(reporterConfig, formatter.ColorableStdOut))
+	entrypoint := suite.GoTestEntrypoint
+	if suite.Precompiled {
+		entrypoint = FindGoTestEntrypointInBinary(suite.PathToCompiledTest)
+	}
+	goTestFilterArgs := GoTestFilterArgs(entrypoint, additionalArgs)
+
+	reporter := &parallelSuiteReporter{Reporter: reporters.NewDefaultReporter(reporterConfig, formatter.ColorableStdOut)}
+	server, err := parallel_support.NewServer(numProcs, reporter)
 	command.AbortIfError("Failed to start parallel spec server", err)
 	server.Start()
 	defer server.Close()
 
 	if reporterConfig.JSONReport != "" {
 		reporterConfig.JSONReport = AbsPathForGeneratedAsset(reporterConfig.JSONReport, suite, cliConfig, 0)
+	}
+	if reporterConfig.GoJSONReport != "" {
+		reporterConfig.GoJSONReport = AbsPathForGeneratedAsset(reporterConfig.GoJSONReport, suite, cliConfig, 0)
 	}
 	if reporterConfig.JUnitReport != "" {
 		reporterConfig.JUnitReport = AbsPathForGeneratedAsset(reporterConfig.JUnitReport, suite, cliConfig, 0)
@@ -215,19 +244,26 @@ func runParallel(suite TestSuite, ginkgoConfig types.SuiteConfig, reporterConfig
 		args, err := types.GenerateGinkgoTestRunArgs(procGinkgoConfig, reporterConfig, procGoFlagsConfig)
 		command.AbortIfError("Failed to generate test run arguments", err)
 		args = append([]string{"--test.timeout=0"}, args...)
+		if proc > 1 {
+			args = append(args, goTestFilterArgs...)
+		}
 		args = append(args, additionalArgs...)
 
 		cmd, buf := buildAndStartCommand(suite, args, false)
+		var exited atomic.Bool
 		procOutput[proc-1] = buf
-		server.RegisterAlive(proc, func() bool { return cmd.ProcessState == nil || !cmd.ProcessState.Exited() })
+		server.RegisterAlive(proc, func() bool { return !exited.Load() })
 
 		go func() {
 			cmd.Wait()
 			exitStatus := cmd.ProcessState.Sys().(syscall.WaitStatus).ExitStatus()
 			procResults <- procResult{
+				proc:                 proc,
+				exitResult:           cmd.ProcessState.String(),
 				passed:               (exitStatus == 0) || (exitStatus == types.GINKGO_FOCUS_EXIT_CODE),
 				hasProgrammaticFocus: exitStatus == types.GINKGO_FOCUS_EXIT_CODE,
 			}
+			exited.Store(true)
 		}()
 	}
 
@@ -236,6 +272,7 @@ func runParallel(suite TestSuite, ginkgoConfig types.SuiteConfig, reporterConfig
 		result := <-procResults
 		passed = passed && result.passed
 		suite.HasProgrammaticFocus = suite.HasProgrammaticFocus || result.hasProgrammaticFocus
+		procResultsByID[result.proc-1] = result
 	}
 	if passed {
 		suite.State = TestSuiteStatePassed
@@ -243,30 +280,73 @@ func runParallel(suite TestSuite, ginkgoConfig types.SuiteConfig, reporterConfig
 		suite.State = TestSuiteStateFailed
 	}
 
+	reportProcessFailures := false
+	// a suite may legitimately skip (e.g. t.Skip) before calling RunSpecs, in which case no process ever reaches the server
+	reportingFailed := false
 	select {
 	case <-server.GetSuiteDone():
+		// SuiteDidEnd records the result before the server closes this channel.
+		reportProcessFailures = reporter.suiteSucceeded && !passed
 		fmt.Println("")
 	case <-time.After(time.Second):
+		if server.SuiteDidBegin() {
+			reportingFailed = true
+			suite.State = TestSuiteStateFailed
+		}
 		//one of the nodes never finished reporting to the server.  Something must have gone wrong.
 		fmt.Fprint(formatter.ColorableStdErr, formatter.F("\n{{bold}}{{red}}Ginkgo timed out waiting for all parallel procs to report back{{/}}\n"))
 		fmt.Fprint(formatter.ColorableStdErr, formatter.F("{{gray}}Test suite:{{/}} %s (%s)\n\n", suite.PackageName, suite.Path))
 		fmt.Fprint(formatter.ColorableStdErr, formatter.Fiw(0, formatter.COLS, "This occurs if a parallel process exits before it reports its results to the Ginkgo CLI.  The CLI will now print out all the stdout/stderr output it's collected from the running processes.  However you may not see anything useful in these logs because the individual test processes usually intercept output to stdout/stderr in order to capture it in the spec reports.\n\nYou may want to try rerunning your test suite with {{light-gray}}--output-interceptor-mode=none{{/}} to see additional output here and debug your suite.\n"))
 		fmt.Fprintln(formatter.ColorableStdErr, "  ")
 		for proc := 1; proc <= cliConfig.ComputedProcs(); proc++ {
-			fmt.Fprintf(formatter.ColorableStdErr, formatter.F("{{bold}}Output from proc %d:{{/}}\n", proc))
+			fmt.Fprint(formatter.ColorableStdErr, formatter.F("{{bold}}Output from proc %d:{{/}}\n", proc))
 			fmt.Fprintln(os.Stderr, formatter.Fi(1, "%s", procOutput[proc-1].String()))
+			fmt.Fprint(formatter.ColorableStdErr, formatter.F("{{bold}}Exit result of proc %d:{{/}}\n", proc))
+			fmt.Fprintln(os.Stderr, formatter.Fi(1, "%s\n", procResultsByID[proc-1].exitResult))
 		}
 		fmt.Fprintf(os.Stderr, "** End **")
 	}
 
+	filterRanNothing := false
+	failureCounts := map[string]int{}
+	collapsedProcs := 0
 	for proc := 1; proc <= cliConfig.ComputedProcs(); proc++ {
 		output := procOutput[proc-1].String()
+		if proc > 1 && strings.Contains(output, "testing: warning: no tests to run") {
+			filterRanNothing = true
+		}
 		if proc == 1 && checkForNoTestsWarning(procOutput[0]) && cliConfig.RequireSuite {
 			suite.State = TestSuiteStateFailed
+		}
+		result := procResultsByID[proc-1]
+		if reportProcessFailures && !result.passed {
+			// go test timings differ between otherwise-identical failures
+			key := goTestTimingRegexp.ReplaceAllString(output, "(0.00s)")
+			failureCounts[key] += 1
+			if failureCounts[key] > 1 {
+				collapsedProcs += 1
+				continue
+			}
+			fmt.Fprintf(os.Stderr, "Parallel process %d returned %s after Ginkgo reported a successful suite.\n%s", proc, result.exitResult, output)
+			continue
 		}
 		if strings.Contains(output, "deprecated Ginkgo functionality") {
 			fmt.Fprintln(os.Stderr, output)
 		}
+	}
+	if collapsedProcs == 1 {
+		fmt.Fprintln(os.Stderr, "1 other parallel process exited unsuccessfully with the same output as a process shown above.")
+	} else if collapsedProcs > 1 {
+		fmt.Fprintf(os.Stderr, "%d other parallel processes exited unsuccessfully with the same output as a process shown above.\n", collapsedProcs)
+	}
+	if collapsedProcs > 0 {
+		fmt.Fprintln(os.Stderr, "Plain Go tests, examples, and benchmarks run outside of Ginkgo, on every parallel process.  Run with --procs=1 to see their output once.")
+	}
+
+	if len(goTestFilterArgs) > 0 && (reportingFailed || filterRanNothing) {
+		suite.State = TestSuiteStateFailed
+		fmt.Fprint(formatter.ColorableStdErr, formatter.F("\n{{bold}}{{red}}Ginkgo told parallel processes 2..N to run only %s, and the suite did not complete.{{/}}\n", entrypoint))
+		fmt.Fprint(formatter.ColorableStdErr, formatter.Fiw(0, formatter.COLS, "The CLI passed {{light-gray}}--test.run=^%s${{/}} to those processes because it believes %s is the Test function that calls RunSpecs.  If it is not, processes 2..N ran no specs.  Set {{light-gray}}%s=1{{/}} to run without this filtering.\n\n", entrypoint, entrypoint, GoTestEntrypointEscapeHatchEnvVar))
 	}
 
 	if len(coverProfiles) > 0 {

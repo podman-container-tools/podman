@@ -7,37 +7,36 @@ import (
 	"os"
 	"runtime"
 
-	"github.com/containers/common/pkg/completion"
-	"github.com/containers/common/pkg/config"
-	"github.com/containers/common/pkg/report"
-	"github.com/containers/podman/v4/cmd/podman/common"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/cmd/podman/validate"
-	"github.com/containers/podman/v4/libpod/define"
-	"github.com/containers/podman/v4/pkg/domain/entities"
-	"github.com/containers/podman/v4/pkg/machine"
 	"github.com/spf13/cobra"
-	"sigs.k8s.io/yaml"
+	"go.podman.io/common/pkg/completion"
+	"go.podman.io/common/pkg/report"
+	"go.podman.io/podman/v6/cmd/podman/common"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/cmd/podman/validate"
+	"go.podman.io/podman/v6/libpod/define"
+	"go.podman.io/podman/v6/pkg/domain/entities"
+	"go.podman.io/podman/v6/pkg/machine"
+	machineDefine "go.podman.io/podman/v6/pkg/machine/define"
+	"go.podman.io/podman/v6/pkg/machine/env"
+	provider2 "go.podman.io/podman/v6/pkg/machine/provider"
+	"go.podman.io/podman/v6/pkg/machine/shim"
+	"gopkg.in/yaml.v3"
 )
 
 var infoDescription = `Display information pertaining to the machine host.`
 
-var (
-	infoCmd = &cobra.Command{
-		Use:               "info [options]",
-		Short:             "Display machine host info",
-		Long:              infoDescription,
-		PersistentPreRunE: machinePreRunE,
-		RunE:              info,
-		Args:              validate.NoArgs,
-		ValidArgsFunction: completion.AutocompleteNone,
-		Example:           `podman machine info`,
-	}
-)
+var infoCmd = &cobra.Command{
+	Use:               "info [options]",
+	Short:             "Display machine host info",
+	Long:              infoDescription,
+	PersistentPreRunE: machinePreRunE,
+	RunE:              info,
+	Args:              validate.NoArgs,
+	ValidArgsFunction: completion.AutocompleteNone,
+	Example:           `podman machine info`,
+}
 
-var (
-	inFormat string
-)
+var inFormat string
 
 func init() {
 	registry.Commands = append(registry.Commands, registry.CliCommand{
@@ -51,7 +50,7 @@ func init() {
 	_ = infoCmd.RegisterFlagCompletionFunc(formatFlagName, common.AutocompleteFormat(&entities.MachineInfo{}))
 }
 
-func info(cmd *cobra.Command, args []string) error {
+func info(cmd *cobra.Command, _ []string) error {
 	info := entities.MachineInfo{}
 	version, err := define.GetVersion()
 	if err != nil {
@@ -90,7 +89,6 @@ func info(cmd *cobra.Command, args []string) error {
 		}
 		fmt.Println(string(b))
 	}
-
 	return nil
 }
 
@@ -100,33 +98,42 @@ func hostInfo() (*entities.MachineHostInfo, error) {
 	host.Arch = runtime.GOARCH
 	host.OS = runtime.GOOS
 
-	var listOpts machine.ListOptions
-	listResponse, err := provider.List(listOpts)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get machines %w", err)
-	}
-
-	host.NumberOfMachines = len(listResponse)
-
-	cfg, err := config.ReadCustomConfig()
+	// Enumerate machines across all providers (like "podman machine ls") so the
+	// reported details reflect the machine actually in use rather than only the
+	// system default provider.
+	listResponse, err := shim.List(provider2.GetAll(), machine.ListOptions{})
 	if err != nil {
 		return nil, err
 	}
 
+	host.NumberOfMachines = len(listResponse)
+
+	defaultCon := ""
+	con, err := registry.PodmanConfig().ContainersConfDefaultsRO.GetConnection("", true)
+	if err == nil {
+		// ignore the error here we only want to know if we have a default connection to show it in list
+		defaultCon = con.Name
+	}
+
 	// Default state of machine is stopped
 	host.MachineState = "Stopped"
+	// vmType of the machine whose details (VMType, dirs) we report.
+	var reportVMType, defaultVMType string
 	for _, vm := range listResponse {
 		// Set default machine if found
-		if vm.Name == cfg.Engine.ActiveService {
+		if vm.Name == defaultCon {
 			host.DefaultMachine = vm.Name
+			defaultVMType = vm.VMType
 		}
 		// If machine is running or starting, it is automatically the current machine
 		if vm.Running {
 			host.CurrentMachine = vm.Name
 			host.MachineState = "Running"
+			reportVMType = vm.VMType
 		} else if vm.Starting {
 			host.CurrentMachine = vm.Name
 			host.MachineState = "Starting"
+			reportVMType = vm.VMType
 		}
 	}
 	// If no machines are starting or running, set current machine to default machine
@@ -136,22 +143,26 @@ func hostInfo() (*entities.MachineHostInfo, error) {
 			host.MachineState = ""
 		} else {
 			host.CurrentMachine = host.DefaultMachine
+			reportVMType = defaultVMType
 		}
 	}
 
-	host.VMType = provider.VMType().String()
-
-	dataDir, err := machine.GetDataDir(provider.VMType())
-	if err != nil {
-		return nil, fmt.Errorf("failed to get machine image dir")
+	// Fall back to the system default provider when no machine exists.
+	if reportVMType == "" {
+		reportVMType = machineProvider.VMType().String()
 	}
-	host.MachineImageDir = dataDir
+	host.VMType = reportVMType
 
-	confDir, err := machine.GetConfDir(provider.VMType())
+	vmType, err := machineDefine.ParseVMType(reportVMType, machineProvider.VMType())
 	if err != nil {
-		return nil, fmt.Errorf("failed to get machine config dir %w", err)
+		return nil, err
 	}
-	host.MachineConfigDir = confDir
+	dirs, err := env.GetMachineDirs(vmType)
+	if err != nil {
+		return nil, err
+	}
+	host.MachineImageDir = dirs.DataDir.GetPath()
+	host.MachineConfigDir = dirs.ConfigDir.GetPath()
 
 	eventsDir, err := eventSockDir()
 	if err != nil {

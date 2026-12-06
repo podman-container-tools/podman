@@ -10,6 +10,17 @@ podman\-container\-restore - Restore one or more containers from a checkpoint
 **podman container restore** restores a container from a container checkpoint or
 checkpoint image. The *container IDs*, *image IDs* or *names* are used as input.
 
+Please note that restoring a checkpoint will use the complete security context specified in the checkpoint.
+If a checkpoint specifies that it should be run with full capabilities added and all security features like Seccomp, SELinux, and AppArmor disabled, this will be done.
+Security configuration from **containers.conf** is not used, as the checkpoint must be restored with the originally-specified security configuration.
+As such, restoring a checkpoint is a security sensitive operation and should only be done on checkpoints that are fully trusted.
+It is recommended that checkpoint integrity be ensured at each lifecycle step - creation, storage, retrieval, and restoration.
+
+gVisor (**runsc**) restores containers without CRIU and does not support
+**--file-locks**, **--import-previous**, **--pod**, **--tcp-close**, or
+**--tcp-established**. To restore a gVisor checkpoint image, set the global
+**--runtime** option to the runtime that created it.
+
 ## OPTIONS
 #### **--all**, **-a**
 
@@ -71,7 +82,7 @@ During the import of a checkpoint file Podman selects the same container runtime
 which was used during checkpointing. This is especially important if a specific
 (non-default) container runtime was specified during container creation. Podman
 also aborts the restore if the container runtime specified during restore does
-not much the container runtime used for container creation.
+not match the container runtime used for container creation.
 
 #### **--import-previous**=*file*
 
@@ -124,8 +135,9 @@ This option requires at least CRIU 3.16.
 Print out statistics about restoring the container(s). The output is
 rendered in a JSON array and contains information about how much time different
 restore operations required. Many of the restore statistics are created
-by CRIU and just passed through to Podman. The following information is provided
-in the JSON array:
+by CRIU and just passed through to Podman. gVisor (runsc) does not provide CRIU
+statistics, so only the Podman and runtime durations are provided for containers
+that use gVisor. The following information is provided in the JSON array:
 
 - **podman_restore_duration**: Overall time (in microseconds) needed to restore
   all checkpoints.
@@ -148,7 +160,17 @@ The default is **false**.
 Replaces the ports that the *container* publishes, as configured during the
 initial *container* start, with a new set of port forwarding rules.
 
-For more details, see **[podman run --publish](podman-run.1.md#--publish)**.
+For more details, see **[podman run --publish](podman-run.1.md#--publish)**.\
+*IMPORTANT: This OPTION is only available for a checkpoint image or in combination
+with __--import, -i__.*
+
+#### **--tcp-close**
+
+Restore a *container* and close all TCP connections. This option is useful
+when TCP connections are not needed after restore or when connections
+will be reestablished by the application. If the checkpoint image was created with
+**--tcp-close**, this option should be used during restore.\
+The default is **false**.
 
 #### **--tcp-established**
 
@@ -159,7 +181,7 @@ option is ignored. Defaults to not restoring *containers* with established TCP
 connections.\
 The default is **false**.
 
-## EXAMPLE
+## EXAMPLES
 Restore the container "mywebserver".
 ```
 # podman container restore mywebserver
@@ -188,6 +210,3 @@ Start a container with the name "foobar-1". Create a checkpoint image "foobar-ch
 
 ## SEE ALSO
 **[podman(1)](podman.1.md)**, **[podman-container-checkpoint(1)](podman-container-checkpoint.1.md)**, **[podman-run(1)](podman-run.1.md)**, **[podman-pod-create(1)](podman-pod-create.1.md)**, **criu(8)**
-
-## HISTORY
-September 2018, Originally compiled by Adrian Reber <areber@redhat.com>

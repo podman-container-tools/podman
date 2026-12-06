@@ -1,20 +1,20 @@
 package images
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 
-	"github.com/containers/common/pkg/completion"
-	"github.com/containers/common/pkg/download"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/cmd/podman/validate"
-	"github.com/containers/podman/v4/pkg/domain/entities"
-	"github.com/containers/podman/v4/pkg/util"
 	"github.com/spf13/cobra"
+	"go.podman.io/common/pkg/completion"
+	"go.podman.io/common/pkg/download"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/cmd/podman/validate"
+	"go.podman.io/podman/v6/pkg/domain/entities"
+	"go.podman.io/podman/v6/pkg/util"
+	"go.podman.io/storage/pkg/fileutils"
 	"golang.org/x/term"
 )
 
@@ -39,9 +39,7 @@ var (
 	}
 )
 
-var (
-	loadOpts entities.ImageLoadOptions
-)
+var loadOpts entities.ImageLoadOptions
 
 func init() {
 	registry.Commands = append(registry.Commands, registry.CliCommand{
@@ -69,15 +67,15 @@ func loadFlags(cmd *cobra.Command) {
 	}
 }
 
-func load(cmd *cobra.Command, args []string) error {
+func load(cmd *cobra.Command, _ []string) error {
 	if len(loadOpts.Input) > 0 {
 		// Download the input file if needed.
 		if strings.HasPrefix(loadOpts.Input, "https://") || strings.HasPrefix(loadOpts.Input, "http://") {
-			tmpdir, err := util.DefaultContainerConfig().ImageCopyTmpDir()
+			tmpdir, err := registry.PodmanConfig().ContainersConfDefaultsRO.ImageCopyTmpDir()
 			if err != nil {
 				return err
 			}
-			tmpfile, err := download.FromURL(tmpdir, loadOpts.Input)
+			tmpfile, err := download.FromURL(cmd.Context(), tmpdir, loadOpts.Input, download.Options{})
 			if err != nil {
 				return err
 			}
@@ -85,7 +83,7 @@ func load(cmd *cobra.Command, args []string) error {
 			loadOpts.Input = tmpfile
 		}
 
-		if _, err := os.Stat(loadOpts.Input); err != nil {
+		if err := fileutils.Exists(loadOpts.Input); err != nil {
 			return err
 		}
 	} else {
@@ -94,18 +92,18 @@ func load(cmd *cobra.Command, args []string) error {
 		}
 		outFile, err := os.CreateTemp(util.Tmpdir(), "podman")
 		if err != nil {
-			return fmt.Errorf("creating file %v", err)
+			return fmt.Errorf("creating file %w", err)
 		}
 		defer os.Remove(outFile.Name())
 		defer outFile.Close()
 
 		_, err = io.Copy(outFile, os.Stdin)
 		if err != nil {
-			return fmt.Errorf("copying file %v", err)
+			return fmt.Errorf("copying file %w", err)
 		}
 		loadOpts.Input = outFile.Name()
 	}
-	response, err := registry.ImageEngine().Load(context.Background(), loadOpts)
+	response, err := registry.ImageEngine().Load(cmd.Context(), loadOpts)
 	if err != nil {
 		return err
 	}

@@ -87,7 +87,7 @@ import (
 //
 // This format is intended to make it difficult to use these numbers without
 // writing some sort of special handling code in the hopes that that will
-// cause implementors to also use a fixed point implementation.
+// cause implementers to also use a fixed point implementation.
 //
 // +protobuf=true
 // +protobuf.embed=string
@@ -134,7 +134,7 @@ const (
 func MustParse(str string) Quantity {
 	q, err := ParseQuantity(str)
 	if err != nil {
-		panic(fmt.Errorf("cannot parse '%v': %v", str, err))
+		panic(fmt.Errorf("cannot parse '%v': %w", str, err))
 	}
 	return q
 }
@@ -175,7 +175,7 @@ Zeroes:
 		if i >= end {
 			num = "0"
 			value = num
-			return
+			return positive, value, num, denom, suffix, err
 		}
 		switch str[i] {
 		case '0':
@@ -191,7 +191,7 @@ Num:
 		if i >= end {
 			num = str[pos:end]
 			value = str[0:end]
-			return
+			return positive, value, num, denom, suffix, err
 		}
 		switch str[i] {
 		case '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
@@ -215,7 +215,7 @@ Num:
 			if i >= end {
 				denom = str[pos:end]
 				value = str[0:end]
-				return
+				return positive, value, num, denom, suffix, err
 			}
 			switch str[i] {
 			case '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
@@ -238,7 +238,7 @@ Num:
 	for i := pos; ; i++ {
 		if i >= end {
 			suffix = str[suffixStart:end]
-			return
+			return positive, value, num, denom, suffix, err
 		}
 		if !strings.ContainsAny(str[i:i+1], "eEinumkKMGTP") {
 			pos = i
@@ -255,7 +255,7 @@ Suffix:
 	for i := pos; ; i++ {
 		if i >= end {
 			suffix = str[suffixStart:end]
-			return
+			return positive, value, num, denom, suffix, err
 		}
 		switch str[i] {
 		case '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
@@ -267,7 +267,7 @@ Suffix:
 	// was not a valid exponent
 	err = ErrFormatWrong
 	//nolint:nakedret
-	return
+	return positive, value, num, denom, suffix, err
 }
 
 // ParseQuantity turns str into a Quantity, or returns an error.
@@ -347,9 +347,10 @@ func ParseQuantity(str string) (Quantity, error) {
 	}
 
 	// So that no one but us has to think about suffixes, remove it.
-	if base == 10 {
+	switch base {
+	case 10:
 		amount.SetScale(amount.Scale() + Scale(exponent).infScale())
-	} else if base == 2 {
+	case 2:
 		// numericSuffix = 2 ** exponent
 		numericSuffix := big.NewInt(1).Lsh(bigOne, uint(exponent))
 		ub := amount.UnscaledBig()
@@ -594,7 +595,7 @@ func (q Quantity) MarshalJSON() ([]byte, error) {
 }
 
 // ToUnstructured implements the value.UnstructuredConverter interface.
-func (q Quantity) ToUnstructured() interface{} {
+func (q Quantity) ToUnstructured() any {
 	return q.String()
 }
 

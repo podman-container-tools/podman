@@ -2,7 +2,7 @@ package version
 
 import (
 	"github.com/blang/semver/v4"
-	"github.com/containers/podman/v4/version/rawversion"
+	"go.podman.io/podman/v6/version/rawversion"
 )
 
 type (
@@ -25,12 +25,9 @@ const (
 )
 
 // Version is the version of the build.
-// NOTE: remember to bump the version at the top
-// of the top-level README.md file when this is
-// bumped.
 var Version = semver.MustParse(rawversion.RawVersion)
 
-// See https://docs.docker.com/engine/api/v1.40/
+// See https://docs.docker.com/reference/api/engine/
 // libpod compat handlers are expected to honor docker API versions
 
 // APIVersion provides the current and minimal API versions for compat and libpod endpoint trees
@@ -43,7 +40,7 @@ var APIVersion = map[Tree]map[Level]semver.Version{
 		MinimalAPI: semver.MustParse("4.0.0"),
 	},
 	Compat: {
-		CurrentAPI: semver.MustParse("1.41.0"),
+		CurrentAPI: semver.MustParse("1.44.0"),
 		MinimalAPI: semver.MustParse("1.24.0"),
 	},
 }

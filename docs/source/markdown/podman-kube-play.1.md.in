@@ -8,11 +8,11 @@ podman-kube-play - Create containers, pods and volumes based on Kubernetes YAML
 
 ## DESCRIPTION
 **podman kube play** reads in a structured file of Kubernetes YAML.  It recreates the containers, pods, or volumes described in the YAML.  Containers within a pod are then started, and the ID of the new Pod or the name of the new Volume is output. If the YAML file is specified as "-", then `podman kube play` reads the YAML file from stdin.
-The input can also be a URL that points to a YAML file such as https://podman.io/demo.yml. `podman kube play` reads the YAML from the URL and create pods and containers from it.
+The input can also be a URL that points to a YAML file such as https://podman.io/demo.yml. `podman kube play` reads the YAML from the URL and creates pods and containers from it.
 
 Using the `--down` command line option, it is also capable of tearing down the pods created by a previous run of `podman kube play`.
 
-Using the `--replace` command line option, it tears down the pods(if any) created by a previous run of `podman kube play` and recreate the pods with the Kubernetes YAML file.
+Using the `--replace` command line option, it tears down the pods (if any) created by a previous run of `podman kube play` and recreates the pods with the Kubernetes YAML file.
 
 Ideally the input file is created by the Podman command (see podman-kube-generate(1)).  This guarantees a smooth import and expected results.
 
@@ -24,22 +24,27 @@ Currently, the supported Kubernetes kinds are:
 - ConfigMap
 - Secret
 - DaemonSet
+- Job
 
 `Kubernetes Pods or Deployments`
 
-Only three volume types are supported by kube play, the *hostPath*, *emptyDir*, and *persistentVolumeClaim* volume types.
+Only five volume types are supported by kube play: the *hostPath*, *emptyDir*, *configMap*, *persistentVolumeClaim*, and *image* volume types.
 
 - When using the *hostPath* volume type, only the  *default (empty)*, *DirectoryOrCreate*, *Directory*, *FileOrCreate*, *File*, *Socket*, *CharDevice* and *BlockDevice* subtypes are supported. Podman interprets the value of *hostPath* *path* as a file path when it contains at least one forward slash, otherwise Podman treats the value as the name of a named volume.
 - When using a *persistentVolumeClaim*, the value for *claimName* is the name for the Podman named volume.
-- When using an *emptyDir* volume, Podman creates an anonymous volume that is attached the containers running inside the pod and is deleted once the pod is removed.
+- When using an *emptyDir* volume, Podman creates an anonymous volume that is attached to the containers running inside the pod and is deleted once the pod is removed.
+- When using a *configMap* volume, Podman creates an anonymous volume that is attached to the containers running inside the pod and is deleted once the pod is removed.
+- When using an *image* volume, Podman creates a read-only image volume with an empty subpath (the whole image is mounted). The image must already exist locally. It is supported in rootful mode only.
 
 Note: The default restart policy for containers is `always`.  You can change the default by setting the `restartPolicy` field in the spec.
 
 Note: When playing a kube YAML with init containers, the init container is created with init type value `once`. To change the default type, use the `io.podman.annotations.init.container.type` annotation to set the type to `always`.
 
-Note: *hostPath* volume types created by kube play is given an SELinux shared label (z), bind mounts are not relabeled (use `chcon -t container_file_t -R <directory>`).
+Note: *hostPath* volume types created by kube play are given an SELinux shared label (z); bind mounts are not relabeled (use `chcon -t container_file_t -R <directory>`).
 
-Note: To set userns of a pod, use the **io.podman.annotations.userns** annotation in the pod/deployment definition. This can be overridden with the `--userns` flag.
+Note: To set userns of a pod, use the **io.podman.annotations.userns** annotation in the pod/deployment definition. For example, **io.podman.annotations.userns=keep-id** annotation tells Podman to create a user namespace where the current rootless user's UID:GID are mapped to the same values in the container. This can be overridden with the `--userns` flag.
+
+Note: Use the **io.podman.annotations.volumes-from** annotation to bind mount volumes of one container to another. You can mount volumes from multiple source containers to a target container. The source containers that belong to the same pod must be defined before the target container in the kube YAML. The annotation format is `io.podman.annotations.volumes-from/targetContainer: "sourceContainer1:mountOpts1;sourceContainer2:mountOpts2"`.
 
 Note: If the `:latest` tag is used, Podman attempts to pull the image from a registry. If the image was built locally with Podman or Buildah, it has `localhost` as the domain, in that case, Podman uses the image from the local store even if it has the `:latest` tag.
 
@@ -49,6 +54,12 @@ Note: The command `podman kube down` can be used to stop and remove pods or cont
 by `podman kube play` to create them.
 
 Note: To customize the name of the infra container created during `podman kube play`, use the **io.podman.annotations.infra.name** annotation in the pod definition. This annotation is automatically set when generating a kube yaml from a pod that was created with the `--infra-name` flag set.
+
+Note: Use the **io.podman.annotations.pids-limit/$ctrname** annotation to configure the pod's pids limit.
+
+Note: Use the **io.podman.annotations.cpuset/$ctrname** annotation to restrict a container's execution to a specific set of CPU cores. This is equivalent to the `--cpuset-cpus=number` option in podman-run(1).
+
+Note: Use the **io.podman.annotations.memory-nodes/$ctrname** annotation to restrict a container's memory allocations to a specific set of memory nodes on NUMA systems. This is equivalent to the `--cpuset-mems=nodes` option in podman-run(1).
 
 `Kubernetes PersistentVolumeClaims`
 
@@ -63,7 +74,7 @@ A Kubernetes PersistentVolumeClaim represents a Podman named volume. Only the Pe
 - volume.podman.io/import-source
 - volume.podman.io/image
 
-Use `volume.podman.io/import-source` to import the contents of the tarball (.tar, .tar.gz, .tgz, .bzip, .tar.xz, .txz) specified in the annotation's value into the created Podman volume
+Use `volume.podman.io/import-source` to import the contents of the tarball (.tar, .tar.gz, .tgz, .bzip, .tar.xz, .txz, .tar.zst) specified in the annotation's value into the created Podman volume
 
 Kube play is capable of building images on the fly given the correct directory layout and Containerfiles. This
 option is not available for remote clients, including Mac and Windows (excluding WSL2) machines, yet. Consider the following excerpt from a YAML file:
@@ -75,27 +86,43 @@ metadata:
 spec:
   containers:
   - name: container
-    image: foobar
+    image: my.registry/group/foo:bar
 ...
 ```
 
-If there is a directory named `foobar` in the current working directory with a file named `Containerfile` or `Dockerfile`,
-Podman kube play builds that image and name it `foobar`.  An example directory structure for this example looks
+If there is a directory named `foo` in the current working directory with a file named `Containerfile` or `Dockerfile`,
+Podman kube play builds the image and tags it with the container `image` value from the YAML (for example, `my.registry/group/foo:bar`).
+
 like:
 ```
 |- mykubefiles
     |- myplayfile.yaml
-    |- foobar
+    |- foo
          |- Containerfile
 ```
 
-The build considers `foobar` to be the context directory for the build. If there is an image in local storage
-called `foobar`, the image is not built unless the `--build` flag is used. Use `--build=false` to completely
-disable builds.
+The build considers `foo` to be the context directory for the build. If an image with that same name already exists in local storage (matching the YAML `image` value), Podman does not rebuild unless `--build` is set.
+
+Kube play supports CDI (Container Device Interface) device selectors to share
+host devices (e.g. GPUs) with containers. The configuration format follows
+Kubernetes extended resource management:
+```
+apiVersion: v1
+kind: Pod
+spec:
+  containers:
+  - name: container
+    resources:
+      limits:
+        nvidia.com/gpu=all: 1
+```
+
+To enable sharing host devices, analogous to using the `--device` flag Podman
+kube supports a custom CDI selector: `podman.io/device=<host device path>`.
 
 `Kubernetes ConfigMap`
 
-Kubernetes ConfigMap can be referred as a source of environment variables or volumes in Pods or Deployments.
+Kubernetes ConfigMap can be referred to as a source of environment variables or volumes in Pods or Deployments.
 ConfigMaps aren't a standalone object in Podman; instead, when a container uses a ConfigMap, Podman creates environment variables or volumes as needed.
 
 For example, the following YAML document defines a ConfigMap and then uses it in a Pod:
@@ -156,9 +183,24 @@ spec:
 
 and as a result environment variable `FOO` is set to `bar` for container `container-1`.
 
+`Automounting Volumes (deprecated)`
+
+Note: The automounting annotation is deprecated. Kubernetes has [native support for image volumes](https://kubernetes.io/docs/tasks/configure-pod-container/image-volumes/) and that should be used rather than this podman-specific annotation.
+
+An image can be automatically mounted into a container if the annotation `io.podman.annotations.kube.image.automount/$ctrname` is given. The following rules apply:
+
+- The image must already exist locally.
+- The image must have at least 1 volume directive.
+- The path given by the volume directive will be mounted from the image into the container. For example, an image with a volume at `/test/test_dir` will have `/test/test_dir` in the image mounted to `/test/test_dir` in the container.
+- Multiple images can be specified. If multiple images have a volume at a specific path, the last image specified trumps.
+- The images are always mounted read-only.
+- Images to mount are defined in the annotation "io.podman.annotations.kube.image.automount/$ctrname" as a semicolon-separated list. They are mounted into a single container in the pod, not the whole pod. The annotation can be specified for additional containers if additional mounts are required.
+
 ## OPTIONS
 
 @@option annotation.container
+
+Note: For `podman kube play`, the `--annotation` flag adds Podman-specific annotations to the containers and pods created by Podman, not to the Kubernetes YAML itself. These annotations can be used to configure Podman-specific features like user namespaces (`io.podman.annotations.userns`), volumes-from (`io.podman.annotations.volumes-from`), and other container behaviors.
 
 @@option authfile
 
@@ -170,12 +212,7 @@ Note:  You  can also override the default isolation type by setting the BUILDAH_
 
 @@option cert-dir
 
-#### **--configmap**=*path*
-
-Use Kubernetes configmap YAML at path to provide a source for environment variable values within the containers of the pod.  (This option is not available with the remote Podman client)
-
-Note: The *--configmap* option can be used multiple times or a comma-separated list of paths can be used to pass multiple Kubernetes configmap YAMLs.
-The YAML file may be in a multi-doc YAML format. But, it must container only configmaps
+@@option configmap
 
 #### **--context-dir**=*path*
 
@@ -196,6 +233,10 @@ Print usage statement
 Assign a static ip address to the pod. This option can be specified several times when kube play creates more than one pod.
 Note: When joining multiple networks use the **--network name:ip=\<ip\>** syntax.
 
+#### **--label**, **-l**=*key=value*
+
+Add a label to the pods, persistent volume claims, and secrets created by `podman kube play`. This option can be set multiple times.
+
 #### **--log-driver**=*driver*
 
 Set logging driver for all created containers.
@@ -207,17 +248,27 @@ Set logging driver for all created containers.
 Assign a static mac address to the pod. This option can be specified several times when kube play creates more than one pod.
 Note: When joining multiple networks use the **--network name:mac=\<mac\>** syntax.
 
+#### **--multiple-pods**
+
+Only one Pod replica is created by default, despite the desired number of Pods in the Kubernetes Deployment resource. This setting overrides the default behavior, allowing the desired number of Pods to be created.
+
 @@option network
 
 When no network option is specified and *host* network mode is not configured in the YAML file, a new network stack is created and pods are attached to it making possible pod to pod communication.
+
+@@option no-hostname
 
 @@option no-hosts
 
 This option conflicts with host added in the Kubernetes YAML.
 
-#### **--no-trunc**
+#### **--no-pod-prefix**
 
-Use annotations that are not truncated to the Kubernetes maximum length of 63 characters
+Do not prefix container name with pod name.
+
+#### **--platform**=*OS/ARCH[/VARIANT]*
+
+Specify the platform for selecting and building images.
 
 #### **--publish**=*[[ip:][hostPort]:]containerPort[/protocol]*
 
@@ -225,6 +276,8 @@ Define or override a port definition in the YAML file.
 
 The lists of ports in the YAML file and the command line are merged. Matching is done by using the **containerPort** field.
 If **containerPort** exists in both the YAML file and the option, the latter takes precedence.
+
+In case this option is used with **--multiple-pods** option then number of published ports should be equal to the number of replicas in container spec, e.g. Deployment.spec.replicas is 3, then **--publish** is set to "8080:80,8081:80,8082:80"
 
 #### **--publish-all**
 
@@ -256,6 +309,19 @@ Start the pod after creating it, set to false to only create it.
 
 @@option userns.container
 
+#### **--validate**=*mode*
+
+Control how unrecognized YAML fields and unsupported objects are handled. Supported modes are:
+
+- **ignore**: silently skip them (default).
+- **warn**: report a warning and continue. Warnings are printed to stderr and, when using the API, returned in the play report.
+- **strict**: fail with an error.
+
+When **strict** is used, any object that fails validation halts the processing of
+further objects, but prior objects will still exist and will not be rolled back.
+For example, in a YAML file containing a Pod followed by an unsupported object, the
+Pod is created and then the command fails.
+
 #### **--wait**, **-w**
 
 Run pods and containers in the foreground. Default is false.
@@ -266,7 +332,7 @@ the running pods and containers.
 When  attached  in the tty mode, you can kill the pods and containers by pressing
 Ctrl-C or receiving any other interrupt signals.
 
-All pods, containers, and volumes created with `podman kube play` is removed
+All pods, containers, and volumes created with `podman kube play` are removed
 upon exit.
 
 ## EXAMPLES

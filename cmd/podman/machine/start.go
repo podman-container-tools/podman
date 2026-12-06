@@ -5,10 +5,11 @@ package machine
 import (
 	"fmt"
 
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/libpod/events"
-	"github.com/containers/podman/v4/pkg/machine"
 	"github.com/spf13/cobra"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/libpod/events"
+	"go.podman.io/podman/v6/pkg/machine"
+	"go.podman.io/podman/v6/pkg/machine/shim"
 )
 
 var (
@@ -20,9 +21,10 @@ var (
 		RunE:              start,
 		Args:              cobra.MaximumNArgs(1),
 		Example:           `podman machine start podman-machine-default`,
-		ValidArgsFunction: autocompleteMachine,
+		ValidArgsFunction: AutocompleteMachine,
 	}
-	startOpts = machine.StartOptions{}
+	startOpts            = machine.StartOptions{}
+	setDefaultSystemConn bool
 )
 
 func init() {
@@ -37,43 +39,39 @@ func init() {
 
 	quietFlagName := "quiet"
 	flags.BoolVarP(&startOpts.Quiet, quietFlagName, "q", false, "Suppress machine starting status output")
+
+	setDefaultConnectionFlagName := "update-connection"
+	flags.BoolVarP(&setDefaultSystemConn, setDefaultConnectionFlagName, "u", false, "Set default system connection for this machine")
 }
 
-func start(_ *cobra.Command, args []string) error {
-	var (
-		err error
-		vm  machine.VM
-	)
-
+func start(cmd *cobra.Command, args []string) error {
 	startOpts.NoInfo = startOpts.Quiet || startOpts.NoInfo
-
 	vmName := defaultMachineName
 	if len(args) > 0 && len(args[0]) > 0 {
 		vmName = args[0]
 	}
 
-	vm, err = provider.LoadVMByName(vmName)
+	mc, vmProvider, err := shim.VMExists(vmName)
 	if err != nil {
 		return err
 	}
 
-	active, activeName, cerr := provider.CheckExclusiveActiveVM()
-	if cerr != nil {
-		return cerr
-	}
-	if active {
-		if vmName == activeName {
-			return fmt.Errorf("cannot start VM %s: %w", vmName, machine.ErrVMAlreadyRunning)
-		}
-		return fmt.Errorf("cannot start VM %s. VM %s is currently running or starting: %w", vmName, activeName, machine.ErrMultipleActiveVM)
-	}
 	if !startOpts.Quiet {
 		fmt.Printf("Starting machine %q\n", vmName)
 	}
-	if err := vm.Start(vmName, startOpts); err != nil {
+
+	shouldUpdate := processSystemConnUpdate(cmd, setDefaultSystemConn)
+	if err := shim.Start(mc, vmProvider, startOpts, shouldUpdate); err != nil {
 		return err
 	}
 	fmt.Printf("Machine %q started successfully\n", vmName)
-	newMachineEvent(events.Start, events.Event{Name: vmName})
+	newMachineEvent(cmd.Context(), events.Start, events.Event{Name: vmName})
 	return nil
+}
+
+func processSystemConnUpdate(cmd *cobra.Command, updateVal bool) *bool {
+	if !cmd.Flags().Changed("update-connection") {
+		return nil
+	}
+	return &updateVal
 }

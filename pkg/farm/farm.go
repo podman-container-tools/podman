@@ -11,13 +11,13 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/containers/buildah/define"
-	lplatform "github.com/containers/common/libimage/platform"
-	"github.com/containers/common/pkg/config"
-	"github.com/containers/podman/v4/pkg/domain/entities"
-	"github.com/containers/podman/v4/pkg/domain/infra"
 	"github.com/hashicorp/go-multierror"
 	"github.com/sirupsen/logrus"
+	"go.podman.io/buildah/define"
+	lplatform "go.podman.io/common/libimage/platform"
+	"go.podman.io/common/pkg/config"
+	"go.podman.io/podman/v6/pkg/domain/entities"
+	"go.podman.io/podman/v6/pkg/domain/infra"
 )
 
 // Farm represents a group of connections to builders.
@@ -32,7 +32,7 @@ type Schedule struct {
 	platformBuilders map[string]string // target->connection
 }
 
-func newFarmWithBuilders(_ context.Context, name string, destinations *map[string]config.Destination, localEngine entities.ImageEngine, buildLocal bool) (*Farm, error) {
+func newFarmWithBuilders(_ context.Context, name string, cons []config.Connection, localEngine entities.ImageEngine, buildLocal bool) (*Farm, error) {
 	farm := &Farm{
 		builders:    make(map[string]entities.ImageEngine),
 		localEngine: localEngine,
@@ -43,25 +43,24 @@ func newFarmWithBuilders(_ context.Context, name string, destinations *map[strin
 		builderGroup multierror.Group
 	)
 	// Set up the remote connections to handle the builds
-	for name, dest := range *destinations {
-		name, dest := name, dest
+	for _, con := range cons {
 		builderGroup.Go(func() error {
-			fmt.Printf("Connecting to %q\n", name)
+			fmt.Printf("Connecting to %q\n", con.Name)
 			engine, err := infra.NewImageEngine(&entities.PodmanConfig{
 				EngineMode:   entities.TunnelMode,
-				URI:          dest.URI,
-				Identity:     dest.Identity,
-				MachineMode:  dest.IsMachine,
-				FarmNodeName: name,
+				URI:          con.URI,
+				Identity:     con.Identity,
+				MachineMode:  con.IsMachine,
+				FarmNodeName: con.Name,
 			})
 			if err != nil {
-				return fmt.Errorf("initializing image engine at %q: %w", dest.URI, err)
+				return fmt.Errorf("initializing image engine at %q: %w", con.URI, err)
 			}
 
-			defer fmt.Printf("Builder %q ready\n", name)
+			defer fmt.Printf("Builder %q ready\n", con.Name)
 			builderMutex.Lock()
 			defer builderMutex.Unlock()
-			farm.builders[name] = engine
+			farm.builders[con.Name] = engine
 			return nil
 		})
 	}
@@ -90,63 +89,12 @@ func newFarmWithBuilders(_ context.Context, name string, destinations *map[strin
 
 func NewFarm(ctx context.Context, name string, localEngine entities.ImageEngine, buildLocal bool) (*Farm, error) {
 	// Get the destinations of the connections specified in the farm
-	destinations, err := getFarmDestinations(name)
+	name, destinations, err := getFarmDestinations(name)
 	if err != nil {
 		return nil, err
 	}
 
-	return newFarmWithBuilders(ctx, name, &destinations, localEngine, buildLocal)
-}
-
-// Done performs any necessary end-of-process cleanup for the farm's members.
-func (f *Farm) Done(ctx context.Context) error {
-	return f.forEach(ctx, func(ctx context.Context, name string, engine entities.ImageEngine) (bool, error) {
-		engine.Shutdown(ctx)
-		return false, nil
-	})
-}
-
-// Status polls the connections in the farm and returns a map of their
-// individual status, along with an error if any are down or otherwise unreachable.
-func (f *Farm) Status(ctx context.Context) (map[string]error, error) {
-	status := make(map[string]error)
-	var (
-		statusMutex sync.Mutex
-		statusGroup multierror.Group
-	)
-	for _, engine := range f.builders {
-		engine := engine
-		statusGroup.Go(func() error {
-			logrus.Debugf("getting status of %q", engine.FarmNodeName(ctx))
-			defer logrus.Debugf("got status of %q", engine.FarmNodeName(ctx))
-			_, err := engine.Config(ctx)
-			statusMutex.Lock()
-			defer statusMutex.Unlock()
-			status[engine.FarmNodeName(ctx)] = err
-			return err
-		})
-	}
-	statusError := statusGroup.Wait()
-
-	return status, statusError.ErrorOrNil()
-}
-
-// forEach runs the called function once for every node in the farm and
-// collects their results, continuing until it finishes visiting every node or
-// a function call returns true as its first return value.
-func (f *Farm) forEach(ctx context.Context, fn func(context.Context, string, entities.ImageEngine) (bool, error)) error {
-	var merr *multierror.Error
-	for name, engine := range f.builders {
-		stop, err := fn(ctx, name, engine)
-		if err != nil {
-			merr = multierror.Append(merr, fmt.Errorf("%s: %w", engine.FarmNodeName(ctx), err))
-		}
-		if stop {
-			break
-		}
-	}
-
-	return merr.ErrorOrNil()
+	return newFarmWithBuilders(ctx, name, destinations, localEngine, buildLocal)
 }
 
 // NativePlatforms returns a list of the set of platforms for which the farm
@@ -159,7 +107,6 @@ func (f *Farm) NativePlatforms(ctx context.Context) ([]string, error) {
 		nativeGroup multierror.Group
 	)
 	for _, engine := range f.builders {
-		engine := engine
 		nativeGroup.Go(func() error {
 			logrus.Debugf("getting native platform of %q\n", engine.FarmNodeName(ctx))
 			defer logrus.Debugf("got native platform of %q", engine.FarmNodeName(ctx))
@@ -183,46 +130,6 @@ func (f *Farm) NativePlatforms(ctx context.Context) ([]string, error) {
 	}
 
 	for platform := range nativeMap {
-		platforms = append(platforms, platform)
-	}
-	sort.Strings(platforms)
-	return platforms, nil
-}
-
-// EmulatedPlatforms returns a list of the set of platforms for which the farm
-// can build images with the help of emulation.
-func (f *Farm) EmulatedPlatforms(ctx context.Context) ([]string, error) {
-	emulatedMap := make(map[string]struct{})
-	platforms := []string{}
-	var (
-		emulatedMutex sync.Mutex
-		emulatedGroup multierror.Group
-	)
-	for _, engine := range f.builders {
-		engine := engine
-		emulatedGroup.Go(func() error {
-			logrus.Debugf("getting emulated platforms of %q", engine.FarmNodeName(ctx))
-			defer logrus.Debugf("got emulated platforms of %q", engine.FarmNodeName(ctx))
-			inspect, err := engine.FarmNodeInspect(ctx)
-			if err != nil {
-				return err
-			}
-			emulatedMutex.Lock()
-			defer emulatedMutex.Unlock()
-			for _, platform := range inspect.EmulatedPlatforms {
-				emulatedMap[platform] = struct{}{}
-			}
-			return nil
-		})
-	}
-	merr := emulatedGroup.Wait()
-	if merr != nil {
-		if err := merr.ErrorOrNil(); err != nil {
-			return nil, err
-		}
-	}
-
-	for platform := range emulatedMap {
 		platforms = append(platforms, platform)
 	}
 	sort.Strings(platforms)
@@ -260,7 +167,6 @@ func (f *Farm) Schedule(ctx context.Context, platforms []string) (Schedule, erro
 	// Make notes of which platforms we can build for natively, and which
 	// ones we can build for using emulation.
 	for name, engine := range f.builders {
-		name, engine := name, engine
 		infoGroup.Go(func() error {
 			inspect, err := engine.FarmNodeInspect(ctx)
 			if err != nil {
@@ -315,7 +221,7 @@ func (f *Farm) Schedule(ctx context.Context, platforms []string) (Schedule, erro
 // Build runs a build using the specified targetplatform:service map.  If all
 // builds succeed, it copies the resulting images from the remote hosts to the
 // local service and builds a manifest list with the specified reference name.
-func (f *Farm) Build(ctx context.Context, schedule Schedule, options entities.BuildOptions, reference string, localEngine entities.ImageEngine) error {
+func (f *Farm) Build(ctx context.Context, schedule Schedule, options entities.BuildOptions, reference string, _ entities.ImageEngine) error {
 	switch options.OutputFormat {
 	default:
 		return fmt.Errorf("unknown output format %q requested", options.OutputFormat)
@@ -362,10 +268,14 @@ func (f *Farm) Build(ctx context.Context, schedule Schedule, options entities.Bu
 	listBuilderOptions := listBuilderOptions{
 		cleanup:       options.Cleanup,
 		iidFile:       options.IIDFile,
+		iidFileRaw:    options.IIDFileRaw,
 		authfile:      options.Authfile,
 		skipTLSVerify: options.SkipTLSVerify,
 	}
-	manifestListBuilder := newManifestListBuilder(reference, f.localEngine, listBuilderOptions)
+	manifestListBuilder, err := newManifestListBuilder(reference, f.localEngine, listBuilderOptions)
+	if err != nil {
+		return fmt.Errorf("failed to create manifest list %q: %w", reference, err)
+	}
 
 	// Start builds in parallel and wait for them all to finish.
 	var (
@@ -377,7 +287,6 @@ func (f *Farm) Build(ctx context.Context, schedule Schedule, options entities.Bu
 		builder entities.ImageEngine
 	}
 	for platform, builder := range schedule.platformBuilders {
-		platform, builder := platform, builder
 		outReader, outWriter := io.Pipe()
 		errReader, errWriter := io.Pipe()
 		go func() {
@@ -443,10 +352,10 @@ func (f *Farm) Build(ctx context.Context, schedule Schedule, options entities.Bu
 
 	// Assemble the final result.
 	perArchBuilds := make(map[entities.BuildReport]entities.ImageEngine)
-	buildResults.Range(func(k, v any) bool {
+	buildResults.Range(func(_, v any) bool {
 		result, ok := v.(buildResult)
 		if !ok {
-			fmt.Fprintf(os.Stderr, "report %v not a build result?", v)
+			fmt.Fprintf(os.Stderr, "report %v not a build result?\n", v)
 			return false
 		}
 		perArchBuilds[result.report] = result.builder
@@ -460,22 +369,21 @@ func (f *Farm) Build(ctx context.Context, schedule Schedule, options entities.Bu
 	return nil
 }
 
-func getFarmDestinations(name string) (map[string]config.Destination, error) {
-	dest := make(map[string]config.Destination)
-	cfg, err := config.ReadCustomConfig()
+func getFarmDestinations(name string) (string, []config.Connection, error) {
+	cfg, err := config.Default()
 	if err != nil {
-		return dest, err
+		return "", nil, err
 	}
 
-	// If no farm name is given, then grab all the service destinations available
 	if name == "" {
-		return cfg.Engine.ServiceDestinations, nil
+		if name, cons, err := cfg.GetDefaultFarmConnections(); err == nil {
+			// Use default farm if is there is one
+			return name, cons, nil
+		}
+		// If no farm name is given, then grab all the service destinations available
+		cons, err := cfg.GetAllConnections()
+		return name, cons, err
 	}
-
-	// Go through the connections in the farm and get their destination
-	for _, c := range cfg.Farms.List[name] {
-		dest[c] = cfg.Engine.ServiceDestinations[c]
-	}
-
-	return dest, nil
+	cons, err := cfg.GetFarmConnections(name)
+	return name, cons, err
 }

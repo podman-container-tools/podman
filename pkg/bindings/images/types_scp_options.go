@@ -3,7 +3,7 @@ package images
 import (
 	"net/url"
 
-	"github.com/containers/podman/v4/pkg/bindings/internal/util"
+	"go.podman.io/podman/v6/pkg/bindings/internal/util"
 )
 
 // ToParams formats struct fields to be passed to API service

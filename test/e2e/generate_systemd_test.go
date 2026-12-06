@@ -1,33 +1,29 @@
+//go:build linux || freebsd
+
 package integration
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 
-	. "github.com/containers/podman/v4/test/utils"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	. "github.com/onsi/gomega/gexec"
+	. "go.podman.io/podman/v6/test/utils"
 )
 
 var _ = Describe("Podman generate systemd", func() {
-
 	It("podman generate systemd on bogus container/pod", func() {
 		session := podmanTest.Podman([]string{"generate", "systemd", "foobar"})
 		session.WaitWithDefaultTimeout()
-		Expect(session).To(ExitWithError())
-	})
-
-	It("podman generate systemd bad restart policy", func() {
-		session := podmanTest.Podman([]string{"generate", "systemd", "--restart-policy", "never", "foobar"})
-		session.WaitWithDefaultTimeout()
-		Expect(session).To(ExitWithError())
+		Expect(session).To(ExitWithError(125, `foobar does not refer to a container or pod: no pod with name or ID foobar found: no such pod: no container with name or ID "foobar" found: no such container`))
 	})
 
 	It("podman generate systemd bad timeout value", func() {
 		session := podmanTest.Podman([]string{"generate", "systemd", "--time", "-1", "foobar"})
 		session.WaitWithDefaultTimeout()
-		Expect(session).To(ExitWithError())
+		Expect(session).To(ExitWithError(125, `invalid argument "-1" for "-t, --time" flag: must be a non-negative integer`))
 	})
 
 	It("podman generate systemd bad restart-policy value", func() {
@@ -37,8 +33,7 @@ var _ = Describe("Podman generate systemd", func() {
 
 		session = podmanTest.Podman([]string{"generate", "systemd", "--restart-policy", "bogus", "foobar"})
 		session.WaitWithDefaultTimeout()
-		Expect(session).To(ExitWithError())
-		Expect(session.ErrorToString()).To(ContainSubstring("bogus is not a valid restart policy"))
+		Expect(session).To(ExitWithError(125, "bogus is not a valid restart policy"))
 	})
 
 	It("podman generate systemd with --no-header=true", func() {
@@ -117,6 +112,18 @@ var _ = Describe("Podman generate systemd", func() {
 		Expect(session.OutputToString()).To(ContainSubstring("/container-nginx.service"))
 	})
 
+	It("podman generate systemd --files with unknown format writes no file", func() {
+		podmanTest.PodmanExitCleanly("create", "--name", "foobar", ALPINE, "top")
+
+		session := podmanTest.Podman([]string{"generate", "systemd", "--files", "--name", "--format", "foo", "foobar"})
+		session.WaitWithDefaultTimeout()
+		Expect(session).To(ExitWithError(125, "unknown --format argument: foo"))
+
+		cwd, err := os.Getwd()
+		Expect(err).ToNot(HaveOccurred())
+		Expect(filepath.Join(cwd, "container-foobar.service")).ToNot(BeAnExistingFile())
+	})
+
 	It("podman generate systemd with timeout", func() {
 		n := podmanTest.Podman([]string{"run", "--name", "nginx", "-dt", NGINX_IMAGE})
 		n.WaitWithDefaultTimeout()
@@ -171,7 +178,8 @@ var _ = Describe("Podman generate systemd", func() {
 			"generate", "systemd",
 			"--wants", "foobar.service", "--wants", "barfoo.service",
 			"--after", "foobar.service", "--after", "barfoo.service",
-			"--requires", "foobar.service", "--requires", "barfoo.service", "nginx"})
+			"--requires", "foobar.service", "--requires", "barfoo.service", "nginx",
+		})
 		session.WaitWithDefaultTimeout()
 		Expect(session).Should(Exit(0))
 
@@ -224,13 +232,11 @@ var _ = Describe("Podman generate systemd", func() {
 		// Fail for the pod
 		session = podmanTest.Podman([]string{"generate", "systemd", "foo"})
 		session.WaitWithDefaultTimeout()
-		Expect(session).Should(Exit(125))
-		Expect(session.ErrorToString()).To(ContainSubstring("cannot generate systemd units for init containers"))
+		Expect(session).Should(ExitWithError(125, "cannot generate systemd units for init containers"))
 		// Fail for the init container
 		session = podmanTest.Podman([]string{"generate", "systemd", "foo-init"})
 		session.WaitWithDefaultTimeout()
-		Expect(session).Should(Exit(125))
-		Expect(session.ErrorToString()).To(ContainSubstring("cannot generate systemd units for init containers"))
+		Expect(session).Should(ExitWithError(125, "cannot generate systemd units for init containers"))
 	})
 
 	It("podman generate systemd pod --name --files", func() {
@@ -291,7 +297,8 @@ var _ = Describe("Podman generate systemd", func() {
 			"generate", "systemd", "--name",
 			"--wants", "foobar.service", "--wants", "barfoo.service",
 			"--after", "foobar.service", "--after", "barfoo.service",
-			"--requires", "foobar.service", "--requires", "barfoo.service", "foo"})
+			"--requires", "foobar.service", "--requires", "barfoo.service", "foo",
+		})
 		session.WaitWithDefaultTimeout()
 		Expect(session).Should(Exit(0))
 
@@ -426,7 +433,6 @@ var _ = Describe("Podman generate systemd", func() {
 
 		// Grepping the output (in addition to unit tests)
 		Expect(session.OutputToString()).To(ContainSubstring("# con-foo.service"))
-
 	})
 
 	It("podman generate systemd --container-prefix ''", func() {
@@ -440,7 +446,6 @@ var _ = Describe("Podman generate systemd", func() {
 
 		// Grepping the output (in addition to unit tests)
 		Expect(session.OutputToString()).To(ContainSubstring("# foo.service"))
-
 	})
 
 	It("podman generate systemd --separator _", func() {
@@ -540,12 +545,10 @@ var _ = Describe("Podman generate systemd", func() {
 		Expect(session2.OutputToString()).To(ContainSubstring("# foo-1.service"))
 		Expect(session2.OutputToString()).To(ContainSubstring("# foo-2.service"))
 		Expect(session2.OutputToString()).To(ContainSubstring("BindsTo=foo.service"))
-
 	})
 
 	It("podman generate systemd pod with containers --new", func() {
-		tmpDir := GinkgoT().TempDir()
-		tmpFile := tmpDir + "podID"
+		tmpFile := filepath.Join(tempdir, "podID")
 
 		n := podmanTest.Podman([]string{"pod", "create", "--pod-id-file", tmpFile, "--name", "foo"})
 		n.WaitWithDefaultTimeout()
@@ -628,8 +631,7 @@ var _ = Describe("Podman generate systemd", func() {
 
 		session = podmanTest.Podman([]string{"generate", "systemd", "--env", "=bar", "-e", "hoge=fuga", "test"})
 		session.WaitWithDefaultTimeout()
-		Expect(session).Should(Exit(125))
-		Expect(session.ErrorToString()).To(ContainSubstring("invalid variable"))
+		Expect(session).Should(ExitWithError(125, "invalid variable"))
 
 		// Use -e/--env option with --new option
 		session = podmanTest.Podman([]string{"generate", "systemd", "--env", "foo=bar", "-e", "hoge=fuga", "--new", "test"})
@@ -640,8 +642,7 @@ var _ = Describe("Podman generate systemd", func() {
 
 		session = podmanTest.Podman([]string{"generate", "systemd", "--env", "foo=bar", "-e", "=fuga", "--new", "test"})
 		session.WaitWithDefaultTimeout()
-		Expect(session).Should(Exit(125))
-		Expect(session.ErrorToString()).To(ContainSubstring("invalid variable"))
+		Expect(session).Should(ExitWithError(125, "invalid variable"))
 
 		// Escape systemd arguments
 		session = podmanTest.Podman([]string{"generate", "systemd", "--env", "BAR=my test", "-e", "USER=%a", "test"})

@@ -1,4 +1,4 @@
-//go:build !remote
+//go:build !remote && (linux || freebsd)
 
 package libpod
 
@@ -9,13 +9,12 @@ import (
 	"os"
 	"time"
 
-	"github.com/containers/podman/v4/libpod/define"
-	"github.com/containers/podman/v4/libpod/events"
-	"github.com/containers/podman/v4/libpod/logs"
-	systemdDefine "github.com/containers/podman/v4/pkg/systemd/define"
 	"github.com/nxadm/tail"
 	"github.com/nxadm/tail/watch"
 	"github.com/sirupsen/logrus"
+	"go.podman.io/podman/v6/libpod/define"
+	"go.podman.io/podman/v6/libpod/logs"
+	systemdDefine "go.podman.io/podman/v6/pkg/systemd/define"
 )
 
 // logDrivers stores the currently available log drivers, do not modify
@@ -139,20 +138,10 @@ func (c *Container) readFromLogFile(ctx context.Context, options *logs.LogOption
 
 		// The container is running, so we need to wait until the container exited
 		go func() {
-			eventChannel := make(chan *events.Event)
-			eventOptions := events.ReadOptions{
-				EventChannel: eventChannel,
-				Filters:      []string{"event=died", "container=" + c.ID()},
-				Stream:       true,
+			_, err = c.Wait(ctx)
+			if err != nil && !errors.Is(err, define.ErrNoSuchCtr) {
+				logrus.Errorf("Waiting for container to exit: %v", err)
 			}
-			go func() {
-				if err := c.runtime.Events(ctx, eventOptions); err != nil {
-					logrus.Errorf("Waiting for container to exit: %v", err)
-				}
-			}()
-			// Now wait for the died event and signal to finish
-			// reading the log until EOF.
-			<-eventChannel
 			// Make sure to wait at least for the poll duration
 			// before stopping the file logger (see #10675).
 			time.Sleep(watch.POLL_DURATION)

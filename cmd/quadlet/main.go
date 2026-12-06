@@ -1,21 +1,22 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"flag"
 	"fmt"
 	"os"
-	"os/user"
-	"path"
 	"path/filepath"
-	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
 
-	"github.com/containers/podman/v4/pkg/systemd/parser"
-	"github.com/containers/podman/v4/pkg/systemd/quadlet"
-	"github.com/containers/podman/v4/version/rawversion"
+	"go.podman.io/podman/v6/pkg/logiface"
+	"go.podman.io/podman/v6/pkg/systemd/parser"
+	"go.podman.io/podman/v6/pkg/systemd/quadlet"
+	"go.podman.io/podman/v6/version/rawversion"
+	"go.podman.io/storage/pkg/ioutils"
 )
 
 // This commandline app is the systemd generator (system and user,
@@ -34,29 +35,13 @@ var (
 	versionFlag bool // True if -version is used
 )
 
-const (
-	SystemUserDirLevel = 5
-)
-
 var (
 	// data saved between logToKmsg calls
 	noKmsg   = false
 	kmsgFile *os.File
 )
 
-var (
-	void struct{}
-	// Key: Extension
-	// Value: Processing order for resource naming dependencies
-	supportedExtensions = map[string]int{
-		".container": 3,
-		".volume":    2,
-		".kube":      3,
-		".network":   2,
-		".image":     1,
-		".pod":       4,
-	}
-)
+var void struct{}
 
 // We log directly to /dev/kmsg, because that is the only way to get information out
 // of the generator into the system logs.
@@ -66,7 +51,7 @@ func logToKmsg(s string) bool {
 	}
 
 	if kmsgFile == nil {
-		f, err := os.OpenFile("/dev/kmsg", os.O_WRONLY, 0644)
+		f, err := os.OpenFile("/dev/kmsg", os.O_WRONLY, 0o644)
 		if err != nil {
 			noKmsg = true
 			return false
@@ -83,14 +68,14 @@ func logToKmsg(s string) bool {
 	return true
 }
 
-func Logf(format string, a ...interface{}) {
+func Logf(format string, a ...any) {
 	s := fmt.Sprintf(format, a...)
 	line := fmt.Sprintf("quadlet-generator[%d]: %s", os.Getpid(), s)
 
-	if !logToKmsg(line) || dryRunFlag {
-		fmt.Fprintf(os.Stderr, "%s\n", line)
-		os.Stderr.Sync()
-	}
+	_ = logToKmsg(line)
+
+	fmt.Fprintf(os.Stderr, "%s\n", line)
+	os.Stderr.Sync()
 }
 
 var debugEnabled = false
@@ -99,112 +84,10 @@ func enableDebug() {
 	debugEnabled = true
 }
 
-func Debugf(format string, a ...interface{}) {
+func Debugf(format string, a ...any) {
 	if debugEnabled {
 		Logf(format, a...)
 	}
-}
-
-// This returns the directories where we read quadlet .container and .volumes from
-// For system generators these are in /usr/share/containers/systemd (for distro files)
-// and /etc/containers/systemd (for sysadmin files).
-// For user generators these can live in /etc/containers/systemd/users, /etc/containers/systemd/users/$UID, and $XDG_CONFIG_HOME/containers/systemd
-func getUnitDirs(rootless bool) []string {
-	// Allow overriding source dir, this is mainly for the CI tests
-	unitDirsEnv := os.Getenv("QUADLET_UNIT_DIRS")
-	dirs := make([]string, 0)
-
-	if len(unitDirsEnv) > 0 {
-		for _, eachUnitDir := range strings.Split(unitDirsEnv, ":") {
-			if !filepath.IsAbs(eachUnitDir) {
-				Logf("%s not a valid file path", eachUnitDir)
-				return nil
-			}
-			dirs = appendSubPaths(dirs, eachUnitDir, false, nil)
-		}
-		return dirs
-	}
-
-	if rootless {
-		configDir, err := os.UserConfigDir()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: %v", err)
-			return nil
-		}
-		dirs = appendSubPaths(dirs, path.Join(configDir, "containers/systemd"), false, nil)
-		u, err := user.Current()
-		if err == nil {
-			dirs = appendSubPaths(dirs, filepath.Join(quadlet.UnitDirAdmin, "users"), true, nonNumericFilter)
-			dirs = appendSubPaths(dirs, filepath.Join(quadlet.UnitDirAdmin, "users", u.Uid), true, userLevelFilter)
-		} else {
-			fmt.Fprintf(os.Stderr, "Warning: %v", err)
-		}
-		return append(dirs, filepath.Join(quadlet.UnitDirAdmin, "users"))
-	}
-
-	dirs = appendSubPaths(dirs, quadlet.UnitDirAdmin, false, userLevelFilter)
-	return appendSubPaths(dirs, quadlet.UnitDirDistro, false, nil)
-}
-
-func appendSubPaths(dirs []string, path string, isUserFlag bool, filterPtr func(string, bool) bool) []string {
-	resolvedPath, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		Debugf("Error occurred resolving path %q: %s", path, err)
-		// Despite the failure add the path to the list for logging purposes
-		// This is the equivalent of adding the path when info==nil below
-		dirs = append(dirs, path)
-		return dirs
-	}
-
-	err = filepath.WalkDir(resolvedPath, func(_path string, info os.DirEntry, err error) error {
-		if info == nil || info.IsDir() {
-			if filterPtr == nil || filterPtr(_path, isUserFlag) {
-				dirs = append(dirs, _path)
-			}
-		}
-		return err
-	})
-	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			Debugf("Error occurred walking sub directories %q: %s", path, err)
-		}
-	}
-	return dirs
-}
-
-func nonNumericFilter(_path string, isUserFlag bool) bool {
-	// when running in rootless, recursive walk directories that are non numeric
-	// ignore sub dirs under the `users` directory which correspond to a user id
-	if strings.Contains(_path, filepath.Join(quadlet.UnitDirAdmin, "users")) {
-		listDirUserPathLevels := strings.Split(_path, string(os.PathSeparator))
-		if len(listDirUserPathLevels) > SystemUserDirLevel {
-			if !(regexp.MustCompile(`^[0-9]*$`).MatchString(listDirUserPathLevels[SystemUserDirLevel])) {
-				return true
-			}
-		}
-	} else {
-		return true
-	}
-	return false
-}
-
-func userLevelFilter(_path string, isUserFlag bool) bool {
-	// if quadlet generator is run rootless, do not recurse other user sub dirs
-	// if quadlet generator is run as root, ignore users sub dirs
-	if strings.Contains(_path, filepath.Join(quadlet.UnitDirAdmin, "users")) {
-		if isUserFlag {
-			return true
-		}
-	} else {
-		return true
-	}
-	return false
-}
-
-func isExtSupported(filename string) bool {
-	ext := filepath.Ext(filename)
-	_, ok := supportedExtensions[ext]
-	return ok
 }
 
 var seen = make(map[string]struct{})
@@ -223,8 +106,8 @@ func loadUnitsFromDir(sourcePath string) ([]*parser.UnitFile, error) {
 
 	for _, file := range files {
 		name := file.Name()
-		if _, ok := seen[name]; !ok && isExtSupported(name) {
-			path := path.Join(sourcePath, name)
+		if _, ok := seen[name]; !ok && quadlet.IsExtSupported(name) {
+			path := filepath.Join(sourcePath, name)
 
 			Debugf("Loading source unit file %s", path)
 
@@ -233,7 +116,7 @@ func loadUnitsFromDir(sourcePath string) ([]*parser.UnitFile, error) {
 				if prevError == nil {
 					prevError = err
 				} else {
-					prevError = fmt.Errorf("%s\n%s", prevError, err)
+					prevError = fmt.Errorf("%w\n%w", prevError, err)
 				}
 			} else {
 				seen[name] = void
@@ -245,19 +128,110 @@ func loadUnitsFromDir(sourcePath string) ([]*parser.UnitFile, error) {
 	return units, prevError
 }
 
+// Discover instances from drop-in directories after loading all explicit units,
+// but before merging drop-ins so that each instance gets its own template copy.
+func loadTemplateInstances(sourcePaths []string, units []*parser.UnitFile) ([]*parser.UnitFile, error) {
+	unitsByName := make(map[string]*parser.UnitFile, len(units))
+	for _, unit := range units {
+		unitsByName[unit.Filename] = unit
+	}
+
+	var instances []*parser.UnitFile
+	var prevError error
+	for _, sourcePath := range sourcePaths {
+		files, err := os.ReadDir(sourcePath)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				prevError = errors.Join(prevError, fmt.Errorf("reading %q: %w", sourcePath, err))
+			}
+			continue
+		}
+		for _, file := range files {
+			name, found := strings.CutSuffix(file.Name(), ".d")
+			if !found || !quadlet.IsExtSupported(name) {
+				continue
+			}
+			candidate := &parser.UnitFile{Filename: name}
+			base, instance, isTemplate := candidate.GetTemplateParts()
+			if !isTemplate || base == "" || instance == "" || instance == "." {
+				continue
+			}
+			if unitsByName[name] != nil {
+				continue
+			}
+			template := unitsByName[base+"@"+filepath.Ext(name)]
+			if template == nil {
+				continue
+			}
+			if !file.IsDir() {
+				// Follow symlinks to drop-in directories, as loadUnitDropins does.
+				dropinPath := filepath.Join(sourcePath, file.Name())
+				info, err := os.Stat(dropinPath)
+				if err != nil {
+					if !errors.Is(err, os.ErrNotExist) {
+						prevError = errors.Join(prevError, fmt.Errorf("reading %q: %w", dropinPath, err))
+					}
+					continue
+				}
+				if !info.IsDir() {
+					continue
+				}
+			}
+
+			Debugf("Loading instance %s from template %s", name, template.Path)
+			unit := template.Dup()
+			unit.Filename = name
+			// Keep the source path for relative paths and SourcePath in the service.
+			unit.Path = template.Path
+			unitsByName[name] = unit
+			instances = append(instances, unit)
+		}
+	}
+	return instances, prevError
+}
+
 func loadUnitDropins(unit *parser.UnitFile, sourcePaths []string) error {
 	var prevError error
 	reportError := func(err error) {
 		if prevError != nil {
-			err = fmt.Errorf("%s\n%s", prevError, err)
+			err = fmt.Errorf("%w\n%w", prevError, err)
 		}
 		prevError = err
 	}
 
-	var dropinPaths = make(map[string]string)
-	for _, sourcePath := range sourcePaths {
-		dropinDir := path.Join(sourcePath, unit.Filename+".d")
+	unitDropinPaths := unit.GetUnitDropinPaths()
+	dropinDirs := make([]string, 0, len(unitDropinPaths))
 
+	// Get the resolved path of the unit file to handle symlinks
+	resolvedPath, err := filepath.EvalSymlinks(unit.Path)
+	if err != nil {
+		// If we can't resolve symlinks, use the original path
+		resolvedPath = unit.Path
+	}
+	resolvedDir := filepath.Dir(resolvedPath)
+
+	// Use a map to track directories we've already added
+	addedDirs := make(map[string]struct{})
+
+	for _, dropinPath := range unitDropinPaths {
+		for _, sourcePath := range sourcePaths {
+			dir := filepath.Join(sourcePath, dropinPath)
+			if _, exists := addedDirs[dir]; !exists {
+				addedDirs[dir] = struct{}{}
+				dropinDirs = append(dropinDirs, dir)
+			}
+		}
+		// Also search in the directory containing the resolved unit file
+		// This is needed for rootless users when rootful quadlets are symlinked
+		dir := filepath.Join(resolvedDir, dropinPath)
+		if _, exists := addedDirs[dir]; !exists {
+			addedDirs[dir] = struct{}{}
+			dropinDirs = append(dropinDirs, dir)
+		}
+	}
+
+	dropinPaths := make(map[string]string)
+	for _, dropinDir := range dropinDirs {
 		dropinFiles, err := os.ReadDir(dropinDir)
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
@@ -277,7 +251,7 @@ func loadUnitDropins(unit *parser.UnitFile, sourcePaths []string) error {
 				continue // We already saw this name
 			}
 
-			dropinPaths[dropinName] = path.Join(dropinDir, dropinName)
+			dropinPaths[dropinName] = filepath.Join(dropinDir, dropinName)
 		}
 	}
 
@@ -313,24 +287,34 @@ func generateServiceFile(service *parser.UnitFile) error {
 		fmt.Sprintf("Automatically generated by %s", os.Args[0]),
 		"")
 
-	f, err := os.Create(service.Path)
+	opts := &ioutils.AtomicFileWriterOptions{ExplicitCommit: true}
+	cw, err := ioutils.NewAtomicFileWriterWithOpts(service.Path, 0o644, opts)
 	if err != nil {
-		return err
+		return fmt.Errorf("unable to create atomic writer for service file %s: %w", service.Path, err)
+	}
+	defer cw.Close()
+
+	if err := service.Write(cw); err != nil {
+		return fmt.Errorf("unable to write to atomic writer for service file %s: %w", service.Path, err)
 	}
 
-	defer f.Close()
-
-	err = service.Write(f)
-	if err != nil {
-		return err
-	}
-
-	err = f.Sync()
-	if err != nil {
-		return err
+	if err := cw.Commit(); err != nil {
+		return fmt.Errorf("unable to commit atomic writer for service file %s: %w", service.Path, err)
 	}
 
 	return nil
+}
+
+func gatherDependentSymlinks(service *parser.UnitFile, key, dir, filename string) []string {
+	symlinks := make([]string, 0)
+	groupBy := service.LookupAllStrv(quadlet.InstallGroup, key)
+	for _, groupByUnit := range groupBy {
+		// Only allow filenames, not paths
+		if !strings.Contains(groupByUnit, "/") {
+			symlinks = append(symlinks, fmt.Sprintf("%s.%s/%s", groupByUnit, dir, filename))
+		}
+	}
+	return symlinks
 }
 
 // This parses the `Install` group of the unit file and creates the required
@@ -345,31 +329,35 @@ func enableServiceFile(outputPath string, service *parser.UnitFile) {
 		symlinks = append(symlinks, filepath.Clean(alias))
 	}
 
-	wantedBy := service.LookupAllStrv(quadlet.InstallGroup, "WantedBy")
-	for _, wantedByUnit := range wantedBy {
-		// Only allow filenames, not paths
-		if !strings.Contains(wantedByUnit, "/") {
-			symlinks = append(symlinks, fmt.Sprintf("%s.wants/%s", wantedByUnit, service.Filename))
+	serviceFilename := service.Filename
+	templateBase, templateInstance, isTemplate := service.GetTemplateParts()
+
+	// For non-instantiated template service we only support installs if a
+	// DefaultInstance is given. Otherwise we ignore the Install group, but
+	// it is still useful when creating individual instances.
+	if isTemplate && templateInstance == "" {
+		if defaultInstance, ok := service.Lookup(quadlet.InstallGroup, "DefaultInstance"); ok {
+			serviceFilename = templateBase + "@" + defaultInstance + filepath.Ext(serviceFilename)
+		} else {
+			serviceFilename = ""
 		}
 	}
 
-	requiredBy := service.LookupAllStrv(quadlet.InstallGroup, "RequiredBy")
-	for _, requiredByUnit := range requiredBy {
-		// Only allow filenames, not paths
-		if !strings.Contains(requiredByUnit, "/") {
-			symlinks = append(symlinks, fmt.Sprintf("%s.requires/%s", requiredByUnit, service.Filename))
-		}
+	if serviceFilename != "" {
+		symlinks = append(symlinks, gatherDependentSymlinks(service, "WantedBy", "wants", serviceFilename)...)
+		symlinks = append(symlinks, gatherDependentSymlinks(service, "RequiredBy", "requires", serviceFilename)...)
+		symlinks = append(symlinks, gatherDependentSymlinks(service, "UpheldBy", "upholds", serviceFilename)...)
 	}
 
 	for _, symlinkRel := range symlinks {
-		target, err := filepath.Rel(path.Dir(symlinkRel), service.Filename)
+		target, err := filepath.Rel(filepath.Dir(symlinkRel), service.Filename)
 		if err != nil {
 			Logf("Can't create symlink %s: %s", symlinkRel, err)
 			continue
 		}
-		symlinkPath := path.Join(outputPath, symlinkRel)
+		symlinkPath := filepath.Join(outputPath, symlinkRel)
 
-		symlinkDir := path.Dir(symlinkPath)
+		symlinkDir := filepath.Dir(symlinkPath)
 		err = os.MkdirAll(symlinkDir, os.ModePerm)
 		if err != nil {
 			Logf("Can't create dir %s: %s", symlinkDir, err)
@@ -413,14 +401,14 @@ func isUnambiguousName(imageName string) bool {
 	}
 
 	// Otherwise we require a fully qualified name
-	firstSlash := strings.Index(imageName, "/")
-	if firstSlash == -1 {
+	before, _, ok := strings.Cut(imageName, "/")
+	if !ok {
 		// No domain or path, not fully qualified
 		return false
 	}
 
 	// What is before the first slash can be a domain or a path
-	domain := imageName[:firstSlash]
+	domain := before
 
 	// If its a domain (has dot or port or is "localhost") it is considered fq
 	if strings.ContainsAny(domain, ".:") || domain == "localhost" {
@@ -445,7 +433,7 @@ func warnIfAmbiguousName(unit *parser.UnitFile, group string) {
 	if !ok {
 		return
 	}
-	if strings.HasSuffix(imageName, ".image") {
+	if strings.HasSuffix(imageName, ".build") || strings.HasSuffix(imageName, ".image") {
 		return
 	}
 	if !isUnambiguousName(imageName) {
@@ -453,42 +441,100 @@ func warnIfAmbiguousName(unit *parser.UnitFile, group string) {
 	}
 }
 
-func generatePodsInfoMap(units []*parser.UnitFile) map[string]*quadlet.PodInfo {
-	podsInfoMap := make(map[string]*quadlet.PodInfo)
+// Warns if the unit has any properties defined in the Service group that are known to cause issues.
+// We want to warn instead of erroring to avoid breaking any existing users' units,
+// or to allow users to use these properties if they know what they are doing.
+// We implement this here instead of in quadlet.initServiceUnitFile to avoid
+// having to refactor a large amount of code in the generator just for a warning.
+func warnIfUnsupportedServiceKeys(unit *parser.UnitFile) {
+	for _, key := range quadlet.UnsupportedServiceKeys {
+		_, hasKey := unit.Lookup(quadlet.ServiceGroup, key)
+		if hasKey {
+			Logf("Warning: using key %s in the Service group is not supported - use at your own risk", key)
+		}
+	}
+}
+
+func generateUnitsInfoMap(units []*parser.UnitFile) map[string]*quadlet.UnitInfo {
+	unitsInfoMap := make(map[string]*quadlet.UnitInfo)
 	for _, unit := range units {
-		if !strings.HasSuffix(unit.Filename, ".pod") {
+		var serviceName string
+		var containers []string
+		var resourceName string
+		var err error
+
+		serviceName, err = quadlet.GetUnitServiceName(unit)
+		if err != nil {
+			Logf("Error obtaining service name: %v", err)
+		}
+
+		switch {
+		case strings.HasSuffix(unit.Filename, ".container"):
+			// Prefill resourceNames for .container files. This solves network reusing.
+			resourceName = quadlet.GetContainerResourceName(unit)
+		case strings.HasSuffix(unit.Filename, ".build"):
+			// Prefill resourceNames for .build files. This is significantly less complex than
+			// pre-computing all resourceNames for all Quadlet types (which is rather complex for a few
+			// types), but still breaks the dependency cycle between .volume and .build ([Volume] can
+			// have Image=some.build, and [Build] can have Volume=some.volume:/some-volume)
+			resourceName = quadlet.GetBuiltImageName(unit)
+		case strings.HasSuffix(unit.Filename, ".artifact"):
+			serviceName = quadlet.GetArtifactServiceName(unit)
+		case strings.HasSuffix(unit.Filename, ".pod"):
+			containers = make([]string, 0)
+			// Prefill resourceNames for .pod files.
+			// This is requires for referencing the pod from .container files
+			resourceName = quadlet.GetPodResourceName(unit)
+		case strings.HasSuffix(unit.Filename, ".volume"), strings.HasSuffix(unit.Filename, ".kube"), strings.HasSuffix(unit.Filename, ".network"), strings.HasSuffix(unit.Filename, ".image"):
+			// Do nothing for these case.
+		default:
+			Logf("Unsupported file type %q", unit.Filename)
 			continue
 		}
 
-		serviceName := quadlet.GetPodServiceName(unit)
-		podsInfoMap[unit.Filename] = &quadlet.PodInfo{
-			ServiceName: serviceName,
-			Containers:  make([]string, 0),
+		unitsInfoMap[unit.Filename] = &quadlet.UnitInfo{
+			ServiceName:       serviceName,
+			ContainersToStart: containers,
+			ResourceName:      resourceName,
 		}
 	}
 
-	return podsInfoMap
+	return unitsInfoMap
+}
+
+// quadletLogger implements the logiface.Logger interface using quadlet's custom logging
+type quadletLogger struct{}
+
+func (l quadletLogger) Errorf(format string, args ...any) {
+	Logf(format, args...)
+}
+
+func (l quadletLogger) Debugf(format string, args ...any) {
+	Debugf(format, args...)
 }
 
 func main() {
-	if err := process(); err != nil {
-		Logf("%s", err.Error())
+	// Initialize logiface with quadlet's custom logger
+	logiface.SetLogger(quadletLogger{})
+
+	if processErred := process(); processErred {
+		Logf("processing encountered some errors")
 		os.Exit(1)
 	}
 	os.Exit(0)
 }
 
-func process() error {
-	var prevError error
+func process() bool {
+	var processErred bool
 
-	prgname := path.Base(os.Args[0])
+	prgname := filepath.Base(os.Args[0])
 	isUserFlag = strings.Contains(prgname, "user")
 
 	flag.Parse()
 
 	if versionFlag {
 		fmt.Printf("%s\n", rawversion.RawVersion)
-		return prevError
+		return processErred
 	}
 
 	if verboseFlag || dryRunFlag {
@@ -500,15 +546,13 @@ func process() error {
 	}
 
 	reportError := func(err error) {
-		if prevError != nil {
-			err = fmt.Errorf("%s\n%s", prevError, err)
-		}
-		prevError = err
+		Logf("%s", err.Error())
+		processErred = true
 	}
 
 	if !dryRunFlag && flag.NArg() < 1 {
 		reportError(errors.New("missing output directory argument"))
-		return prevError
+		return processErred
 	}
 
 	var outputPath string
@@ -519,10 +563,10 @@ func process() error {
 		Debugf("Starting quadlet-generator, output to: %s", outputPath)
 	}
 
-	sourcePaths := getUnitDirs(isUserFlag)
+	sourcePathsMap := quadlet.GetUnitDirs(isUserFlag, true)
 
 	var units []*parser.UnitFile
-	for _, d := range sourcePaths {
+	for _, d := range sourcePathsMap {
 		if result, err := loadUnitsFromDir(d); err != nil {
 			reportError(err)
 		} else {
@@ -533,12 +577,18 @@ func process() error {
 	if len(units) == 0 {
 		// containers/podman/issues/17374: exit cleanly but log that we
 		// had nothing to do
-		Debugf("No files parsed from %s", sourcePaths)
-		return prevError
+		Debugf("No files parsed from %s", sourcePathsMap)
+		return processErred
 	}
 
+	instances, err := loadTemplateInstances(sourcePathsMap, units)
+	if err != nil {
+		reportError(err)
+	}
+	units = append(units, instances...)
+
 	for _, unit := range units {
-		if err := loadUnitDropins(unit, sourcePaths); err != nil {
+		if err := loadUnitDropins(unit, sourcePathsMap); err != nil {
 			reportError(err)
 		}
 	}
@@ -547,54 +597,61 @@ func process() error {
 		err := os.MkdirAll(outputPath, os.ModePerm)
 		if err != nil {
 			reportError(err)
-			return prevError
+			return processErred
 		}
 	}
 
 	// Sort unit files according to potential inter-dependencies, with Volume and Network units
 	// taking precedence over all others.
-	sort.Slice(units, func(i, j int) bool {
-		getOrder := func(i int) int {
-			ext := filepath.Ext(units[i].Filename)
-			order, ok := supportedExtensions[ext]
+	slices.SortFunc(units, func(a, b *parser.UnitFile) int {
+		getOrder := func(filename string) int {
+			ext := filepath.Ext(filename)
+			order, ok := quadlet.SupportedExtensions[ext]
 			if !ok {
 				return 0
 			}
 			return order
 		}
-		return getOrder(i) < getOrder(j)
+		return cmp.Compare(getOrder(a.Filename), getOrder(b.Filename))
 	})
 
 	// Generate the PodsInfoMap to allow containers to link to their pods and add themselves to the pod's containers list
-	podsInfoMap := generatePodsInfoMap(units)
-
-	// A map of network/volume unit file-names, against their calculated names, as needed by Podman.
-	var resourceNames = make(map[string]string)
+	unitsInfoMap := generateUnitsInfoMap(units)
 
 	for _, unit := range units {
 		var service *parser.UnitFile
-		var name string
-		var err error
+		var warnings, err error
+
+		warnIfUnsupportedServiceKeys(unit)
 
 		switch {
 		case strings.HasSuffix(unit.Filename, ".container"):
 			warnIfAmbiguousName(unit, quadlet.ContainerGroup)
-			service, err = quadlet.ConvertContainer(unit, resourceNames, isUserFlag, podsInfoMap)
+			service, warnings, err = quadlet.ConvertContainer(unit, unitsInfoMap, isUserFlag)
 		case strings.HasSuffix(unit.Filename, ".volume"):
 			warnIfAmbiguousName(unit, quadlet.VolumeGroup)
-			service, name, err = quadlet.ConvertVolume(unit, unit.Filename, resourceNames)
+			service, warnings, err = quadlet.ConvertVolume(unit, unitsInfoMap, isUserFlag)
 		case strings.HasSuffix(unit.Filename, ".kube"):
-			service, err = quadlet.ConvertKube(unit, resourceNames, isUserFlag)
+			service, err = quadlet.ConvertKube(unit, unitsInfoMap, isUserFlag)
 		case strings.HasSuffix(unit.Filename, ".network"):
-			service, name, err = quadlet.ConvertNetwork(unit, unit.Filename)
+			service, warnings, err = quadlet.ConvertNetwork(unit, unitsInfoMap, isUserFlag)
 		case strings.HasSuffix(unit.Filename, ".image"):
 			warnIfAmbiguousName(unit, quadlet.ImageGroup)
-			service, name, err = quadlet.ConvertImage(unit)
+			service, err = quadlet.ConvertImage(unit, unitsInfoMap, isUserFlag)
+		case strings.HasSuffix(unit.Filename, ".build"):
+			service, warnings, err = quadlet.ConvertBuild(unit, unitsInfoMap, isUserFlag)
+		case strings.HasSuffix(unit.Filename, ".artifact"):
+			warnIfAmbiguousName(unit, quadlet.ArtifactGroup)
+			service, err = quadlet.ConvertArtifact(unit, unitsInfoMap, isUserFlag)
 		case strings.HasSuffix(unit.Filename, ".pod"):
-			service, err = quadlet.ConvertPod(unit, unit.Filename, podsInfoMap, resourceNames)
+			service, warnings, err = quadlet.ConvertPod(unit, unitsInfoMap, isUserFlag)
 		default:
 			Logf("Unsupported file type %q", unit.Filename)
 			continue
+		}
+
+		if warnings != nil {
+			Logf("%s", warnings.Error())
 		}
 
 		if err != nil {
@@ -602,10 +659,7 @@ func process() error {
 			continue
 		}
 
-		if name != "" {
-			resourceNames[unit.Filename] = name
-		}
-		service.Path = path.Join(outputPath, service.Filename)
+		service.Path = filepath.Join(outputPath, service.Filename)
 
 		if dryRunFlag {
 			data, err := service.ToString()
@@ -621,7 +675,7 @@ func process() error {
 		}
 		enableServiceFile(outputPath, service)
 	}
-	return prevError
+	return processErred
 }
 
 func init() {

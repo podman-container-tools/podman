@@ -1,20 +1,22 @@
+//go:build linux || freebsd
+
 package integration
 
 import (
-	"encoding/json"
-
-	"github.com/containers/podman/v4/libpod/define"
-	. "github.com/containers/podman/v4/test/utils"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	. "go.podman.io/podman/v6/test/utils"
 )
 
 var _ = Describe("Podman pod inspect", func() {
-
 	It("podman inspect bogus pod", func() {
 		session := podmanTest.Podman([]string{"pod", "inspect", "foobar"})
 		session.WaitWithDefaultTimeout()
-		Expect(session).Should(ExitWithError())
+		expect := "no such pod foobar"
+		if IsRemote() {
+			expect = `no such pod "foobar"`
+		}
+		Expect(session).Should(ExitWithError(125, expect))
 	})
 
 	It("podman inspect a pod", func() {
@@ -69,9 +71,7 @@ var _ = Describe("Podman pod inspect", func() {
 		inspectOut.WaitWithDefaultTimeout()
 		Expect(inspectOut).Should(ExitCleanly())
 
-		inspectJSON := new(define.InspectPodData)
-		err := json.Unmarshal(inspectOut.Out.Contents(), inspectJSON)
-		Expect(err).ToNot(HaveOccurred())
+		inspectJSON := inspectOut.InspectPodToJSON()
 		Expect(inspectJSON.InfraConfig).To(Not(BeNil()))
 		Expect(inspectJSON.InfraConfig.PortBindings["80/tcp"]).To(HaveLen(1))
 		Expect(inspectJSON.InfraConfig.PortBindings["80/tcp"][0]).To(HaveField("HostPort", "8383"))
@@ -94,6 +94,20 @@ var _ = Describe("Podman pod inspect", func() {
 		Expect(inspectOut).Should(ExitCleanly())
 
 		Expect(inspectOut.OutputToString()).To(ContainSubstring(macAddr))
+	})
+
+	It("podman pod inspect output devices", func() {
+		SkipIfRootless("Devices are bind-mounted in rootless mode and are not populated in pod inspect Devices")
+
+		podName := "testPod"
+		podmanTest.PodmanExitCleanly("pod", "create", "--device", "/dev/null:/dev/bar", "--name", podName)
+
+		inspectOut := podmanTest.PodmanExitCleanly("pod", "inspect", podName)
+
+		inspectJSON := inspectOut.InspectPodToJSON()
+		Expect(inspectJSON.Devices).To(HaveLen(1))
+		Expect(inspectJSON.Devices[0].PathOnHost).To(Equal("/dev/null"))
+		Expect(inspectJSON.Devices[0].PathInContainer).To(Equal("/dev/bar"))
 	})
 
 	It("podman inspect two pods", func() {

@@ -9,14 +9,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path"
 	"path/filepath"
 	"time"
 
-	"github.com/containers/podman/v4/pkg/util"
-	"github.com/containers/storage/pkg/lockfile"
 	"github.com/nxadm/tail"
 	"github.com/sirupsen/logrus"
+	"go.podman.io/podman/v6/pkg/util"
+	"go.podman.io/storage/pkg/lockfile"
 	"golang.org/x/sys/unix"
 )
 
@@ -29,12 +28,12 @@ type EventLogFile struct {
 // newLogFileEventer creates a new EventLogFile eventer
 func newLogFileEventer(options EventerOptions) (*EventLogFile, error) {
 	// Create events log dir
-	if err := os.MkdirAll(filepath.Dir(options.LogFilePath), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(options.LogFilePath), 0o700); err != nil {
 		return nil, fmt.Errorf("creating events dirs: %w", err)
 	}
 	// We have to make sure the file is created otherwise reading events will hang.
 	// https://github.com/containers/podman/issues/15688
-	fd, err := os.OpenFile(options.LogFilePath, os.O_RDONLY|os.O_CREATE, 0700)
+	fd, err := os.OpenFile(options.LogFilePath, os.O_RDONLY|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create event log file: %w", err)
 	}
@@ -64,10 +63,11 @@ func (e EventLogFile) Write(ee Event) error {
 }
 
 func (e EventLogFile) writeString(s string) error {
-	f, err := os.OpenFile(e.options.LogFilePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0700)
+	f, err := os.OpenFile(e.options.LogFilePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o700)
 	if err != nil {
 		return err
 	}
+	defer f.Close()
 	return writeToFile(s, f)
 }
 
@@ -76,56 +76,75 @@ func writeToFile(s string, f *os.File) error {
 	return err
 }
 
-func (e EventLogFile) getTail(options ReadOptions) (*tail.Tail, error) {
+func (e EventLogFile) getTail(options ReadOptions, untilInPast bool) (*tail.Tail, error) {
 	seek := tail.SeekInfo{Offset: 0, Whence: io.SeekEnd}
-	if options.FromStart || !options.Stream {
+	// When the until boundary is already in the past, no future event can fall
+	// before it, so there is nothing to follow: read the existing events from
+	// the start of the file and stop at EOF.
+	if options.FromStart || !options.Stream || untilInPast {
 		seek.Whence = 0
 	}
-	stream := options.Stream
+	stream := options.Stream && !untilInPast
 	return tail.TailFile(e.options.LogFilePath, tail.Config{ReOpen: stream, Follow: stream, Location: &seek, Logger: tail.DiscardingLogger, Poll: true})
 }
 
 func (e EventLogFile) readRotateEvent(event *Event) (begin bool, end bool, err error) {
 	if event.Status != Rotate {
-		return
+		return begin, end, err
 	}
 	if event.Details.Attributes == nil {
 		// may be an old event before storing attributes in the rotate event
-		return
+		return begin, end, err
 	}
 	switch event.Details.Attributes[rotateEventAttribute] {
 	case rotateEventBegin:
 		begin = true
-		return
+		return begin, end, err
 	case rotateEventEnd:
 		end = true
-		return
+		return begin, end, err
 	default:
 		err = fmt.Errorf("unknown rotate-event attribute %q", event.Details.Attributes[rotateEventAttribute])
-		return
+		return begin, end, err
 	}
 }
 
 // Reads from the log file
 func (e EventLogFile) Read(ctx context.Context, options ReadOptions) error {
-	defer close(options.EventChannel)
 	filterMap, err := generateEventFilters(options.Filters, options.Since, options.Until)
 	if err != nil {
 		return fmt.Errorf("failed to parse event filters: %w", err)
 	}
-	t, err := e.getTail(options)
-	if err != nil {
-		return err
-	}
+	var untilTime time.Time
 	if len(options.Until) > 0 {
-		untilTime, err := util.ParseInputTime(options.Until, false)
+		untilTime, err = util.ParseInputTime(options.Until, false)
 		if err != nil {
 			return err
 		}
+	}
+	// Classify the until boundary relative to now:
+	//   - untilInPast:   getTail returns a non-following tail that reads the
+	//     existing events and stops at EOF.
+	//   - untilInFuture: stop tailing once untilTime is reached (below).
+	// Both are false when no --until was given (untilTime is the zero value),
+	// which is why neither path can be driven by a single !untilInPast check.
+	untilInPast := !untilTime.IsZero() && time.Until(untilTime) <= 0
+	untilInFuture := !untilTime.IsZero() && !untilInPast
+	t, err := e.getTail(options, untilInPast)
+	if err != nil {
+		return err
+	}
+	if untilInFuture {
 		go func() {
-			time.Sleep(time.Until(untilTime))
-			if err := t.Stop(); err != nil {
-				logrus.Errorf("Stopping logger: %v", err)
+			timer := time.NewTimer(time.Until(untilTime))
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+				if err := t.Stop(); err != nil {
+					logrus.Errorf("Stopping logger: %v", err)
+				}
+			case <-ctx.Done():
+				return
 			}
 		}()
 	}
@@ -148,56 +167,65 @@ func (e EventLogFile) Read(ctx context.Context, options ReadOptions) error {
 		return err
 	}
 
-	var line *tail.Line
-	var ok bool
-	var skipRotate bool
-	for {
-		select {
-		case <-ctx.Done():
-			// the consumer has cancelled
-			t.Kill(errors.New("hangup by client"))
-			return nil
-		case line, ok = <-t.Lines:
-			if !ok {
-				// channel was closed
-				return nil
+	go func() {
+		defer close(options.EventChannel)
+		var line *tail.Line
+		var ok bool
+		var skipRotate bool
+		for {
+			select {
+			case <-ctx.Done():
+				// the consumer has cancelled
+				t.Kill(errors.New("hangup by client"))
+				return
+			case line, ok = <-t.Lines:
+				if !ok {
+					// channel was closed
+					return
+				}
+				// fallthrough
 			}
-			// fallthrough
-		}
 
-		event, err := newEventFromJSONString(line.Text)
-		if err != nil {
-			return err
-		}
-		switch event.Type {
-		case Image, Volume, Pod, Container, Network:
-			//	no-op
-		case System:
-			begin, end, err := e.readRotateEvent(event)
+			event, err := newEventFromJSONString(line.Text)
 			if err != nil {
-				return err
+				err := fmt.Errorf("event type is not valid in %s", e.options.LogFilePath)
+				options.EventChannel <- ReadResult{Error: err}
+				continue
 			}
-			if begin && event.Time.After(readTime) {
-				// If the rotation event happened _after_ we
-				// started reading, we need to ignore/skip
-				// subsequent event until the end of the
-				// rotation.
-				skipRotate = true
-				logrus.Debugf("Skipping already read events after log-file rotation: %v", event)
-			} else if end {
-				// This rotate event
-				skipRotate = false
+			switch event.Type {
+			case Image, Volume, Pod, Container, Network, Secret, Artifact:
+				//	no-op
+			case System:
+				begin, end, err := e.readRotateEvent(event)
+				if err != nil {
+					options.EventChannel <- ReadResult{Error: err}
+					continue
+				}
+				if begin && event.Time.After(readTime) {
+					// If the rotation event happened _after_ we
+					// started reading, we need to ignore/skip
+					// subsequent event until the end of the
+					// rotation.
+					skipRotate = true
+					logrus.Debugf("Skipping already read events after log-file rotation: %v", event)
+				} else if end {
+					// This rotate event
+					skipRotate = false
+				}
+			default:
+				err := fmt.Errorf("event type %s is not valid in %s", event.Type.String(), e.options.LogFilePath)
+				options.EventChannel <- ReadResult{Error: err}
+				continue
 			}
-		default:
-			return fmt.Errorf("event type %s is not valid in %s", event.Type.String(), e.options.LogFilePath)
+			if skipRotate {
+				continue
+			}
+			if applyFilters(event, filterMap) {
+				options.EventChannel <- ReadResult{Event: event}
+			}
 		}
-		if skipRotate {
-			continue
-		}
-		if applyFilters(event, filterMap) {
-			options.EventChannel <- event
-		}
-	}
+	}()
+	return nil
 }
 
 // String returns a string representation of the logger
@@ -253,8 +281,10 @@ func logNeedsRotation(logfile string, content string, limit uint64) (bool, error
 		}
 		return false, err
 	}
-	var filesize = uint64(file.Size())
-	var contentsize = uint64(len([]rune(content)))
+	filesize := uint64(file.Size())
+	// writeToFile appends a trailing newline, so include that byte in the
+	// size estimate to keep the comparison consistent with file.Size().
+	contentsize := uint64(len(content)) + 1
 	if filesize+contentsize < limit {
 		return false, nil
 	}
@@ -278,7 +308,7 @@ func truncate(filePath string) error {
 	size := origFinfo.Size()
 	threshold := size / 2
 
-	tmp, err := os.CreateTemp(path.Dir(filePath), "")
+	tmp, err := os.CreateTemp(filepath.Dir(filePath), "")
 	if err != nil {
 		// Retry in /tmp in case creating a tmp file in the same
 		// directory has failed.

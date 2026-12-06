@@ -5,12 +5,14 @@ package machine
 import (
 	"os"
 
-	"github.com/containers/common/pkg/report"
-	"github.com/containers/podman/v4/cmd/podman/common"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/cmd/podman/utils"
-	"github.com/containers/podman/v4/pkg/machine"
 	"github.com/spf13/cobra"
+	"go.podman.io/common/pkg/report"
+	"go.podman.io/podman/v6/cmd/podman/common"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/cmd/podman/utils"
+	"go.podman.io/podman/v6/pkg/machine"
+	"go.podman.io/podman/v6/pkg/machine/env"
+	"go.podman.io/podman/v6/pkg/machine/shim"
 )
 
 var (
@@ -21,7 +23,7 @@ var (
 		PersistentPreRunE: machinePreRunE,
 		RunE:              inspect,
 		Example:           `podman machine inspect myvm`,
-		ValidArgsFunction: autocompleteMachine,
+		ValidArgsFunction: AutocompleteMachine,
 	}
 	inspectFlag = inspectFlagType{}
 )
@@ -43,26 +45,57 @@ func init() {
 }
 
 func inspect(cmd *cobra.Command, args []string) error {
-	var (
-		errs utils.OutputErrors
-	)
+	var errs utils.OutputErrors
 	if len(args) < 1 {
 		args = append(args, defaultMachineName)
 	}
-	vms := make([]machine.InspectInfo, 0, len(args))
 
-	for _, vmName := range args {
-		vm, err := provider.LoadVMByName(vmName)
+	vms := make([]machine.InspectInfo, 0, len(args))
+	for _, name := range args {
+		mc, vmProvider, err := shim.VMExists(name)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		ii, err := vm.Inspect()
+
+		dirs, err := env.GetMachineDirs(vmProvider.VMType())
 		if err != nil {
-			errs = append(errs, err)
-			continue
+			return err
 		}
-		vms = append(vms, *ii)
+
+		state, err := vmProvider.State(mc, false)
+		if err != nil {
+			return err
+		}
+
+		podmanSocket, podmanPipe, err := mc.ConnectionInfo(vmProvider.VMType())
+		if err != nil {
+			return err
+		}
+
+		rosetta, err := vmProvider.GetRosetta(mc)
+		if err != nil {
+			return err
+		}
+
+		ii := machine.InspectInfo{
+			ConfigDir: *dirs.ConfigDir,
+			ConnectionInfo: machine.ConnectionConfig{
+				PodmanSocket: podmanSocket,
+				PodmanPipe:   podmanPipe,
+			},
+			Created:            mc.Created,
+			LastUp:             mc.LastUp,
+			Name:               mc.Name,
+			Resources:          mc.Resources,
+			SSHConfig:          mc.SSH,
+			State:              state,
+			UserModeNetworking: vmProvider.UserModeNetworkEnabled(mc),
+			Rootful:            mc.HostUser.Rootful,
+			Rosetta:            rosetta,
+		}
+
+		vms = append(vms, ii)
 	}
 
 	switch {

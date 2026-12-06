@@ -1,9 +1,9 @@
 package volumes
 
 import (
-	"github.com/containers/podman/v4/cmd/podman/common"
-	"github.com/containers/podman/v4/cmd/podman/registry"
 	"github.com/spf13/cobra"
+	"go.podman.io/podman/v6/cmd/podman/common"
+	"go.podman.io/podman/v6/cmd/podman/registry"
 )
 
 var (
@@ -27,7 +27,7 @@ func init() {
 }
 
 func volumeExists(cmd *cobra.Command, args []string) error {
-	response, err := registry.ContainerEngine().VolumeExists(registry.GetContext(), args[0])
+	response, err := registry.ContainerEngine().VolumeExists(cmd.Context(), args[0])
 	if err != nil {
 		return err
 	}

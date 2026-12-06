@@ -4,8 +4,8 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/containers/podman/v4/pkg/bindings"
-	"github.com/containers/storage/pkg/archive"
+	"go.podman.io/podman/v6/pkg/bindings"
+	"go.podman.io/storage/pkg/archive"
 )
 
 // Diff provides the changes between two container layers

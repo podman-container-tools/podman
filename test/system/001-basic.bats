@@ -14,7 +14,6 @@ function setup() {
 
 #### DO NOT ADD ANY TESTS HERE! ADD NEW TESTS AT BOTTOM!
 
-# bats test_tags=distro-integration
 @test "podman version emits reasonable output" {
     run_podman version
 
@@ -37,7 +36,6 @@ function setup() {
     is "$output" "podman.*version \+"               "'Version line' in output"
 }
 
-# bats test_tags=distro-integration
 @test "podman info" {
     # These will be displayed on the test output stream, offering an
     # at-a-glance overview of important system configuration details
@@ -45,6 +43,7 @@ function setup() {
         'Arch:{{.Host.Arch}}'
         'OS:{{.Host.Distribution.Distribution}}{{.Host.Distribution.Version}}'
         'Runtime:{{.Host.OCIRuntime.Name}}'
+        'Conmon:{{.Host.Conmon.Path}}'
         'Rootless:{{.Host.Security.Rootless}}'
         'Events:{{.Host.EventLogger}}'
         'Logdriver:{{.Host.LogDriver}}'
@@ -62,17 +61,20 @@ function setup() {
     if ! is_remote; then
         skip "only applicable on podman-remote"
     fi
+
     # All we care about here is that the command passes
     run_podman --context=default version
 
-    # This one must fail
-    PODMAN=${PODMAN%%--url*} run_podman 125 --context=swarm version
-    is "$output" \
-       "Error: read cli flags: connection \"swarm\" not found" \
-       "--context=swarm should fail"
+    (
+      unset REMOTESYSTEM_TRANSPORT
+      # This one must fail
+      PODMAN=${PODMAN%%--url*} run_podman 125 --context=swarm version
+      is "$output" \
+         "Error: read cli flags: connection \"swarm\" not found" \
+         "--context=swarm should fail"
+    )
 }
 
-# bats test_tags=distro-integration
 @test "podman can pull an image" {
     run_podman rmi -a -f
 
@@ -138,24 +140,24 @@ See 'podman version --help'" "podman version --remote"
 
     # By default, podman should include '--remote' in its help output
     run_podman --help
-    assert "$output" =~ " --remote " "podman --help includes the --remote option"
+    assert "$output" =~ "--remote" "podman --help includes the --remote option"
 
     # When it detects CONTAINER_HOST or _CONNECTION, --remote is not an option
     CONTAINER_HOST=foobar run_podman --help
-    assert "$output" !~ " --remote " \
+    assert "$output" !~ "--remote" \
            "podman --help, with CONTAINER_HOST set, should not show --remote"
 
     CONTAINER_CONNECTION=foobar run_podman --help
-    assert "$output" !~ " --remote " \
+    assert "$output" !~ "--remote" \
            "podman --help, with CONTAINER_CONNECTION set, should not show --remote"
 
     # When it detects --url or --connection, --remote is not an option
     run_podman --url foobar --help
-    assert "$output" !~ " --remote " \
+    assert "$output" !~ "--remote" \
            "podman --help, with --url set, should not show --remote"
 
     run_podman --connection foobar --help
-    assert "$output" !~ " --remote " \
+    assert "$output" !~ "--remote" \
            "podman --help, with --connection set, should not show --remote"
 }
 
@@ -195,10 +197,10 @@ See 'podman version --help'" "podman version --remote"
 }
 
 @test "podman --log-level recognizes log levels" {
-    run_podman 1 --log-level=telepathic info
+    run_podman 1 --log-level=telepathic version
     is "$output" 'Log Level "telepathic" is not supported.*'
 
-    run_podman --log-level=trace   info
+    run_podman --log-level=trace   version
     if ! is_remote; then
         # podman-remote does not do any trace logging
         assert "$output" =~ " level=trace " "log-level=trace"
@@ -207,33 +209,36 @@ See 'podman version --help'" "podman version --remote"
     assert "$output" =~ " level=info "  "log-level=trace includes info"
     assert "$output" !~ " level=warn"   "log-level=trace does not show warn"
 
-    run_podman --log-level=debug   info
+    run_podman --log-level=debug   version
     assert "$output" !~ " level=trace " "log-level=debug does not show trace"
     assert "$output" =~ " level=debug " "log-level=debug"
     assert "$output" =~ " level=info "  "log-level=debug includes info"
     assert "$output" !~ " level=warn"   "log-level=debug does not show warn"
 
-    run_podman --log-level=info    info
+    run_podman --log-level=info    version
     assert "$output" !~ " level=trace " "log-level=info does not show trace"
     assert "$output" !~ " level=debug " "log-level=info does not show debug"
     assert "$output" =~ " level=info "  "log-level=info"
 
-    run_podman --log-level=warn    info
+    run_podman --log-level=warn    version
     assert "$output" !~ " level=" "log-level=warn shows no logs at all"
 
-    run_podman --log-level=warning info
+    run_podman --log-level=warning version
     assert "$output" !~ " level=" "log-level=warning shows no logs at all"
 
-    run_podman --log-level=error   info
+    run_podman --log-level=error   version
     assert "$output" !~ " level=" "log-level=error shows no logs at all"
 
     # docker compat
-    run_podman --debug   info
+    run_podman --debug   version
     assert "$output" =~ " level=debug " "podman --debug gives debug output"
-    run_podman -D        info
+    run_podman -D        version
     assert "$output" =~ " level=debug " "podman -D gives debug output"
 
-    run_podman 1 --debug --log-level=panic info
+    run_podman 1 --debug --log-level=warn version
+    is "$output" "Setting --log-level and --debug is not allowed"
+
+    run_podman 1 --debug --log-level=panic version
     is "$output" "Setting --log-level and --debug is not allowed"
 }
 
@@ -277,7 +282,16 @@ run_podman --noout system connection ls
     run_podman --log-level=debug run --rm $IMAGE true
     is "$output" ".*Shutting down engines.*"
     run_podman 125 --log-level=debug run dockah://rien.de/rien:latest
-    is "${lines[-1]}" ".*Shutting down engines"
+    is "$output" ".*Shutting down engines.*"
+}
+
+@test "release" {
+  [[ "${RELEASE_TESTING:-false}" == "true" ]] || \
+    skip "Release testing may be enabled by setting \$RELEASE_TESTING = 'true'."
+
+  run_podman --version
+
+  assert "$output" "!~" "dev" "The Podman version string does not mention 'dev'."
 }
 
 # vim: filetype=sh

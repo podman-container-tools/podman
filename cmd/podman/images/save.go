@@ -1,26 +1,23 @@
 package images
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
-	"github.com/containers/common/pkg/completion"
-	"github.com/containers/podman/v4/cmd/podman/common"
-	"github.com/containers/podman/v4/cmd/podman/parse"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/libpod/define"
-	"github.com/containers/podman/v4/pkg/domain/entities"
 	"github.com/spf13/cobra"
-	"golang.org/x/exp/slices"
+	"go.podman.io/common/pkg/completion"
+	"go.podman.io/podman/v6/cmd/podman/common"
+	"go.podman.io/podman/v6/cmd/podman/parse"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/libpod/define"
+	"go.podman.io/podman/v6/pkg/domain/entities"
 	"golang.org/x/term"
 )
 
-var (
-	containerConfig = registry.PodmanConfig()
-)
+var containerConfig = registry.PodmanConfig()
 
 var (
 	saveDescription = `Save an image to docker-archive or oci-archive on the local machine. Default is docker-archive.`
@@ -45,8 +42,8 @@ var (
 		},
 		ValidArgsFunction: common.AutocompleteImages,
 		Example: `podman save --quiet -o myimage.tar imageID
-  podman save --format docker-dir -o ubuntu-dir ubuntu
-  podman save > alpine-all.tar alpine:latest`,
+podman save --format docker-dir -o ubuntu-dir ubuntu
+podman save > alpine-all.tar alpine:latest`,
 	}
 
 	imageSaveCommand = &cobra.Command{
@@ -57,14 +54,12 @@ var (
 		RunE:              saveCommand.RunE,
 		ValidArgsFunction: saveCommand.ValidArgsFunction,
 		Example: `podman image save --quiet -o myimage.tar imageID
-  podman image save --format docker-dir -o ubuntu-dir ubuntu
-  podman image save > alpine-all.tar alpine:latest`,
+podman image save --format docker-dir -o ubuntu-dir ubuntu
+podman image save > alpine-all.tar alpine:latest`,
 	}
 )
 
-var (
-	saveOpts entities.ImageSaveOptions
-)
+var saveOpts entities.ImageSaveOptions
 
 func init() {
 	registry.Commands = append(registry.Commands, registry.CliCommand{
@@ -141,7 +136,7 @@ func save(cmd *cobra.Command, args []string) (finalErr error) {
 		tags = args[1:]
 	}
 
-	err := registry.ImageEngine().Save(context.Background(), args[0], tags, saveOpts)
+	err := registry.ImageEngine().Save(cmd.Context(), args[0], tags, saveOpts)
 	if err == nil {
 		succeeded = true
 	}

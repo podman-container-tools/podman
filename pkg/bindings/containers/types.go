@@ -4,7 +4,7 @@ import (
 	"bufio"
 	"io"
 
-	"github.com/containers/podman/v4/libpod/define"
+	"go.podman.io/podman/v6/libpod/define"
 )
 
 // LogOptions describe finer control of log content or
@@ -27,16 +27,17 @@ type LogOptions struct {
 //
 //go:generate go run ../generator/generator.go CommitOptions
 type CommitOptions struct {
-	Author  *string
-	Changes []string
-	Config  *io.Reader `schema:"-"`
-	Comment *string
-	Format  *string
-	Pause   *bool
-	Stream  *bool
-	Squash  *bool
-	Repo    *string
-	Tag     *string
+	Author         *string
+	Changes        []string
+	Config         *io.Reader `schema:"-"`
+	Comment        *string
+	Format         *string
+	IncludeVolumes *bool `schema:"includeVolumes"`
+	Pause          *bool
+	Stream         *bool
+	Squash         *bool
+	Repo           *string
+	Tag            *string
 }
 
 // AttachOptions are optional options for attaching to containers
@@ -83,6 +84,7 @@ type RestoreOptions struct {
 	Keep           *bool
 	Name           *string
 	TCPEstablished *bool
+	TCPClose       *bool
 	Pod            *string
 	PrintStats     *bool
 	PublishPorts   []string
@@ -114,8 +116,7 @@ type ExecInspectOptions struct{}
 // exec sessions
 //
 //go:generate go run ../generator/generator.go ExecStartOptions
-type ExecStartOptions struct {
-}
+type ExecStartOptions struct{}
 
 // HealthCheckOptions are optional options for checking
 // the health of a container
@@ -238,6 +239,7 @@ type WaitOptions struct {
 	// Time interval to wait before polling for completion.
 	Interval *string
 	// Container status to wait on.
+	//
 	// Deprecated: use Conditions instead.
 	Condition []define.ContainerStatus
 }
@@ -292,6 +294,11 @@ type ResizeExecTTYOptions struct {
 	Width  *int
 }
 
+// ExecKillOptions are optional options for signalling an exec session.
+//
+//go:generate go run ../generator/generator.go ExecKillOptions
+type ExecKillOptions struct{}
+
 // ExecStartAndAttachOptions are optional options for resizing
 // container ExecTTYs
 //
@@ -341,4 +348,37 @@ type CopyOptions struct {
 //go:generate go run ../generator/generator.go ExecRemoveOptions
 type ExecRemoveOptions struct {
 	Force *bool
+}
+
+// CloneOptions are optional options for cloning a container.
+//
+//go:generate go run ../generator/generator.go CloneOptions
+type CloneOptions struct {
+	// Name of the new container
+	Name *string
+	// Image used by the new container instead of the original image
+	Image *string
+	// Pod to create the new container in
+	Pod *string
+	// Destroy removes the original container after cloning it
+	Destroy *bool
+	// Force removes the original container even if it is running, requires Destroy
+	Force *bool
+	// Run starts the new container
+	Run *bool
+
+	BlkIOWeight       *string
+	BlkIOWeightDevice []string
+	CPUPeriod         *uint64
+	CPUQuota          *int64
+	CPUShares         *uint64
+	CPUs              *float64
+	CPUSetCPUs        *string
+	CPUSetMems        *string
+	DeviceReadBPs     []string
+	DeviceWriteBPs    []string
+	Memory            *string
+	MemoryReservation *string
+	MemorySwap        *string
+	MemorySwappiness  *int64
 }

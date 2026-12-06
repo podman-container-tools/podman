@@ -1,15 +1,42 @@
+//go:build !remote
+
 package compat
 
 import (
-	"fmt"
-	"net/http"
 	"time"
 
-	"github.com/containers/podman/v4/pkg/api/handlers/utils"
+	"github.com/moby/moby/api/types/container"
+	"go.podman.io/podman/v6/libpod"
+	"go.podman.io/podman/v6/libpod/define"
 )
 
-const DefaultStatsPeriod = 5 * time.Second
+func getPreCPUStats(stats *define.ContainerStats) (CPUStats, error) {
+	return CPUStats{
+		CPUUsage: container.CPUUsage{
+			TotalUsage: stats.CPUNano,
+		},
+		CPU:            stats.CPU,
+		OnlineCPUs:     0,
+		ThrottlingData: container.ThrottlingData{},
+	}, nil
+}
 
-func StatsContainer(w http.ResponseWriter, r *http.Request) {
-	utils.Error(w, http.StatusBadRequest, fmt.Errorf("compat.StatsContainer not supported on FreeBSD"))
+func statsContainerJSON(_ *libpod.Container, stats *define.ContainerStats, preCPUStats CPUStats, onlineCPUs int) (StatsJSON, error) {
+	return StatsJSON{
+		Stats: Stats{
+			Read: time.Now(),
+			CPUStats: CPUStats{
+				CPUUsage: container.CPUUsage{
+					TotalUsage: stats.CPUNano,
+				},
+				CPU:            stats.CPU,
+				OnlineCPUs:     uint32(onlineCPUs),
+				ThrottlingData: container.ThrottlingData{},
+			},
+			PreCPUStats: preCPUStats,
+			MemoryStats: container.MemoryStats{},
+		},
+		Name: stats.Name,
+		ID:   stats.ContainerID,
+	}, nil
 }

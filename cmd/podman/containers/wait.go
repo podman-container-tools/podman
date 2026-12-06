@@ -1,18 +1,17 @@
 package containers
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"time"
 
-	"github.com/containers/common/pkg/completion"
-	"github.com/containers/podman/v4/cmd/podman/common"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/cmd/podman/utils"
-	"github.com/containers/podman/v4/cmd/podman/validate"
-	"github.com/containers/podman/v4/pkg/domain/entities"
 	"github.com/spf13/cobra"
+	"go.podman.io/common/pkg/completion"
+	"go.podman.io/podman/v6/cmd/podman/common"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/cmd/podman/utils"
+	"go.podman.io/podman/v6/cmd/podman/validate"
+	"go.podman.io/podman/v6/pkg/domain/entities"
 )
 
 var (
@@ -25,7 +24,7 @@ var (
 		RunE:              wait,
 		ValidArgsFunction: common.AutocompleteContainers,
 		Example: `podman wait --interval 5s ctrID
-  podman wait ctrID1 ctrID2`,
+podman wait ctrID1 ctrID2`,
 	}
 
 	containerWaitCommand = &cobra.Command{
@@ -35,7 +34,7 @@ var (
 		RunE:              waitCommand.RunE,
 		ValidArgsFunction: waitCommand.ValidArgsFunction,
 		Example: `podman container wait --interval 5s ctrID
-  podman container wait ctrID1 ctrID2`,
+podman container wait ctrID1 ctrID2`,
 	}
 )
 
@@ -56,6 +55,9 @@ func waitFlags(cmd *cobra.Command) {
 	conditionFlagName := "condition"
 	flags.StringSliceVar(&waitOptions.Conditions, conditionFlagName, []string{}, "Condition to wait on")
 	_ = cmd.RegisterFlagCompletionFunc(conditionFlagName, common.AutocompleteWaitCondition)
+
+	waitExitFirst := "exit-first-match"
+	flags.BoolVar(&waitOptions.ExitFirstMatch, waitExitFirst, false, "Wait for exit of first container which matches conditions, ignore other ones")
 }
 
 func init() {
@@ -93,7 +95,7 @@ func wait(cmd *cobra.Command, args []string) error {
 		return errors.New("--latest and containers cannot be used together")
 	}
 
-	responses, err := registry.ContainerEngine().ContainerWait(context.Background(), args, waitOptions)
+	responses, err := registry.ContainerEngine().ContainerWait(cmd.Context(), args, waitOptions)
 	if err != nil {
 		return err
 	}

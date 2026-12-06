@@ -1,6 +1,6 @@
 package entities
 
-import "github.com/containers/image/v5/types"
+import "go.podman.io/image/v5/types"
 
 // AutoUpdateOptions are the options for running auto-update.
 type AutoUpdateOptions struct {
@@ -10,6 +10,8 @@ type AutoUpdateOptions struct {
 	// pending, it will be indicated in the Updated field of
 	// AutoUpdateReport.
 	DryRun bool
+	// Filters select containers to consider for auto updates.
+	Filters map[string][]string
 	// If restarting the service with the new image failed, restart it
 	// another time with the previous image.
 	Rollback bool

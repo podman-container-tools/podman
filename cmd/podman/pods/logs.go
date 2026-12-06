@@ -5,14 +5,14 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/containers/common/pkg/completion"
-	"github.com/containers/podman/v4/cmd/podman/common"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/cmd/podman/validate"
-	"github.com/containers/podman/v4/libpod/define"
-	"github.com/containers/podman/v4/pkg/domain/entities"
-	"github.com/containers/podman/v4/pkg/util"
 	"github.com/spf13/cobra"
+	"go.podman.io/common/pkg/completion"
+	"go.podman.io/podman/v6/cmd/podman/common"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/cmd/podman/validate"
+	"go.podman.io/podman/v6/libpod/define"
+	"go.podman.io/podman/v6/pkg/domain/entities"
+	"go.podman.io/podman/v6/pkg/util"
 )
 
 // logsOptionsWrapper wraps entities.LogsOptions and prevents leaking
@@ -49,14 +49,20 @@ var (
 		RunE:              logs,
 		ValidArgsFunction: common.AutocompletePods,
 		Example: `podman pod logs podID
-		podman pod logs -c ctrname podName
-		podman pod logs --tail 2 mywebserver
-		podman pod logs --follow=true --since 10m podID
-		podman pod logs mywebserver`,
+podman pod logs -c ctrname podName
+podman pod logs --tail 2 mywebserver
+podman pod logs --follow=true --since 10m podID
+podman pod logs mywebserver`,
 	}
 )
 
 func init() {
+	if registry.IsRemote() {
+		podLogsCommand.Example = `podman pod logs -c ctrname podName
+podman pod logs -c ctrname --tail 2 mywebserver
+podman pod logs -c ctrname --follow=true --since 10m podID`
+	}
+
 	// pod logs
 	registry.Commands = append(registry.Commands, registry.CliCommand{
 		Command: podLogsCommand,
@@ -73,7 +79,7 @@ func logsFlags(cmd *cobra.Command) {
 	flags.BoolVarP(&logsPodOptions.Follow, "follow", "f", false, "Follow log output.")
 
 	containerNameFlag := "container"
-	flags.StringVarP(&logsPodOptions.ContainerName, containerNameFlag, "c", "", "Filter logs by container name or id which belongs to pod")
+	flags.StringVarP(&logsPodOptions.ContainerName, containerNameFlag, "c", "", "Filter logs by container name or id which belongs to pod (required when run remotely)")
 	_ = cmd.RegisterFlagCompletionFunc(containerNameFlag, common.AutocompleteContainers)
 
 	sinceFlagName := "since"
@@ -92,11 +98,10 @@ func logsFlags(cmd *cobra.Command) {
 	flags.BoolVarP(&logsPodOptions.Timestamps, "timestamps", "t", false, "Output the timestamps in the log")
 	flags.BoolVarP(&logsPodOptions.Colors, "color", "", false, "Output the containers within a pod with different colors in the log")
 
-	flags.SetInterspersed(false)
 	_ = flags.MarkHidden("details")
 }
 
-func logs(_ *cobra.Command, args []string) error {
+func logs(cmd *cobra.Command, args []string) error {
 	if logsPodOptions.SinceRaw != "" {
 		// parse time, error out if something is wrong
 		since, err := util.ParseInputTime(logsPodOptions.SinceRaw, true)
@@ -116,7 +121,7 @@ func logs(_ *cobra.Command, args []string) error {
 
 	// Remote can only process one container at a time
 	if registry.IsRemote() && logsPodOptions.ContainerName == "" {
-		return fmt.Errorf("-c or --container cannot be empty: %w", define.ErrInvalidArg)
+		return fmt.Errorf("-c or --container must be specified when run remotely: %w", define.ErrInvalidArg)
 	}
 
 	logsPodOptions.StdoutWriter = os.Stdout
@@ -126,5 +131,5 @@ func logs(_ *cobra.Command, args []string) error {
 	if len(args) > 0 {
 		podName = args[0]
 	}
-	return registry.ContainerEngine().PodLogs(registry.GetContext(), podName, logsPodOptions.PodLogsOptions)
+	return registry.ContainerEngine().PodLogs(cmd.Context(), podName, logsPodOptions.PodLogsOptions)
 }

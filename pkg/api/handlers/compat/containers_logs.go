@@ -1,3 +1,5 @@
+//go:build !remote && (linux || freebsd)
+
 package compat
 
 import (
@@ -10,12 +12,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/containers/podman/v4/libpod"
-	"github.com/containers/podman/v4/libpod/logs"
-	"github.com/containers/podman/v4/pkg/api/handlers/utils"
-	api "github.com/containers/podman/v4/pkg/api/types"
-	"github.com/containers/podman/v4/pkg/util"
 	log "github.com/sirupsen/logrus"
+	"go.podman.io/podman/v6/libpod"
+	"go.podman.io/podman/v6/libpod/logs"
+	"go.podman.io/podman/v6/pkg/api/handlers/utils"
+	api "go.podman.io/podman/v6/pkg/api/types"
+	"go.podman.io/podman/v6/pkg/util"
 )
 
 func LogsFromContainer(w http.ResponseWriter, r *http.Request) {
@@ -38,7 +40,7 @@ func LogsFromContainer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !(query.Stdout || query.Stderr) {
+	if !query.Stdout && !query.Stderr {
 		msg := fmt.Sprintf("%s: you must choose at least one stream", http.StatusText(http.StatusBadRequest))
 		utils.Error(w, http.StatusBadRequest, fmt.Errorf("%s for %s", msg, r.URL.String()))
 		return
@@ -92,7 +94,7 @@ func LogsFromContainer(w http.ResponseWriter, r *http.Request) {
 	var wg sync.WaitGroup
 	options.WaitGroup = &wg
 
-	logChannel := make(chan *logs.LogLine, tail+1)
+	logChannel := make(chan *logs.LogLine, 5)
 	if err := runtime.Log(r.Context(), []*libpod.Container{ctnr}, options, logChannel); err != nil {
 		utils.InternalServerError(w, fmt.Errorf("failed to obtain logs for Container '%s': %w", name, err))
 		return
@@ -103,6 +105,13 @@ func LogsFromContainer(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	w.WriteHeader(http.StatusOK)
+
+	flush := func() {
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+	}
+	flush()
 
 	var frame strings.Builder
 	header := make([]byte, 8)
@@ -146,7 +155,7 @@ func LogsFromContainer(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if query.Timestamps {
-			frame.WriteString(line.Time.Format(time.RFC3339))
+			frame.WriteString(line.Time.Format(logs.LogTimeFormat))
 			frame.WriteString(" ")
 		}
 
@@ -165,8 +174,6 @@ func LogsFromContainer(w http.ResponseWriter, r *http.Request) {
 		if _, err := io.WriteString(w, frame.String()); err != nil {
 			log.Errorf("unable to write frame string: %q", err)
 		}
-		if flusher, ok := w.(http.Flusher); ok {
-			flusher.Flush()
-		}
+		flush()
 	}
 }

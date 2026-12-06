@@ -1,13 +1,14 @@
-//go:build !remote
+//go:build !remote && (linux || freebsd)
 
 package libpod
 
 import (
 	"fmt"
+	"maps"
 
-	"github.com/containers/podman/v4/libpod/define"
 	pluginapi "github.com/docker/go-plugins-helpers/volume"
 	"github.com/sirupsen/logrus"
+	"go.podman.io/podman/v6/libpod/define"
 )
 
 // Inspect provides detailed information about the configuration of the given
@@ -31,15 +32,16 @@ func (v *Volume) Inspect() (*define.InspectVolumeData, error) {
 		logrus.Debugf("Querying volume plugin %s for status", v.config.Driver)
 		data.Mountpoint = v.state.MountPoint
 
-		if v.plugin == nil {
-			return nil, fmt.Errorf("volume %s uses volume plugin %s but it is not available, cannot inspect: %w", v.Name(), v.config.Driver, define.ErrMissingPlugin)
+		plugin, err := v.volumePlugin()
+		if err != nil {
+			return nil, fmt.Errorf("volume %s uses volume plugin %s but it is not available, cannot inspect: %w", v.Name(), v.config.Driver, err)
 		}
 
 		// Retrieve status for the volume.
 		// Need to query the volume driver.
 		req := new(pluginapi.GetRequest)
 		req.Name = v.Name()
-		resp, err := v.plugin.GetVolume(req)
+		resp, err := plugin.GetVolume(req)
 		if err != nil {
 			return nil, fmt.Errorf("retrieving volume %s information from plugin %s: %w", v.Name(), v.Driver(), err)
 		}
@@ -52,14 +54,10 @@ func (v *Volume) Inspect() (*define.InspectVolumeData, error) {
 	data.Driver = v.config.Driver
 	data.CreatedAt = v.config.CreatedTime
 	data.Labels = make(map[string]string)
-	for k, v := range v.config.Labels {
-		data.Labels[k] = v
-	}
+	maps.Copy(data.Labels, v.config.Labels)
 	data.Scope = v.Scope()
 	data.Options = make(map[string]string)
-	for k, v := range v.config.Options {
-		data.Options[k] = v
-	}
+	maps.Copy(data.Options, v.config.Options)
 	data.UID = v.uid()
 	data.GID = v.gid()
 	data.Anonymous = v.config.IsAnon

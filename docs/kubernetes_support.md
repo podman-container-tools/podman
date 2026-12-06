@@ -104,7 +104,7 @@ Note: **N/A** means that the option cannot be supported in a single-node Podman 
 | volumeMounts\.name                                  | ✅      |
 | volumeMounts\.mountPropagation                      | no      |
 | volumeMounts\.readOnly                              | ✅      |
-| volumeMounts\.subPath                               | no      |
+| volumeMounts\.subPath                               | ✅      |
 | volumeMounts\.subPathExpr                           | no      |
 | volumeDevices\.devicePath                           | no      |
 | volumeDevices\.name                                 | no      |
@@ -112,6 +112,7 @@ Note: **N/A** means that the option cannot be supported in a single-node Podman 
 | resources\.requests                                 | ✅      |
 | lifecycle\.postStart                                | no      |
 | lifecycle\.preStop                                  | no      |
+| lifecycle\.stopSignal                               | ✅      |
 | terminationMessagePath                              | no      |
 | terminationMessagePolicy                            | no      |
 | livenessProbe                                       | ✅      |
@@ -163,7 +164,7 @@ Note: **N/A** means that the option cannot be supported in a single-node Podman 
 
 | Field                                   | Support                                               |
 |-----------------------------------------|-------------------------------------------------------|
-| replicas                                | ✅ (the actual replica count is ignored and set to 1) |
+| replicas                                | ✅ (use `--multiple-pods` option for replicas > 1)    |
 | selector                                | ✅                                                    |
 | template                                | ✅                                                    |
 | minReadySeconds                         | no                                                    |
@@ -176,12 +177,28 @@ Note: **N/A** means that the option cannot be supported in a single-node Podman 
 
 ## DaemonSet Fields
 
-| Field                                   | Support                                               |
-|-----------------------------------------|-------------------------------------------------------|
-| selector                                | ✅                                                    |
-| template                                | ✅                                                    |
-| minReadySeconds                         | no                                                    |
-| strategy\.type                          | no                                                    |
-| strategy\.rollingUpdate\.maxSurge       | no                                                    |
-| strategy\.rollingUpdate\.maxUnavailable | no                                                    |
-| revisionHistoryLimit                    | no                                                    |
+| Field                                   | Support |
+|-----------------------------------------|---------|
+| selector                                | ✅      |
+| template                                | ✅      |
+| minReadySeconds                         | no      |
+| strategy\.type                          | no      |
+| strategy\.rollingUpdate\.maxSurge       | no      |
+| strategy\.rollingUpdate\.maxUnavailable | no      |
+| revisionHistoryLimit                    | no      |
+
+## Job Fields
+
+| Field                   | Support                          |
+|-------------------------|----------------------------------|
+| activeDeadlineSeconds   | no                               |
+| selector                | no (automatically set by k8s)    |
+| template                | ✅                               |
+| backoffLimit | ✅ (OnFailure only; per-container, not pod-wide; unset = unlimited under kube play (k8s defaults to 6); kube generate sets it from on-failure:N; no delay) |
+| completionMode          | no                               |
+| completions             | no (set to 1 with kube generate) |
+| manualSelector          | no                               |
+| parallelism             | no (set to 1 with kube generate) |
+| podFailurePolicy        | no                               |
+| suspend                 | no                               |
+| ttlSecondsAfterFinished | no                               |

@@ -1,24 +1,26 @@
-//go:build !remote
+//go:build !remote && (linux || freebsd)
 
 package autoupdate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
 
-	"github.com/containers/common/libimage"
-	"github.com/containers/common/pkg/config"
-	"github.com/containers/image/v5/docker"
-	"github.com/containers/podman/v4/libpod"
-	"github.com/containers/podman/v4/libpod/define"
-	"github.com/containers/podman/v4/libpod/events"
-	"github.com/containers/podman/v4/pkg/domain/entities"
-	"github.com/containers/podman/v4/pkg/systemd"
-	systemdDefine "github.com/containers/podman/v4/pkg/systemd/define"
 	"github.com/coreos/go-systemd/v22/dbus"
 	"github.com/sirupsen/logrus"
+	"go.podman.io/common/libimage"
+	"go.podman.io/common/pkg/config"
+	"go.podman.io/image/v5/docker"
+	"go.podman.io/podman/v6/libpod"
+	"go.podman.io/podman/v6/libpod/define"
+	"go.podman.io/podman/v6/libpod/events"
+	"go.podman.io/podman/v6/pkg/domain/entities"
+	"go.podman.io/podman/v6/pkg/domain/filters"
+	"go.podman.io/podman/v6/pkg/systemd"
+	systemdDefine "go.podman.io/podman/v6/pkg/systemd/define"
 )
 
 // Policy represents an auto-update policy.
@@ -130,7 +132,7 @@ func AutoUpdate(ctx context.Context, runtime *libpod.Runtime, options entities.A
 	// Connect to DBUS.
 	conn, err := systemd.ConnectToDBUS()
 	if err != nil {
-		logrus.Errorf(err.Error())
+		logrus.Error(err.Error())
 		allErrors = append(allErrors, err)
 		return nil, allErrors
 	}
@@ -183,7 +185,6 @@ func (u *updater) updateUnit(ctx context.Context, unit string, tasks []*task) []
 			tasksUpdated = true
 			return nil
 		}()
-
 		if err != nil {
 			errors = append(errors, err)
 		}
@@ -353,6 +354,15 @@ func (u *updater) restartSystemdUnit(ctx context.Context, unit string) error {
 // assembleTasks assembles update tasks per unit and populates a mapping from
 // `unit -> []*task` such that multiple containers _can_ run in a single unit.
 func (u *updater) assembleTasks(ctx context.Context) []error {
+	filterFuncs := make([]libpod.ContainerFilter, 0, len(u.options.Filters))
+	for key, values := range u.options.Filters {
+		filter, err := filters.GenerateContainerFilterFuncs(key, values, u.runtime)
+		if err != nil {
+			return []error{err}
+		}
+		filterFuncs = append(filterFuncs, filter)
+	}
+
 	// Assemble a map `image ID -> *libimage.Image` that we can consult
 	// later on for lookups.
 	imageMap, err := u.assembleImageMap(ctx)
@@ -360,19 +370,22 @@ func (u *updater) assembleTasks(ctx context.Context) []error {
 		return []error{err}
 	}
 
-	allContainers, err := u.runtime.GetAllContainers()
+	allContainers, err := u.runtime.GetContainers(false, filterFuncs...)
 	if err != nil {
 		return []error{err}
 	}
 
 	u.unitToTasks = make(map[string][]*task)
 
-	errors := []error{}
+	errs := []error{}
 	for _, c := range allContainers {
 		ctr := c
 		state, err := ctr.State()
 		if err != nil {
-			errors = append(errors, err)
+			// container may have been removed in the meantime ignore it and not print errors
+			if !errors.Is(err, define.ErrNoSuchCtr) {
+				errs = append(errs, err)
+			}
 			continue
 		}
 		// Only update running containers.
@@ -389,7 +402,7 @@ func (u *updater) assembleTasks(ctx context.Context) []error {
 		}
 		policy, err := LookupPolicy(value)
 		if err != nil {
-			errors = append(errors, err)
+			errs = append(errs, fmt.Errorf("auto-updating container %q: %w", ctr.ID(), err))
 			continue
 		}
 		if policy == PolicyDefault {
@@ -400,11 +413,11 @@ func (u *updater) assembleTasks(ctx context.Context) []error {
 		// stored as a label at container creation.
 		unit, exists, err := u.systemdUnitForContainer(ctr, labels)
 		if err != nil {
-			errors = append(errors, err)
+			errs = append(errs, err)
 			continue
 		}
 		if !exists {
-			errors = append(errors, fmt.Errorf("auto-updating container %q: no %s label found", ctr.ID(), systemdDefine.EnvVariable))
+			errs = append(errs, fmt.Errorf("auto-updating container %q: no %s label found", ctr.ID(), systemdDefine.EnvVariable))
 			continue
 		}
 
@@ -412,13 +425,13 @@ func (u *updater) assembleTasks(ctx context.Context) []error {
 		image, exists := imageMap[id]
 		if !exists {
 			err := fmt.Errorf("internal error: no image found for ID %s", id)
-			errors = append(errors, err)
+			errs = append(errs, err)
 			continue
 		}
 
 		rawImageName := ctr.RawImageName()
 		if rawImageName == "" {
-			errors = append(errors, fmt.Errorf("locally auto-updating container %q: raw-image name is empty", ctr.ID()))
+			errs = append(errs, fmt.Errorf("locally auto-updating container %q: raw-image name is empty", ctr.ID()))
 			continue
 		}
 
@@ -443,7 +456,7 @@ func (u *updater) assembleTasks(ctx context.Context) []error {
 		u.unitToTasks[unit] = append(u.unitToTasks[unit], &t)
 	}
 
-	return errors
+	return errs
 }
 
 // systemdUnitForContainer returns the name of the container's systemd unit.
@@ -476,7 +489,7 @@ func (u *updater) assembleImageMap(ctx context.Context) (map[string]*libimage.Im
 	listOptions := &libimage.ListImagesOptions{
 		Filters: []string{"readonly=false"},
 	}
-	imagesSlice, err := u.runtime.LibimageRuntime().ListImages(ctx, nil, listOptions)
+	imagesSlice, err := u.runtime.LibimageRuntime().ListImages(ctx, listOptions)
 	if err != nil {
 		return nil, err
 	}

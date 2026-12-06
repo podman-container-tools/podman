@@ -1,24 +1,28 @@
+//go:build linux || freebsd
+
 package integration
 
 import (
-	. "github.com/containers/podman/v4/test/utils"
+	"fmt"
+	"os"
+	"path/filepath"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	. "github.com/onsi/gomega/gexec"
+	. "go.podman.io/podman/v6/test/utils"
 )
 
 var _ = Describe("Podman init", func() {
-
 	It("podman init bogus container", func() {
 		session := podmanTest.Podman([]string{"start", "123456"})
 		session.WaitWithDefaultTimeout()
-		Expect(session).Should(Exit(125))
+		Expect(session).Should(ExitWithError(125, `Error: no container with name or ID "123456" found: no such container`))
 	})
 
 	It("podman init with no arguments", func() {
 		session := podmanTest.Podman([]string{"start"})
 		session.WaitWithDefaultTimeout()
-		Expect(session).Should(Exit(125))
+		Expect(session).Should(ExitWithError(125, "Error: start requires at least one argument"))
 	})
 
 	It("podman init single container by ID", func() {
@@ -110,8 +114,37 @@ var _ = Describe("Podman init", func() {
 		session := podmanTest.Podman([]string{"run", "--name", "init_test", "-d", ALPINE, "top"})
 		session.WaitWithDefaultTimeout()
 		Expect(session).Should(ExitCleanly())
+		cid := session.OutputToString()
+
 		init := podmanTest.Podman([]string{"init", "init_test"})
 		init.WaitWithDefaultTimeout()
-		Expect(init).Should(Exit(125))
+		Expect(init).Should(ExitWithError(125, fmt.Sprintf("Error: container %s has already been created in runtime: container state improper", cid)))
+	})
+
+	It("podman init cleans up after initialization failure", func() {
+		SkipIfRemote("requires local containers.conf configuration")
+
+		confPath := filepath.Join(podmanTest.TempDir, "containers.conf")
+		err := os.WriteFile(confPath, []byte("[containers]\nhost_containers_internal_ip = \"none\"\n"), 0o644)
+		Expect(err).ToNot(HaveOccurred())
+
+		err = os.Setenv("CONTAINERS_CONF_OVERRIDE", confPath)
+		Expect(err).ToNot(HaveOccurred())
+
+		name := "init-failure-cleanup"
+
+		podmanTest.PodmanExitCleanly("create", "--name", name, "--add-host", "host.docker.internal:host-gateway", ALPINE, "top")
+
+		init := podmanTest.Podman([]string{"init", name})
+		init.WaitWithDefaultTimeout()
+		Expect(init).Should(ExitWithError(125, "host containers internal IP address is empty"))
+
+		inspect := podmanTest.PodmanExitCleanly("inspect", "--format", "{{.State.Status}}", name)
+		Expect(inspect.OutputToString()).To(Equal("created"))
+
+		// Verify that start retries initialization instead of starting a partially initialized container.
+		start := podmanTest.Podman([]string{"start", name})
+		start.WaitWithDefaultTimeout()
+		Expect(start).Should(ExitWithError(125, "host containers internal IP address is empty"))
 	})
 })

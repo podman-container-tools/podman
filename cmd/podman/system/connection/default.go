@@ -3,11 +3,11 @@ package connection
 import (
 	"fmt"
 
-	"github.com/containers/common/pkg/config"
-	"github.com/containers/podman/v4/cmd/podman/common"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/cmd/podman/system"
 	"github.com/spf13/cobra"
+	"go.podman.io/common/pkg/config"
+	"go.podman.io/podman/v6/cmd/podman/common"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/cmd/podman/system"
 )
 
 var (
@@ -44,16 +44,14 @@ func init() {
 	})
 }
 
-func defaultRunE(cmd *cobra.Command, args []string) error {
-	cfg, err := config.ReadCustomConfig()
-	if err != nil {
-		return err
-	}
+func defaultRunE(_ *cobra.Command, args []string) error {
+	connection := args[0]
+	return config.EditConnectionConfig(func(cfg *config.ConnectionsFile) error {
+		if _, found := cfg.Connection.Connections[connection]; !found {
+			return fmt.Errorf("%q destination is not defined. See \"podman system connection add ...\" to create a connection", connection)
+		}
 
-	if _, found := cfg.Engine.ServiceDestinations[args[0]]; !found {
-		return fmt.Errorf("%q destination is not defined. See \"podman system connection add ...\" to create a connection", args[0])
-	}
-
-	cfg.Engine.ActiveService = args[0]
-	return cfg.Write()
+		cfg.Connection.Default = connection
+		return nil
+	})
 }

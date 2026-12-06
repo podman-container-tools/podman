@@ -3,11 +3,13 @@
 package libpod
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"runtime"
 
-	"github.com/containers/podman/v4/libpod/define"
+	"go.podman.io/podman/v6/internal/protectedroot"
+	"go.podman.io/podman/v6/libpod/define"
 	"golang.org/x/sys/unix"
 )
 
@@ -79,12 +81,12 @@ func (c *Container) joinMountAndExec(f func() error) error {
 	return <-errChan
 }
 
-func (c *Container) resolveCopyTarget(mountPoint string, containerPath string) (string, string, error) {
+func (c *Container) resolveCopyTarget(ctx context.Context, mountPoint protectedroot.PathRoot, containerPath string) (pathResolution, error) {
 	// If the container is running, we will execute the copy
 	// inside the container's mount namespace so we return a path
 	// relative to the container's root.
 	if c.state.State == define.ContainerStateRunning {
-		return "/", c.pathAbs(containerPath), nil
+		return pathResolution{root: "/", path: c.pathAbs(containerPath)}, nil
 	}
-	return c.resolvePath(mountPoint, containerPath)
+	return c.resolvePath(ctx, mountPoint, containerPath)
 }

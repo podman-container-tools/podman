@@ -1,10 +1,12 @@
+//go:build !remote && (linux || freebsd)
+
 package server
 
 import (
 	"net/http"
 
-	"github.com/containers/podman/v4/pkg/api/handlers/libpod"
 	"github.com/gorilla/mux"
+	"go.podman.io/podman/v6/pkg/api/handlers/libpod"
 )
 
 func (s *APIServer) registerKubeHandlers(r *mux.Router) error {
@@ -14,12 +16,56 @@ func (s *APIServer) registerKubeHandlers(r *mux.Router) error {
 	//  - containers
 	//  - pods
 	// summary: Play a Kubernetes YAML file.
-	// description: Create and run pods based on a Kubernetes YAML file (pod or service kind).
+	// description: |
+	//   Create and run pods based on a Kubernetes YAML file.
+	//
+	//   ### Content-Type
+	//
+	//   Then endpoint support two Content-Type
+	//    - `plain/text` for yaml format
+	//    - `application/x-tar` for sending context(s) required for building images
+	//
+	//   #### Tar format
+	//
+	//   The tar format must contain a `play.yaml` file at the root that will be used.
+	//   If the file format requires context to build an image, it uses the image name and
+	//   check for corresponding folder.
+	//
+	//   For example, the client sends a tar file with the following structure:
+	//
+	//   ```
+	//   └── content.tar
+	//    ├── play.yaml
+	//    └── foobar/
+	//        └── Containerfile
+	//   ```
+	//
+	//   The `play.yaml` is the following, the `foobar` image means we are looking for a context with this name.
+	//   ```
+	//   apiVersion: v1
+	//   kind: Pod
+	//   metadata:
+	//   name: demo-build-remote
+	//   spec:
+	//   containers:
+	//    - name: container
+	//      image: foobar
+	//   ```
+	//
 	// parameters:
+	//  - in: header
+	//    name: Content-Type
+	//    type: string
+	//    default: plain/text
+	//    enum: ["plain/text", "application/x-tar"]
 	//  - in: query
 	//    name: annotations
 	//    type: string
 	//    description: JSON encoded value of annotations (a map[string]string).
+	//  - in: query
+	//    name: labels
+	//    type: string
+	//    description: JSON encoded value of labels (a map[string]string).
 	//  - in: query
 	//    name: logDriver
 	//    type: string
@@ -31,11 +77,20 @@ func (s *APIServer) registerKubeHandlers(r *mux.Router) error {
 	//    items:
 	//         type: string
 	//  - in: query
+	//    name: multiplepods
+	//    type: boolean
+	//    description: Allow creation of multiple pod replicas from a Deployment
+	//  - in: query
 	//    name: network
 	//    type: array
 	//    description: USe the network mode or specify an array of networks.
 	//    items:
 	//      type: string
+	//  - in: query
+	//    name: noHostname
+	//    type: boolean
+	//    default: false
+	//    description: Do not create /etc/hostname within the container, instead use the version from the image
 	//  - in: query
 	//    name: noHosts
 	//    type: boolean
@@ -93,10 +148,32 @@ func (s *APIServer) registerKubeHandlers(r *mux.Router) error {
 	//    type: string
 	//    description: Set the user namespace mode for the pods.
 	//  - in: query
+	//    name: validate
+	//    type: string
+	//    default: ignore
+	//    enum: [ignore, warn, strict]
+	//    description: |
+	//      How to handle unrecognized YAML fields and unsupported objects. "ignore" skips them,
+	//      "warn" returns them in the ValidationWarnings field of the response, and "strict"
+	//      fails the request. An empty value is treated as "ignore".
+	//  - in: query
 	//    name: wait
 	//    type: boolean
 	//    default: false
 	//    description: Clean up all objects created when a SIGTERM is received or pods exit.
+	//  - in: query
+	//    name: build
+	//    type: boolean
+	//    description: Build the images with corresponding context.
+	//  - in: query
+	//    name: noPodPrefix
+	//    type: boolean
+	//    default: false
+	//    description: Do not prefix container name with pod name
+	//  - in: query
+	//    name: platform
+	//    type: string
+	//    description: Platform in the format os/arch[/variant]
 	//  - in: body
 	//    name: request
 	//    description: Kubernetes YAML file.
@@ -107,6 +184,8 @@ func (s *APIServer) registerKubeHandlers(r *mux.Router) error {
 	// responses:
 	//   200:
 	//     $ref: "#/responses/playKubeResponseLibpod"
+	//   400:
+	//     $ref: "#/responses/badParamError"
 	//   500:
 	//     $ref: "#/responses/internalError"
 	r.HandleFunc(VersionedPath("/libpod/play/kube"), s.APIHandler(libpod.PlayKube)).Methods(http.MethodPost)

@@ -38,7 +38,7 @@ Print usage statement.
 
 #### **--pretty**
 
-Print inspect output in human-readable format
+Print inspect output in human-readable format. Ignores fields from **--format**.
 
 #### **--showsecret**
 
@@ -51,18 +51,21 @@ Inspect the secret mysecret.
 $ podman secret inspect mysecret
 ```
 
-Inspect the secret mysecret and display the Name and Scope field.
+Inspect the secret mysecret and print it in a human readable format instead of JSON, with the default fields.
+
 ```
-$ podman secret inspect --format "{{.Name} {{.Scope}}" mysecret
+$ podman secret inspect --pretty mysecret
+```
+
+Inspect the secret mysecret and display the Name and Labels field.
+```
+$ podman secret inspect --format "{{.Spec.Name}} {{.Spec.Labels}}" mysecret
 ```
 
 Inspect the secret mysecret and display the Name and SecretData fields. Note this will display the secret data to the screen.
 ```
-$ podman secret inspect --showsecret --format "{{.Name} {{.SecretData}}" mysecret
+$ podman secret inspect --showsecret --format "{{.Spec.Name}} {{.SecretData}}" mysecret
 ```
 
 ## SEE ALSO
 **[podman(1)](podman.1.md)**, **[podman-secret(1)](podman-secret.1.md)**
-
-## HISTORY
-January 2021, Originally compiled by Ashley Cui <acui@redhat.com>

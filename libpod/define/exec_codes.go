@@ -29,6 +29,10 @@ func TranslateExecErrorToExitCode(originalEC int, err error) int {
 	if errors.Is(err, ErrOCIRuntimeNotFound) {
 		return ExecErrorCodeNotFound
 	}
+	if errors.Is(err, ErrInvalidArg) {
+		return ExecErrorCodeGeneric
+	}
+
 	return originalEC
 }
 
@@ -42,6 +46,7 @@ func ExitCode(err error) int {
 	e := strings.ToLower(err.Error())
 	logrus.Debugf("ExitCode msg: %q", e)
 	if strings.Contains(e, "not found") ||
+		strings.Contains(e, "executable path is empty") ||
 		strings.Contains(e, "no such file") {
 		return ExecErrorCodeNotFound
 	}

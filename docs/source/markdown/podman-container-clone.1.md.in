@@ -21,13 +21,7 @@ If none is specified, the original container's cpu period is used
 
 @@option cpu-quota
 
-If none is specified, the original container's CPU quota are used.
-
-@@option cpu-rt-period
-
-If none is specified, the original container's CPU runtime period is used.
-
-@@option cpu-rt-runtime
+If none is specified, the original container's CPU quota is used.
 
 @@option cpu-shares
 
@@ -38,7 +32,7 @@ If none are specified, the original container's CPU shares are used.
 Set a number of CPUs for the container that overrides the original containers CPU limits. If none are specified, the original container's Nano CPUs are used.
 
 This is shorthand
-for **--cpu-period** and **--cpu-quota**, so only **--cpus** or either both the **--cpu-period** and **--cpu-quota** options can be set.
+for **--cpu-period** and **--cpu-quota**, so only **--cpus**, or both the **--cpu-period** and **--cpu-quota** options, can be set.
 
 This option is not supported on cgroups V1 rootless systems.
 
@@ -92,21 +86,26 @@ When set to true, this flag runs the newly created container after the
 clone process has completed, this specifies a detached running mode.
 
 ## EXAMPLES
+
+Clone specified container into a new container:
 ```
 # podman container clone d0cf1f782e2ed67e8c0050ff92df865a039186237a4df24d7acba5b1fa8cc6e7
 6b2c73ff8a1982828c9ae2092954bcd59836a131960f7e05221af9df5939c584
 ```
 
+Clone specified container into a newly named container:
 ```
 # podman container clone --name=clone d0cf1f782e2ed67e8c0050ff92df865a039186237a4df24d7acba5b1fa8cc6e7
 6b2c73ff8a1982828c9ae2092954bcd59836a131960f7e05221af9df5939c584
 ```
 
+Replace specified container with selected resource constraints into a new container, removing original container:
 ```
 # podman container clone --destroy --cpus=5 d0cf1f782e2ed67e8c0050ff92df865a039186237a4df24d7acba5b1fa8cc6e7
 6b2c73ff8a1982828c9ae2092954bcd59836a131960f7e05221af9df5939c584
 ```
 
+Clone specified container giving a new name and then replacing the image of the original container with the specified image name:
 ```
 # podman container clone 2d4d4fca7219b4437e0d74fcdc272c4f031426a6eacd207372691207079551de new_name fedora
 Resolved "fedora" as an alias (/etc/containers/registries.conf.d/shortnames.conf)
@@ -118,8 +117,6 @@ Writing manifest to image destination
 Storing signatures
 5a9b7851013d326aa4ac4565726765901b3ecc01fcbc0f237bc7fd95588a24f9
 ```
+
 ## SEE ALSO
 **[podman-create(1)](podman-create.1.md)**, **[cgroups(7)](https://man7.org/linux/man-pages/man7/cgroups.7.html)**
-
-## HISTORY
-January 2022, Originally written by Charlie Doern <cdoern@redhat.com>

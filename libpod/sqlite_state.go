@@ -1,4 +1,4 @@
-//go:build !remote
+//go:build !remote && (linux || freebsd)
 
 package libpod
 
@@ -7,19 +7,21 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"slices"
 	"strings"
 	"time"
 
-	"github.com/containers/common/libnetwork/types"
-	"github.com/containers/podman/v4/libpod/define"
-	"github.com/containers/storage"
+	"github.com/hashicorp/go-multierror"
 	"github.com/sirupsen/logrus"
-
-	// SQLite backend for database/sql
-	_ "github.com/mattn/go-sqlite3"
+	"go.podman.io/common/libnetwork/types"
+	"go.podman.io/common/pkg/config"
+	"go.podman.io/podman/v6/libpod/define"
+	"go.podman.io/storage"
+	graphdriver "go.podman.io/storage/drivers"
 )
 
 const schemaVersion = 1
@@ -32,6 +34,8 @@ type SQLiteState struct {
 }
 
 const (
+	// Name of the actual database file
+	sqliteDbFilename = "db.sql"
 	// Deal with timezone automatically.
 	sqliteOptionLocation = "_loc=auto"
 	// Force an fsync after each transaction (https://www.sqlite.org/pragma.html#pragma_synchronous).
@@ -40,17 +44,22 @@ const (
 	sqliteOptionForeignKeys = "&_foreign_keys=1"
 	// Make sure that transactions happen exclusively.
 	sqliteOptionTXLock = "&_txlock=exclusive"
-	// Make sure busy timeout is set to high value to keep retying when the db is locked.
-	// Timeout is in ms, so set it to 100s to have enough time to retry the operations.
-	sqliteOptionBusyTimeout = "&_busy_timeout=100000"
+	// Enforce case sensitivity for LIKE
+	sqliteOptionCaseSensitiveLike = "&_cslike=TRUE"
+	// Enable WAL (Write-Ahead Logging) mode to prevent freelist corruption under high concurrency
+	// and enable SQLite's broken-lock defenses (#29721).
+	// If WAL mode is not supported by the underlying filesystem (e.g. network filesystems
+	// lacking POSIX mmap), SQLite automatically falls back to standard journal mode.
+	sqliteOptionJournalMode = "&_journal_mode=WAL"
 
-	// Assembled sqlite options used when opening the database.
-	sqliteOptions = "db.sql?" +
+	// sqliteOptionsBase is the set of connection options that are always applied.
+	sqliteOptionsBase = "?" +
 		sqliteOptionLocation +
 		sqliteOptionSynchronous +
 		sqliteOptionForeignKeys +
 		sqliteOptionTXLock +
-		sqliteOptionBusyTimeout
+		sqliteOptionCaseSensitiveLike +
+		sqliteOptionJournalMode
 )
 
 // NewSqliteState creates a new SQLite-backed state database.
@@ -58,21 +67,30 @@ func NewSqliteState(runtime *Runtime) (_ State, defErr error) {
 	logrus.Info("Using sqlite as database backend")
 	state := new(SQLiteState)
 
-	basePath := runtime.storageConfig.GraphRoot
-	if runtime.storageConfig.TransientStore {
-		basePath = runtime.storageConfig.RunRoot
-	} else if !runtime.storageSet.StaticDirSet {
-		basePath = runtime.config.Engine.StaticDir
-	}
+	dbPath := sqliteStatePath(runtime)
+	dbDir := filepath.Dir(dbPath)
 
 	// c/storage is set up *after* the DB - so even though we use the c/s
 	// root (or, for transient, runroot) dir, we need to make the dir
 	// ourselves.
-	if err := os.MkdirAll(basePath, 0700); err != nil {
+	if err := os.MkdirAll(dbDir, 0o700); err != nil {
 		return nil, fmt.Errorf("creating root directory: %w", err)
 	}
 
-	conn, err := sql.Open("sqlite3", filepath.Join(basePath, sqliteOptions))
+	// Make sure busy timeout is set to high value to keep retrying when the db is locked.
+	// Timeout is in ms, so set it to 100s to have enough time to retry the operations.
+	// Some users might want to experiment with different timeout values (#23236)
+	// DO NOT DOCUMENT or recommend PODMAN_SQLITE_BUSY_TIMEOUT outside of testing.
+	busyTimeout := "100000"
+	if env, ok := os.LookupEnv("PODMAN_SQLITE_BUSY_TIMEOUT"); ok {
+		logrus.Debugf("PODMAN_SQLITE_BUSY_TIMEOUT is set to %s", env)
+		busyTimeout = env
+	}
+	sqliteOptionBusyTimeout := "&_busy_timeout=" + busyTimeout
+
+	dsn := dbPath + sqliteOptionsBase + sqliteOptionBusyTimeout
+
+	conn, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("initializing sqlite database: %w", err)
 	}
@@ -93,6 +111,11 @@ func NewSqliteState(runtime *Runtime) (_ State, defErr error) {
 	state.runtime = runtime
 
 	return state, nil
+}
+
+// Name gets the name of the current DB backend.
+func (s *SQLiteState) Name() string {
+	return config.DBBackendSQLite.String()
 }
 
 // Close closes the state and prevents further use
@@ -125,9 +148,7 @@ func (s *SQLiteState) Refresh() (defErr error) {
 	defer ctrRows.Close()
 
 	for ctrRows.Next() {
-		var (
-			id, stateJSON string
-		)
+		var id, stateJSON string
 		if err := ctrRows.Scan(&id, &stateJSON); err != nil {
 			return fmt.Errorf("scanning container state row: %w", err)
 		}
@@ -159,9 +180,7 @@ func (s *SQLiteState) Refresh() (defErr error) {
 	defer podRows.Close()
 
 	for podRows.Next() {
-		var (
-			id, stateJSON string
-		)
+		var id, stateJSON string
 		if err := podRows.Scan(&id, &stateJSON); err != nil {
 			return fmt.Errorf("scanning pod state row: %w", err)
 		}
@@ -193,9 +212,7 @@ func (s *SQLiteState) Refresh() (defErr error) {
 	defer volRows.Close()
 
 	for volRows.Next() {
-		var (
-			name, stateJSON string
-		)
+		var name, stateJSON string
 
 		if err := volRows.Scan(&name, &stateJSON); err != nil {
 			return fmt.Errorf("scanning volume state row: %w", err)
@@ -296,8 +313,34 @@ func (s *SQLiteState) GetDBConfig() (*DBConfig, error) {
 	return cfg, nil
 }
 
-// ValidateDBConfig validates paths in the given runtime against the database
-func (s *SQLiteState) ValidateDBConfig(runtime *Runtime) (defErr error) {
+// graphDriverWithoutRecord returns the graph driver to check the requested
+// runtimeDriver against when the database has no graph driver recorded and
+// c/storage's default does not name one either.
+//
+// That happens if storage.conf does not set a driver: c/storage then selects
+// one when the store is opened, so the database was written with an empty
+// driver.  The database cannot tell which driver was in use, so a driver that
+// is explicitly requested (e.g. --storage-driver overlay) is accepted, unless
+// the graph root was already used with a different driver: using another
+// driver would silently present an empty store, so compare against the one
+// that is there.
+func graphDriverWithoutRecord(runtimeDriver, graphRoot string) string {
+	if runtimeDriver == "" {
+		return ""
+	}
+	priors := graphdriver.ScanPriorDrivers(graphRoot)
+	if len(priors) == 0 || priors[runtimeDriver] {
+		return runtimeDriver
+	}
+	names := slices.Sorted(maps.Keys(priors))
+	return names[0]
+}
+
+// ValidateDBConfig validates paths in the given runtime against the database.
+// If no containers/pods/volumes are present, overwrite the current cached
+// paths. If containers/pods/volumes are present, check for consistency and
+// error if any cached path disagrees.
+func (s *SQLiteState) ValidateDBConfig(_ *Runtime) (defErr error) {
 	if !s.valid {
 		return define.ErrDBClosed
 	}
@@ -307,12 +350,34 @@ func (s *SQLiteState) ValidateDBConfig(runtime *Runtime) (defErr error) {
 		return err
 	}
 
+	// Ignoring prevents a race condition where multiple Podman processes
+	// might try to initialize the database at the same time.
 	const createRow = `
-        INSERT INTO DBconfig VALUES (
+        INSERT OR IGNORE INTO DBconfig VALUES (
                 ?, ?, ?,
                 ?, ?, ?,
                 ?, ?, ?
         );`
+	// Overwrites the single DBConfig row with the current runtime paths.
+	// Only used when the database holds no containers, pods, or volumes, so
+	// that changing storage paths does not leave a stale configuration behind.
+	const updateRow = `
+        UPDATE DBConfig SET
+                SchemaVersion = ?,
+                Os = ?,
+                StaticDir = ?,
+                TmpDir = ?,
+                GraphRoot = ?,
+                RunRoot = ?,
+                GraphDriver = ?,
+                VolumeDir = ?
+        WHERE ID = 1;`
+	// Check if we have no pods, containers, and volumes in the DB in a
+	// single query.
+	const checkDBEmpty = `
+        SELECT 'c' AS not_empty FROM ContainerConfig UNION
+        SELECT 'p' AS not_empty FROM PodConfig       UNION
+        SELECT 'v' AS not_empty FROM VolumeConfig    LIMIT 1;`
 
 	var (
 		dbOS, staticDir, tmpDir, graphRoot, runRoot, graphDriver, volumePath string
@@ -377,23 +442,55 @@ func (s *SQLiteState) ValidateDBConfig(runtime *Runtime) (defErr error) {
 		return fmt.Errorf("retrieving DB config: %w", err)
 	}
 
+	// Sometimes, for as-yet unclear reasons, the database value ends up set
+	// to the empty string. If it does, this evaluation is always going to
+	// fail, and libpod will be unusable.
+	// At this point, the check is effectively meaningless - we don't
+	// actually know the settings we should be checking against. The best
+	// thing we can do (and what BoltDB did in this case) is to compare
+	// against the default, on the assumption that is what was in use.
+	// TODO: We can't remove this code without breaking existing SQLite DBs
+	// that already have incorrect values in the database, but we should
+	// investigate why this is happening and try and prevent the creation of
+	// new databases with these garbage checks.
+	if graphRoot == "" {
+		logrus.Debugf("Database uses empty-string graph root, substituting default %q", storeOpts.GraphRoot)
+		graphRoot = storeOpts.GraphRoot
+	}
+	if runRoot == "" {
+		logrus.Debugf("Database uses empty-string run root, substituting default %q", storeOpts.RunRoot)
+		runRoot = storeOpts.RunRoot
+	}
+	if graphDriver == "" {
+		graphDriver = storeOpts.GraphDriverName
+		if graphDriver == "" {
+			// Neither the database nor the default names a driver:
+			// see graphDriverWithoutRecord().
+			graphDriver = graphDriverWithoutRecord(runtimeGraphDriver, runtimeGraphRoot)
+		}
+		logrus.Debugf("Database uses empty-string graph driver, substituting %q", graphDriver)
+	}
+
 	checkField := func(fieldName, dbVal, ourVal string, isPath bool) error {
 		if isPath {
-			// Evaluate symlinks. Ignore ENOENT. No guarantee all
-			// directories exist this early in Libpod init.
+			// Tolerate symlinks when possible - most relevant for OStree systems
+			// and rootless containers, where we want to put containers in /home,
+			// which is symlinked to /var/home.
+			// Ignore ENOENT as reasonable, as some paths may not exist in early Libpod
+			// init.
 			if dbVal != "" {
-				dbValClean, err := filepath.EvalSymlinks(dbVal)
-				if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				checkedVal, err := evalSymlinksIfExists(dbVal)
+				if err != nil {
 					return fmt.Errorf("cannot evaluate symlinks on DB %s path %q: %w", fieldName, dbVal, err)
 				}
-				dbVal = dbValClean
+				dbVal = checkedVal
 			}
 			if ourVal != "" {
-				ourValClean, err := filepath.EvalSymlinks(ourVal)
-				if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				checkedVal, err := evalSymlinksIfExists(ourVal)
+				if err != nil {
 					return fmt.Errorf("cannot evaluate symlinks on our %s path %q: %w", fieldName, ourVal, err)
 				}
-				ourVal = ourValClean
+				ourVal = checkedVal
 			}
 		}
 
@@ -404,35 +501,54 @@ func (s *SQLiteState) ValidateDBConfig(runtime *Runtime) (defErr error) {
 		return nil
 	}
 
-	if err := checkField("os", dbOS, runtimeOS, false); err != nil {
-		return err
-	}
-	if err := checkField("static dir", staticDir, runtimeStaticDir, true); err != nil {
-		return err
-	}
-	if err := checkField("tmp dir", tmpDir, runtimeTmpDir, true); err != nil {
-		return err
-	}
-	if err := checkField("graph root", graphRoot, runtimeGraphRoot, true); err != nil {
-		return err
-	}
-	if err := checkField("run root", runRoot, runtimeRunRoot, true); err != nil {
-		return err
-	}
-	if err := checkField("graph driver", graphDriver, runtimeGraphDriver, false); err != nil {
-		return err
-	}
-	if err := checkField("volume path", volumePath, runtimeVolumePath, true); err != nil {
-		return err
+	var cfgErr error
+	for _, field := range []struct {
+		name   string
+		dbVal  string
+		ourVal string
+		isPath bool
+	}{
+		{"os", dbOS, runtimeOS, false},
+		{"static dir", staticDir, runtimeStaticDir, true},
+		{"tmp dir", tmpDir, runtimeTmpDir, true},
+		{"graph root", graphRoot, runtimeGraphRoot, true},
+		{"run root", runRoot, runtimeRunRoot, true},
+		{"graph driver", graphDriver, runtimeGraphDriver, false},
+		{"volume path", volumePath, runtimeVolumePath, true},
+	} {
+		if err := checkField(field.name, field.dbVal, field.ourVal, field.isPath); err != nil {
+			cfgErr = multierror.Append(cfgErr, err)
+		}
 	}
 
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("committing database validation row: %w", err)
+	if cfgErr == nil {
+		// All is well, return early
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("committing database validation row: %w", err)
+		}
+		return nil
 	}
-	// Do not return any error after the commit call because the defer will
-	// try to roll back the transaction which results in an logged error.
 
-	return nil
+	var check string
+	// Query returns a string if a container/pod/volume exists, nothing otherwise.
+	if err := tx.QueryRow(checkDBEmpty).Scan(&check); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			// Safe to rewrite, update the row
+			if _, err := tx.Exec(updateRow, schemaVersion, runtimeOS,
+				runtimeStaticDir, runtimeTmpDir, runtimeGraphRoot,
+				runtimeRunRoot, runtimeGraphDriver, runtimeVolumePath); err != nil {
+				return fmt.Errorf("overwriting database config row: %w", err)
+			}
+
+			if err := tx.Commit(); err != nil {
+				return fmt.Errorf("committing overwrite of database config row: %w", err)
+			}
+			return nil
+		}
+		return fmt.Errorf("checking if database is empty: %w", err)
+	}
+
+	return cfgErr
 }
 
 // GetContainerName returns the name of the container associated with a given
@@ -625,17 +741,7 @@ func (s *SQLiteState) HasContainer(id string) (bool, error) {
 
 	row := s.conn.QueryRow("SELECT 1 FROM ContainerConfig WHERE ID=?;", id)
 
-	var check int
-	if err := row.Scan(&check); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return false, nil
-		}
-		return false, fmt.Errorf("looking up container %s in database: %w", id, err)
-	} else if check != 1 {
-		return false, fmt.Errorf("check digit for container %s lookup incorrect: %w", id, define.ErrInternal)
-	}
-
-	return true, nil
+	return hasContainerBody(id, row)
 }
 
 // AddContainer adds a container to the state
@@ -649,10 +755,6 @@ func (s *SQLiteState) AddContainer(ctr *Container) error {
 		return define.ErrCtrRemoved
 	}
 
-	if ctr.config.Pod != "" {
-		return fmt.Errorf("cannot add a container that belongs to a pod with AddContainer - use AddContainerToPod: %w", define.ErrInvalidArg)
-	}
-
 	return s.addContainer(ctr)
 }
 
@@ -662,10 +764,6 @@ func (s *SQLiteState) AddContainer(ctr *Container) error {
 func (s *SQLiteState) RemoveContainer(ctr *Container) error {
 	if !s.valid {
 		return define.ErrDBClosed
-	}
-
-	if ctr.config.Pod != "" {
-		return fmt.Errorf("container %s is part of a pod, use RemoveContainerFromPod instead: %w", ctr.ID(), define.ErrPodExists)
 	}
 
 	return s.removeContainer(ctr)
@@ -752,7 +850,7 @@ func (s *SQLiteState) SaveContainer(ctr *Container) (defErr error) {
 // ContainerInUse checks if other containers depend on the given container
 // It returns a slice of the IDs of the containers depending on the given
 // container. If the slice is empty, no containers depend on the given container
-func (s *SQLiteState) ContainerInUse(ctr *Container) ([]string, error) {
+func (s *SQLiteState) ContainerInUse(ctr *Container) (_ []string, defErr error) {
 	if !s.valid {
 		return nil, define.ErrDBClosed
 	}
@@ -761,7 +859,30 @@ func (s *SQLiteState) ContainerInUse(ctr *Container) ([]string, error) {
 		return nil, define.ErrCtrRemoved
 	}
 
-	rows, err := s.conn.Query("SELECT ID FROM ContainerDependency WHERE DependencyID=?;", ctr.ID())
+	tx, err := s.conn.Begin()
+	if err != nil {
+		return nil, fmt.Errorf("beginning transaction to retrieve container dependents: %w", err)
+	}
+	defer func() {
+		if defErr != nil {
+			if err := tx.Rollback(); err != nil {
+				logrus.Errorf("Rolling back transaction retrieve container dependents: %v", err)
+			}
+		}
+	}()
+
+	row := tx.QueryRow("SELECT 1 FROM ContainerConfig WHERE ID=?;", ctr.ID())
+
+	exists, err := hasContainerBody(ctr.ID(), row)
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		ctr.valid = false
+		return nil, define.ErrNoSuchCtr
+	}
+
+	rows, err := tx.Query("SELECT ID FROM ContainerDependency WHERE DependencyID=?;", ctr.ID())
 	if err != nil {
 		return nil, fmt.Errorf("retrieving containers that depend on container %s: %w", ctr.ID(), err)
 	}
@@ -777,6 +898,10 @@ func (s *SQLiteState) ContainerInUse(ctr *Container) ([]string, error) {
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("committing transaction to retrieve container %s dependents: %w", ctr.ID(), err)
 	}
 
 	return deps, nil
@@ -860,7 +985,7 @@ func (s *SQLiteState) AllContainers(loadState bool) ([]*Container, error) {
 }
 
 // GetNetworks returns the networks this container is a part of.
-func (s *SQLiteState) GetNetworks(ctr *Container) (map[string]types.PerNetworkOptions, error) {
+func (s *SQLiteState) GetNetworks(ctr *Container) ([]types.NamedPerNetworkOptions, error) {
 	if !s.valid {
 		return nil, define.ErrDBClosed
 	}
@@ -882,24 +1007,28 @@ func (s *SQLiteState) GetNetworks(ctr *Container) (map[string]types.PerNetworkOp
 		return nil, err
 	}
 
+	if cfg.Networks == nil && cfg.LegacyNetworks != nil {
+		return convertLegacyNetworks(cfg.LegacyNetworks), nil
+	}
+
 	return cfg.Networks, nil
 }
 
 // NetworkConnect adds the given container to the given network. If aliases are
 // specified, those will be added to the given network.
-func (s *SQLiteState) NetworkConnect(ctr *Container, network string, opts types.PerNetworkOptions) error {
-	return s.networkModify(ctr, network, opts, true, false)
+func (s *SQLiteState) NetworkConnect(ctr *Container, network types.NamedPerNetworkOptions) error {
+	return s.networkModify(ctr, network, true, false)
 }
 
 // NetworkModify will allow you to set new options on an existing connected network
-func (s *SQLiteState) NetworkModify(ctr *Container, network string, opts types.PerNetworkOptions) error {
-	return s.networkModify(ctr, network, opts, false, false)
+func (s *SQLiteState) NetworkModify(ctr *Container, network types.NamedPerNetworkOptions) error {
+	return s.networkModify(ctr, network, false, false)
 }
 
 // NetworkDisconnect disconnects the container from the given network, also
 // removing any aliases in the network.
 func (s *SQLiteState) NetworkDisconnect(ctr *Container, network string) error {
-	return s.networkModify(ctr, network, types.PerNetworkOptions{}, false, true)
+	return s.networkModify(ctr, types.NamedPerNetworkOptions{Name: network}, false, true)
 }
 
 // GetContainerConfig returns a container config from the database by full ID
@@ -996,7 +1125,7 @@ func (s *SQLiteState) GetContainerExitCodeTimeStamp(id string) (*time.Time, erro
 	return &result, nil
 }
 
-// PruneExitCodes removes exit codes older than 5 minutes unless the associated
+// PruneContainerExitCodes removes exit codes older than 5 minutes unless the associated
 // container still exists.
 func (s *SQLiteState) PruneContainerExitCodes() (defErr error) {
 	if !s.valid {
@@ -1194,7 +1323,6 @@ func (s *SQLiteState) RemoveContainerExecSessions(ctr *Container) (defErr error)
 // container ID.
 // WARNING: This function is DANGEROUS. Do not use without reading the full
 // comment on this function in state.go.
-// TODO: Once BoltDB is removed, this can be combined with SafeRewriteContainerConfig.
 func (s *SQLiteState) RewriteContainerConfig(ctr *Container, newCfg *ContainerConfig) error {
 	if !s.valid {
 		return define.ErrDBClosed
@@ -1202,31 +1330,6 @@ func (s *SQLiteState) RewriteContainerConfig(ctr *Container, newCfg *ContainerCo
 
 	if !ctr.valid {
 		return define.ErrCtrRemoved
-	}
-
-	return s.rewriteContainerConfig(ctr, newCfg)
-}
-
-// SafeRewriteContainerConfig rewrites a container's configuration in a more
-// limited fashion than RewriteContainerConfig. It is marked as safe to use
-// under most circumstances, unlike RewriteContainerConfig.
-// DO NOT USE TO: Change container dependencies, change pod membership, change
-// locks, change container ID.
-// TODO: Once BoltDB is removed, this can be combined with RewriteContainerConfig.
-func (s *SQLiteState) SafeRewriteContainerConfig(ctr *Container, oldName, newName string, newCfg *ContainerConfig) error {
-	if !s.valid {
-		return define.ErrDBClosed
-	}
-
-	if !ctr.valid {
-		return define.ErrCtrRemoved
-	}
-
-	if newName != "" && newCfg.Name != newName {
-		return fmt.Errorf("new name %s for container %s must match name in given container config: %w", newName, ctr.ID(), define.ErrInvalidArg)
-	}
-	if newName != "" && oldName == "" {
-		return fmt.Errorf("must provide old name for container if a new name is given: %w", define.ErrInvalidArg)
 	}
 
 	return s.rewriteContainerConfig(ctr, newCfg)
@@ -1310,7 +1413,7 @@ func (s *SQLiteState) RewriteVolumeConfig(volume *Volume, newCfg *VolumeConfig) 
 		}
 	}()
 
-	results, err := tx.Exec("UPDATE VolumeConfig SET Name=?, JSON=? WHERE ID=?;", newCfg.Name, json, volume.Name())
+	results, err := tx.Exec("UPDATE VolumeConfig SET Name=?, JSON=? WHERE Name=?;", newCfg.Name, json, volume.Name())
 	if err != nil {
 		return fmt.Errorf("updating volume config table with new configuration for volume %s: %w", volume.Name(), err)
 	}
@@ -1325,6 +1428,96 @@ func (s *SQLiteState) RewriteVolumeConfig(volume *Volume, newCfg *VolumeConfig) 
 
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("committing transaction to rewrite volume %s config: %w", volume.Name(), err)
+	}
+
+	return nil
+}
+
+// RenameVolume renames the given volume in the database and rewrites its
+// configuration. RewriteVolumeConfig cannot be used here because volume names
+// are stored in both VolumeConfig and VolumeState. Both tables must be updated
+// in one transaction to satisfy the deferred foreign-key relationship between
+// them.
+func (s *SQLiteState) RenameVolume(volume *Volume, newCfg *VolumeConfig) (defErr error) {
+	if !s.valid {
+		return define.ErrDBClosed
+	}
+
+	if !volume.valid {
+		return define.ErrVolumeRemoved
+	}
+
+	newName := newCfg.Name
+	oldName := volume.Name()
+	oldPath := s.runtime.volumePath(oldName)
+	newPath := s.runtime.volumePath(newName)
+
+	json, err := json.Marshal(newCfg)
+	if err != nil {
+		return fmt.Errorf("error marshalling volume %s new config JSON: %w", volume.Name(), err)
+	}
+
+	tx, err := s.conn.Begin()
+	if err != nil {
+		return fmt.Errorf("beginning transaction to rename volume %s: %w", volume.Name(), err)
+	}
+	defer func() {
+		if defErr != nil {
+			if err := tx.Rollback(); err != nil {
+				logrus.Errorf("Rolling back transaction to rename volume %s: %v", volume.Name(), err)
+			}
+		}
+	}()
+
+	// Update VolumeState first.
+	// VolumeState may not exist for all volumes, so we intentionally
+	// do not check RowsAffected here.
+	// The Name column is unique, so renaming to an existing name surfaces as a
+	// SQLite constraint violation on the UPDATE rather than needing a separate
+	// existence query; we map that to ErrVolumeExists.
+	if _, err := tx.Exec("UPDATE VolumeState SET Name=? WHERE Name=?;", newName, oldName); err != nil {
+		if isSQLiteConstraint(err) {
+			return fmt.Errorf("volume with name %q already exists: %w", newName, define.ErrVolumeExists)
+		}
+		return fmt.Errorf("updating volume state name for volume %s: %w", volume.Name(), err)
+	}
+
+	// Update VolumeConfig (Name column + JSON blob)
+	results, err := tx.Exec("UPDATE VolumeConfig SET Name=?, JSON=? WHERE Name=?;", newName, json, oldName)
+	if err != nil {
+		if isSQLiteConstraint(err) {
+			return fmt.Errorf("volume with name %q already exists: %w", newName, define.ErrVolumeExists)
+		}
+		return fmt.Errorf("updating volume config for volume %s: %w", volume.Name(), err)
+	}
+	rows, err := results.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("retrieving volume %s config rename rows affected: %w", volume.Name(), err)
+	}
+	if rows == 0 {
+		volume.valid = false
+		return fmt.Errorf("no volume with name %q found in DB: %w", volume.Name(), define.ErrNoSuchVolume)
+	}
+	if rows > 1 {
+		return fmt.Errorf("renaming volume %s affected %d rows: %w", volume.Name(), rows, define.ErrInternal)
+	}
+
+	renamedStorage := false
+	if err := os.Rename(oldPath, newPath); err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("renaming volume directory %q to %q: %w", oldPath, newPath, err)
+		}
+	} else {
+		renamedStorage = true
+	}
+
+	if err := tx.Commit(); err != nil {
+		if renamedStorage {
+			if rerr := os.Rename(newPath, oldPath); rerr != nil {
+				logrus.Errorf("Failed to rollback volume %s directory rename to %q after database commit failed: %v", newName, oldName, rerr)
+			}
+		}
+		return fmt.Errorf("committing transaction to rename volume %s: %w", volume.Name(), err)
 	}
 
 	return nil
@@ -1347,11 +1540,6 @@ func (s *SQLiteState) Pod(id string) (*Pod, error) {
 			return nil, define.ErrNoSuchPod
 		}
 		return nil, fmt.Errorf("retrieving pod %s config from DB: %w", id, err)
-	}
-
-	ctrCfg := new(ContainerConfig)
-	if err := json.Unmarshal([]byte(rawJSON), ctrCfg); err != nil {
-		return nil, fmt.Errorf("unmarshalling container %s config: %w", id, err)
 	}
 
 	return s.createPod(rawJSON)
@@ -1414,17 +1602,7 @@ func (s *SQLiteState) HasPod(id string) (bool, error) {
 
 	row := s.conn.QueryRow("SELECT 1 FROM PodConfig WHERE ID=?;", id)
 
-	var check int
-	if err := row.Scan(&check); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return false, nil
-		}
-		return false, fmt.Errorf("looking up pod %s in database: %w", id, err)
-	} else if check != 1 {
-		return false, fmt.Errorf("check digit for pod %s lookup incorrect: %w", id, define.ErrInternal)
-	}
-
-	return true, nil
+	return hasPodBody(id, row)
 }
 
 // PodHasContainer checks if the given pod has a container with the given ID
@@ -1465,6 +1643,15 @@ func (s *SQLiteState) PodContainersByID(pod *Pod) ([]string, error) {
 		return nil, define.ErrPodRemoved
 	}
 
+	hasPod, err := s.HasPod(pod.ID())
+	if err != nil {
+		return nil, err
+	}
+	if !hasPod {
+		pod.valid = false
+		return nil, define.ErrNoSuchPod
+	}
+
 	rows, err := s.conn.Query("SELECT ID FROM ContainerConfig WHERE PodID=?;", pod.ID())
 	if err != nil {
 		return nil, fmt.Errorf("retrieving container IDs of pod %s from database: %w", pod.ID(), err)
@@ -1495,6 +1682,15 @@ func (s *SQLiteState) PodContainers(pod *Pod) ([]*Container, error) {
 
 	if !pod.valid {
 		return nil, define.ErrPodRemoved
+	}
+
+	hasPod, err := s.HasPod(pod.ID())
+	if err != nil {
+		return nil, err
+	}
+	if !hasPod {
+		pod.valid = false
+		return nil, define.ErrNoSuchPod
 	}
 
 	rows, err := s.conn.Query("SELECT JSON FROM ContainerConfig WHERE PodID=?;", pod.ID())
@@ -1701,24 +1897,62 @@ func (s *SQLiteState) RemovePodContainers(pod *Pod) (defErr error) {
 		}
 	}()
 
+	hasPod, err := hasPodTx(pod.ID(), tx)
+	if err != nil {
+		return err
+	}
+	if !hasPod {
+		pod.valid = false
+		return define.ErrNoSuchPod
+	}
+
 	rows, err := tx.Query("SELECT ID FROM ContainerConfig WHERE PodID=?;", pod.ID())
 	if err != nil {
 		return fmt.Errorf("retrieving container IDs of pod %s from database: %w", pod.ID(), err)
 	}
 	defer rows.Close()
 
+	var ids []string
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			return fmt.Errorf("scanning container from database: %w", err)
 		}
-
-		if err := s.removeContainerWithTx(id, tx); err != nil {
-			return err
-		}
+		ids = append(ids, id)
 	}
 	if err := rows.Err(); err != nil {
 		return err
+	}
+	if len(ids) == 0 {
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("committing pod containers %s removal transaction: %w", pod.ID(), err)
+		}
+
+		return nil
+	}
+
+	// This is absolutely cursed, but still seems to be the best way to pass an array as a SQLite argument
+	jsonIDs, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM ContainerState WHERE ID in (SELECT value from json_each(?));", jsonIDs); err != nil {
+		return fmt.Errorf("removing pod %s container states: %w", pod.ID(), err)
+	}
+	if _, err := tx.Exec("DELETE FROM ContainerDependency WHERE ID in (SELECT value from json_each(?));", jsonIDs); err != nil {
+		return fmt.Errorf("removing pod %s container dependencies: %w", pod.ID(), err)
+	}
+	if _, err := tx.Exec("DELETE FROM ContainerVolume WHERE ContainerID in (SELECT value from json_each(?));", jsonIDs); err != nil {
+		return fmt.Errorf("removing pod %s container volumes: %w", pod.ID(), err)
+	}
+	if _, err := tx.Exec("DELETE FROM ContainerExecSession WHERE ContainerID in (SELECT value from json_each(?));", jsonIDs); err != nil {
+		return fmt.Errorf("removing pod %s container exec sessions: %w", pod.ID(), err)
+	}
+	if _, err := tx.Exec("DELETE FROM ContainerConfig WHERE ID in (SELECT value from json_each(?));", jsonIDs); err != nil {
+		return fmt.Errorf("removing pod %s container configs: %w", pod.ID(), err)
+	}
+	if _, err := tx.Exec("DELETE FROM IDNamespace WHERE ID in (SELECT value from json_each(?));", jsonIDs); err != nil {
+		return fmt.Errorf("removing pod %s container IDs: %w", pod.ID(), err)
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -1726,50 +1960,6 @@ func (s *SQLiteState) RemovePodContainers(pod *Pod) (defErr error) {
 	}
 
 	return nil
-}
-
-// AddContainerToPod adds the given container to an existing pod
-// The container will be added to the state and the pod
-func (s *SQLiteState) AddContainerToPod(pod *Pod, ctr *Container) error {
-	if !s.valid {
-		return define.ErrDBClosed
-	}
-
-	if !pod.valid {
-		return define.ErrPodRemoved
-	}
-
-	if !ctr.valid {
-		return define.ErrCtrRemoved
-	}
-
-	if ctr.config.Pod != pod.ID() {
-		return fmt.Errorf("container %s is not part of pod %s: %w", ctr.ID(), pod.ID(), define.ErrNoSuchCtr)
-	}
-
-	return s.addContainer(ctr)
-}
-
-// RemoveContainerFromPod removes a container from an existing pod
-// The container will also be removed from the state
-func (s *SQLiteState) RemoveContainerFromPod(pod *Pod, ctr *Container) error {
-	if !s.valid {
-		return define.ErrDBClosed
-	}
-
-	if !pod.valid {
-		return define.ErrPodRemoved
-	}
-
-	if ctr.config.Pod == "" {
-		return fmt.Errorf("container %s is not part of a pod, use RemoveContainer instead: %w", ctr.ID(), define.ErrNoSuchPod)
-	}
-
-	if ctr.config.Pod != pod.ID() {
-		return fmt.Errorf("container %s is not part of pod %s: %w", ctr.ID(), pod.ID(), define.ErrInvalidArg)
-	}
-
-	return s.removeContainer(ctr)
 }
 
 // UpdatePod updates a pod's state from the database.
@@ -1965,7 +2155,7 @@ func (s *SQLiteState) RemoveVolume(volume *Volume) (defErr error) {
 	}
 	defer func() {
 		if defErr != nil {
-			if err := tx.Rollback(); err != nil {
+			if err = tx.Rollback(); err != nil {
 				logrus.Errorf("Rolling back transaction to remove volume %s: %v", volume.Name(), err)
 			}
 		}
@@ -1980,24 +2170,30 @@ func (s *SQLiteState) RemoveVolume(volume *Volume) (defErr error) {
 	var ctrs []string
 	for rows.Next() {
 		var ctr string
-		if err := rows.Scan(&ctr); err != nil {
+		if err = rows.Scan(&ctr); err != nil {
 			return fmt.Errorf("error scanning row for containers using volume %s: %w", volume.Name(), err)
 		}
 		ctrs = append(ctrs, ctr)
 	}
-	if err := rows.Err(); err != nil {
+	if err = rows.Err(); err != nil {
 		return err
 	}
 	if len(ctrs) > 0 {
 		return fmt.Errorf("volume %s is in use by containers %s: %w", volume.Name(), strings.Join(ctrs, ","), define.ErrVolumeBeingUsed)
 	}
 
-	// TODO TODO TODO:
-	// Need to verify that at least 1 row was deleted from VolumeConfig.
-	// Otherwise return ErrNoSuchVolume
-
-	if _, err := tx.Exec("DELETE FROM VolumeConfig WHERE Name=?;", volume.Name()); err != nil {
+	result, err := tx.Exec("DELETE FROM VolumeConfig WHERE Name=?;", volume.Name())
+	if err != nil {
 		return fmt.Errorf("removing volume %s config from DB: %w", volume.Name(), err)
+	}
+
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("getting rows affected for volume %q remove: %w", volume.Name(), err)
+	}
+
+	if rowsAffected == 0 {
+		return fmt.Errorf("no volume with name %q found in DB: %w", volume.Name(), define.ErrNoSuchVolume)
 	}
 
 	if _, err := tx.Exec("DELETE FROM VolumeState WHERE Name=?;", volume.Name()); err != nil {
@@ -2148,6 +2344,7 @@ func (s *SQLiteState) Volume(name string) (*Volume, error) {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, define.ErrNoSuchVolume
 		}
+		return nil, fmt.Errorf("querying volume %s: %w", name, err)
 	}
 
 	vol := new(Volume)
@@ -2176,7 +2373,9 @@ func (s *SQLiteState) LookupVolume(name string) (*Volume, error) {
 		return nil, define.ErrDBClosed
 	}
 
-	rows, err := s.conn.Query("SELECT Name, JSON FROM VolumeConfig WHERE Name LIKE ? ORDER BY LENGTH(Name) ASC;", name+"%")
+	escaper := strings.NewReplacer("\\", "\\\\", "_", "\\_", "%", "\\%")
+	queryString := escaper.Replace(name) + "%"
+	rows, err := s.conn.Query("SELECT Name, JSON FROM VolumeConfig WHERE Name LIKE ? ESCAPE '\\' ORDER BY LENGTH(Name) ASC;", queryString)
 	if err != nil {
 		return nil, fmt.Errorf("querying database for volume %s: %w", name, err)
 	}

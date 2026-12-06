@@ -1,25 +1,24 @@
 package system
 
 import (
+	"context"
 	"fmt"
 
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/cmd/podman/validate"
 	"github.com/spf13/cobra"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/cmd/podman/validate"
 )
 
-var (
-	locksCommand = &cobra.Command{
-		Use:    "locks",
-		Short:  "Debug Libpod's use of locks, identifying any potential conflicts",
-		Args:   validate.NoArgs,
-		Hidden: true,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return runLocks()
-		},
-		Example: "podman system locks",
-	}
-)
+var locksCommand = &cobra.Command{
+	Use:    "locks",
+	Short:  "Debug Libpod's use of locks, identifying any potential conflicts",
+	Args:   validate.NoArgs,
+	Hidden: true,
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		return runLocks(cmd.Context())
+	},
+	Example: "podman system locks",
+}
 
 func init() {
 	registry.Commands = append(registry.Commands, registry.CliCommand{
@@ -27,8 +26,9 @@ func init() {
 		Parent:  systemCmd,
 	})
 }
-func runLocks() error {
-	report, err := registry.ContainerEngine().Locks(registry.Context())
+
+func runLocks(ctx context.Context) error {
+	report, err := registry.ContainerEngine().Locks(ctx)
 	if err != nil {
 		return err
 	}

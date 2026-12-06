@@ -3,15 +3,11 @@
 package system
 
 import (
-	"fmt"
-	"os"
-
-	"github.com/containers/common/pkg/completion"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/cmd/podman/validate"
-	"github.com/containers/podman/v4/libpod/define"
-	"github.com/containers/podman/v4/pkg/domain/entities"
 	"github.com/spf13/cobra"
+	"go.podman.io/common/pkg/completion"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/cmd/podman/validate"
+	"go.podman.io/podman/v6/pkg/domain/entities"
 )
 
 var (
@@ -30,14 +26,12 @@ var (
 		Args:              validate.NoArgs,
 		Short:             "Migrate containers",
 		Long:              migrateDescription,
-		Run:               migrate,
+		RunE:              migrate,
 		ValidArgsFunction: completion.AutocompleteNone,
 	}
 )
 
-var (
-	migrateOptions entities.SystemMigrateOptions
-)
+var migrateOptions entities.SystemMigrateOptions
 
 func init() {
 	registry.Commands = append(registry.Commands, registry.CliCommand{
@@ -50,16 +44,12 @@ func init() {
 	newRuntimeFlagName := "new-runtime"
 	flags.StringVar(&migrateOptions.NewRuntime, newRuntimeFlagName, "", "Specify a new runtime for all containers")
 	_ = migrateCommand.RegisterFlagCompletionFunc(newRuntimeFlagName, completion.AutocompleteNone)
+
+	flags.BoolVar(&migrateOptions.MigrateDB, "migrate-db", false, "Migrate database from BoltDB to SQLite")
+	// TODO (7.0): remove the migrate-db flag, superseded by automatic migration on reboot (#30210).
+	_ = flags.MarkHidden("migrate-db")
 }
 
-func migrate(cmd *cobra.Command, args []string) {
-	if err := registry.ContainerEngine().Migrate(registry.Context(), migrateOptions); err != nil {
-		fmt.Println(err)
-
-		// FIXME change this to return the error like other commands
-		// defer will never run on os.Exit()
-		//nolint:gocritic
-		os.Exit(define.ExecErrorCodeGeneric)
-	}
-	os.Exit(0)
+func migrate(cmd *cobra.Command, _ []string) error {
+	return registry.ContainerEngine().Migrate(cmd.Context(), migrateOptions)
 }

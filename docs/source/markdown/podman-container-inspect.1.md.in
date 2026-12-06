@@ -40,7 +40,9 @@ Valid placeholders for the Go template are listed below:
 | .Image                   | Container image ID (64-char hash)                  |
 | .ImageDigest             | Container image digest (sha256:+64-char hash)      |
 | .ImageName               | Container image name (string)                      |
+| .InitContainerType       | Type of init container if applicable (string)      |
 | .IsInfra                 | Is this an infra container? (string: true/false)   |
+| .IsInitCtr               | Is this an init container? (string: true/false)    |
 | .IsService               | Is this a service container? (string: true/false)  |
 | .KubeExitCodePropagation | Kube exit-code propagation (string)                |
 | .LockNumber              | Number of the container's Libpod lock              |
@@ -62,6 +64,10 @@ Valid placeholders for the Go template are listed below:
 | .SizeRw                  | Size of upper (R/W) container layer, in bytes [1]  |
 | .State ...               | Container state info (struct)                      |
 | .StaticDir               | Path to container metadata dir (string)            |
+| .UseImageHostname        | Use /etc/hostname from the image if it exists? (string: true/false)
+|
+| .UseImageHosts           | Use /etc/hosts from the image? (string: true/false)
+|
 
 [1] This format specifier requires the **--size** option
 
@@ -72,9 +78,9 @@ Valid placeholders for the Go template are listed below:
 In addition to normal output, display the total file size if the type is a container.
 
 
-## EXAMPLE
+## EXAMPLES
 
-Inspect the specified container and print its information in json format.
+Inspect the specified container and print its information in JSON format.
 ```
 $ podman container inspect foobar
 [
@@ -235,7 +241,7 @@ $ podman container inspect foobar
                 "Tag": "",
                 "Size": "0B"
             },
-            "NetworkMode": "slirp4netns",
+            "NetworkMode": "pasta",
             "PortBindings": {},
             "RestartPolicy": {
                 "Name": "",
@@ -292,7 +298,7 @@ $ podman container inspect foobar
             "KernelMemory": 0,
             "MemoryReservation": 0,
             "MemorySwap": 0,
-            "MemorySwappiness": 0,
+            "MemorySwappiness": null,
             "OomKillDisable": false,
             "PidsLimit": 2048,
             "Ulimits": [],
@@ -324,8 +330,11 @@ $ podman container inspect --latest --format {{.EffectiveCaps}}
 [CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_FSETID CAP_KILL CAP_NET_BIND_SERVICE CAP_SETFCAP CAP_SETGID CAP_SETPCAP CAP_SETUID]
 ```
 
+Inspect the specified container to check whether it is an init container and its type.
+```
+$ podman container inspect my-init-ctr --format "{{.IsInitCtr}} {{.InitContainerType}}"
+true always
+```
+
 ## SEE ALSO
 **[podman(1)](podman.1.md)**, **[podman-container(1)](podman-container.1.md)**, **[podman-inspect(1)](podman-inspect.1.md)**
-
-## HISTORY
-Sep 2021, Originally compiled by Dan Walsh <dwalsh@redhat.com>

@@ -1,33 +1,35 @@
-//go:build !remote
+//go:build !remote && (linux || freebsd)
 
 package libpod
 
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
 
-	"github.com/containers/buildah/pkg/parse"
-	nettypes "github.com/containers/common/libnetwork/types"
-	"github.com/containers/common/pkg/config"
-	"github.com/containers/common/pkg/secrets"
-	"github.com/containers/image/v5/manifest"
-	"github.com/containers/image/v5/types"
-	"github.com/containers/podman/v4/libpod/define"
-	"github.com/containers/podman/v4/libpod/events"
-	"github.com/containers/podman/v4/pkg/namespaces"
-	"github.com/containers/podman/v4/pkg/specgen"
-	"github.com/containers/podman/v4/pkg/util"
-	"github.com/containers/storage"
-	"github.com/containers/storage/pkg/idtools"
-	"github.com/containers/storage/pkg/regexp"
 	"github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/opencontainers/runtime-tools/generate"
 	"github.com/sirupsen/logrus"
+	nettypes "go.podman.io/common/libnetwork/types"
+	"go.podman.io/common/pkg/config"
+	"go.podman.io/common/pkg/secrets"
+	"go.podman.io/image/v5/manifest"
+	"go.podman.io/image/v5/pkg/cli/basetls"
+	"go.podman.io/podman/v6/libpod/define"
+	"go.podman.io/podman/v6/libpod/events"
+	"go.podman.io/podman/v6/pkg/namespaces"
+	"go.podman.io/podman/v6/pkg/util"
+	"go.podman.io/storage"
+	"go.podman.io/storage/pkg/fileutils"
+	"go.podman.io/storage/pkg/idtools"
+	"go.podman.io/storage/pkg/regexp"
 )
 
 var umaskRegex = regexp.Delayed(`^[0-7]{1,4}$`)
@@ -83,6 +85,10 @@ func WithStorageConfig(config storage.StoreOptions) RuntimeOption {
 			copy(rt.storageConfig.GIDMap, config.GIDMap)
 		}
 
+		if config.PullOptions != nil {
+			rt.storageConfig.PullOptions = maps.Clone(config.PullOptions)
+		}
+
 		// If any one of runroot, graphroot, graphdrivername,
 		// or graphdriveroptions are set, then GraphRoot and RunRoot
 		// must be set
@@ -122,22 +128,6 @@ func WithImageStore(imageStore string) RuntimeOption {
 		}
 
 		rt.storageConfig.ImageStore = imageStore
-
-		return nil
-	}
-}
-
-// WithSignaturePolicy specifies the path of a file which decides how trust is
-// managed for images we've pulled.
-// If this is not specified, the system default configuration will be used
-// instead.
-func WithSignaturePolicy(path string) RuntimeOption {
-	return func(rt *Runtime) error {
-		if rt.valid {
-			return define.ErrRuntimeFinalized
-		}
-
-		rt.config.Engine.SignaturePolicyPath = path
 
 		return nil
 	}
@@ -189,46 +179,6 @@ func WithConmonPath(path string) RuntimeOption {
 	}
 }
 
-// WithConmonEnv specifies the environment variable list for the conmon process.
-func WithConmonEnv(environment []string) RuntimeOption {
-	return func(rt *Runtime) error {
-		if rt.valid {
-			return define.ErrRuntimeFinalized
-		}
-
-		rt.config.Engine.ConmonEnvVars.Set(environment)
-
-		return nil
-	}
-}
-
-// WithNetworkCmdPath specifies the path to the slirp4netns binary which manages the
-// runtime.
-func WithNetworkCmdPath(path string) RuntimeOption {
-	return func(rt *Runtime) error {
-		if rt.valid {
-			return define.ErrRuntimeFinalized
-		}
-
-		rt.config.Engine.NetworkCmdPath = path
-
-		return nil
-	}
-}
-
-// WithNetworkBackend specifies the name of the network backend.
-func WithNetworkBackend(name string) RuntimeOption {
-	return func(rt *Runtime) error {
-		if rt.valid {
-			return define.ErrRuntimeFinalized
-		}
-
-		rt.config.Network.NetworkBackend = name
-
-		return nil
-	}
-}
-
 // WithCgroupManager specifies the manager implementation name which is used to
 // handle cgroups for containers.
 // Current valid values are "cgroupfs" and "systemd".
@@ -268,16 +218,19 @@ func WithStaticDir(dir string) RuntimeOption {
 func WithRegistriesConf(path string) RuntimeOption {
 	logrus.Debugf("Setting custom registries.conf: %q", path)
 	return func(rt *Runtime) error {
-		if _, err := os.Stat(path); err != nil {
+		if err := fileutils.Exists(path); err != nil {
 			return fmt.Errorf("locating specified registries.conf: %w", err)
-		}
-		if rt.imageContext == nil {
-			rt.imageContext = &types.SystemContext{
-				BigFilesTemporaryDir: parse.GetTempDir(),
-			}
 		}
 
 		rt.imageContext.SystemRegistriesConfPath = path
+		return nil
+	}
+}
+
+// WithBaseTLSConfig sets the TLS _algorithm_ options for the runtime.
+func WithBaseTLSConfig(baseTLSConfig *basetls.Config) RuntimeOption {
+	return func(rt *Runtime) error {
+		rt.imageContext.BaseTLSConfig = baseTLSConfig.TLSConfig()
 		return nil
 	}
 }
@@ -299,10 +252,8 @@ func WithHooksDir(hooksDirs ...string) RuntimeOption {
 			return define.ErrRuntimeFinalized
 		}
 
-		for _, hooksDir := range hooksDirs {
-			if hooksDir == "" {
-				return fmt.Errorf("empty-string hook directories are not supported: %w", define.ErrInvalidArg)
-			}
+		if slices.Contains(hooksDirs, "") {
+			return fmt.Errorf("empty-string hook directories are not supported: %w", define.ErrInvalidArg)
 		}
 
 		rt.config.Engine.HooksDir.Set(hooksDirs)
@@ -321,7 +272,29 @@ func WithCDI(devices []string) CtrCreateOption {
 	}
 }
 
-// WithStorageOpts sets the devices to check for CDI configuration.
+// WithGPUs sets the devices to check for CDI configuration.
+func WithGPUs(gpus []string) CtrCreateOption {
+	return func(ctr *Container) error {
+		if ctr.valid {
+			return define.ErrCtrFinalized
+		}
+		ctr.config.GPUs = gpus
+		return nil
+	}
+}
+
+func WithCDISpecDirs(cdiSpecDirs []string) RuntimeOption {
+	return func(rt *Runtime) error {
+		if rt.valid {
+			return define.ErrRuntimeFinalized
+		}
+
+		rt.config.Engine.CdiSpecDirs.Set(cdiSpecDirs)
+		return nil
+	}
+}
+
+// WithStorageOpts sets per-container storage options when creating rootfs.
 func WithStorageOpts(storageOpts map[string]string) CtrCreateOption {
 	return func(ctr *Container) error {
 		if ctr.valid {
@@ -364,20 +337,6 @@ func WithTmpDir(dir string) RuntimeOption {
 	}
 }
 
-// WithNoPivotRoot sets the runtime to use MS_MOVE instead of PIVOT_ROOT when
-// starting containers.
-func WithNoPivotRoot() RuntimeOption {
-	return func(rt *Runtime) error {
-		if rt.valid {
-			return define.ErrRuntimeFinalized
-		}
-
-		rt.config.Engine.NoPivotRoot = true
-
-		return nil
-	}
-}
-
 // WithNetworkConfigDir sets the network configuration directory.
 func WithNetworkConfigDir(dir string) RuntimeOption {
 	return func(rt *Runtime) error {
@@ -386,39 +345,6 @@ func WithNetworkConfigDir(dir string) RuntimeOption {
 		}
 
 		rt.config.Network.NetworkConfigDir = dir
-
-		return nil
-	}
-}
-
-// WithCNIPluginDir sets the CNI plugins directory.
-func WithCNIPluginDir(dir string) RuntimeOption {
-	return func(rt *Runtime) error {
-		if rt.valid {
-			return define.ErrRuntimeFinalized
-		}
-
-		rt.config.Network.CNIPluginDirs.Set([]string{dir})
-
-		return nil
-	}
-}
-
-// WithNamespace sets the namespace for libpod.
-// Namespaces are used to create scopes to separate containers and pods
-// in the state.
-// When namespace is set, libpod will only view containers and pods in
-// the same namespace. All containers and pods created will default to
-// the namespace set here.
-// A namespace of "", the empty string, is equivalent to no namespace,
-// and all containers and pods will be visible.
-func WithNamespace(ns string) RuntimeOption {
-	return func(rt *Runtime) error {
-		if rt.valid {
-			return define.ErrRuntimeFinalized
-		}
-
-		rt.config.Engine.Namespace = ns
 
 		return nil
 	}
@@ -435,20 +361,6 @@ func WithVolumePath(volPath string) RuntimeOption {
 
 		rt.config.Engine.VolumePath = volPath
 		rt.storageSet.VolumePathSet = true
-
-		return nil
-	}
-}
-
-// WithDefaultInfraCommand sets the command to
-// run on pause container start up.
-func WithDefaultInfraCommand(cmd string) RuntimeOption {
-	return func(rt *Runtime) error {
-		if rt.valid {
-			return define.ErrRuntimeFinalized
-		}
-
-		rt.config.Engine.InfraCommand = cmd
 
 		return nil
 	}
@@ -514,6 +426,9 @@ func WithEnableSDNotify() RuntimeOption {
 // WithSyslog sets a runtime option so we know that we have to log to the syslog as well
 func WithSyslog() RuntimeOption {
 	return func(rt *Runtime) error {
+		if rt.valid {
+			return define.ErrRuntimeFinalized
+		}
 		rt.syslog = true
 		return nil
 	}
@@ -530,6 +445,20 @@ func WithRuntimeFlags(runtimeFlags []string) RuntimeOption {
 	}
 }
 
+// WithNoBoltError suppresses errors when a Bolt database exists, which would
+// otherwise prevent creation of a runtime. Useful when migrating the BoltDB
+// database to SQLite, which is otherwise impossible as we'll error before
+// getting to the migration code.
+func WithNoBoltError() RuntimeOption {
+	return func(rt *Runtime) error {
+		if rt.valid {
+			return define.ErrRuntimeFinalized
+		}
+		rt.noBoltError = true
+		return nil
+	}
+}
+
 // Container Creation Options
 
 // WithMaxLogSize sets the maximum size of container logs.
@@ -537,7 +466,7 @@ func WithRuntimeFlags(runtimeFlags []string) RuntimeOption {
 func WithMaxLogSize(limit int64) CtrCreateOption {
 	return func(ctr *Container) error {
 		if ctr.valid {
-			return define.ErrRuntimeFinalized
+			return define.ErrCtrFinalized
 		}
 		ctr.config.LogSize = limit
 
@@ -557,7 +486,7 @@ func WithShmDir(dir string) CtrCreateOption {
 	}
 }
 
-// WithNOShmMount tells libpod whether to mount /dev/shm
+// WithNoShm tells libpod whether to mount /dev/shm
 func WithNoShm(mount bool) CtrCreateOption {
 	return func(ctr *Container) error {
 		if ctr.valid {
@@ -757,9 +686,7 @@ func WithLabels(labels map[string]string) CtrCreateOption {
 		}
 
 		ctr.config.Labels = make(map[string]string)
-		for key, value := range labels {
-			ctr.config.Labels[key] = value
-		}
+		maps.Copy(ctr.config.Labels, labels)
 
 		return nil
 	}
@@ -841,28 +768,6 @@ func WithIDMappings(idmappings storage.IDMappingOptions) CtrCreateOption {
 	}
 }
 
-// WithUTSNSFromPod indicates that the container should join the UTS namespace of
-// its pod
-func WithUTSNSFromPod(p *Pod) CtrCreateOption {
-	return func(ctr *Container) error {
-		if ctr.valid {
-			return define.ErrCtrFinalized
-		}
-
-		if err := validPodNSOption(p, ctr.config.Pod); err != nil {
-			return err
-		}
-
-		infraContainer, err := p.InfraContainerID()
-		if err != nil {
-			return err
-		}
-		ctr.config.UTSNsCtr = infraContainer
-
-		return nil
-	}
-}
-
 // WithIPCNSFrom indicates that the container should join the IPC namespace of
 // the given container.
 // If the container has joined a pod, it can only join the namespaces of
@@ -878,25 +783,6 @@ func WithIPCNSFrom(nsCtr *Container) CtrCreateOption {
 		}
 
 		ctr.config.IPCNsCtr = nsCtr.ID()
-
-		return nil
-	}
-}
-
-// WithMountNSFrom indicates that the container should join the mount namespace
-// of the given container.
-// If the container has joined a pod, it can only join the namespaces of
-// containers in the same pod.
-func WithMountNSFrom(nsCtr *Container) CtrCreateOption {
-	return func(ctr *Container) error {
-		if ctr.valid {
-			return define.ErrCtrFinalized
-		}
-
-		if err := checkDependencyContainer(nsCtr, ctr); err != nil {
-			return err
-		}
-		ctr.config.MountNsCtr = nsCtr.ID()
 
 		return nil
 	}
@@ -1058,7 +944,7 @@ func WithDependencyCtrs(ctrs []*Container) CtrCreateOption {
 // namespace with a minimal configuration.
 // An optional array of port mappings can be provided.
 // Conflicts with WithNetNSFrom().
-func WithNetNS(portMappings []nettypes.PortMapping, exposedPorts map[uint16][]string, postConfigureNetNS bool, netmode string, networks map[string]nettypes.PerNetworkOptions) CtrCreateOption {
+func WithNetNS(portMappings []nettypes.PortMapping, postConfigureNetNS bool, netmode string, networks []nettypes.NamedPerNetworkOptions) CtrCreateOption {
 	return func(ctr *Container) error {
 		if ctr.valid {
 			return define.ErrCtrFinalized
@@ -1068,12 +954,25 @@ func WithNetNS(portMappings []nettypes.PortMapping, exposedPorts map[uint16][]st
 		ctr.config.NetMode = namespaces.NetworkMode(netmode)
 		ctr.config.CreateNetNS = true
 		ctr.config.PortMappings = portMappings
-		ctr.config.ExposedPorts = exposedPorts
 
 		if !ctr.config.NetMode.IsBridge() && len(networks) > 0 {
 			return errors.New("cannot use networks when network mode is not bridge")
 		}
 		ctr.config.Networks = networks
+
+		return nil
+	}
+}
+
+// WithExposedPorts includes a set of ports that were exposed by the image in
+// the container config, e.g. for display when the container is inspected.
+func WithExposedPorts(exposedPorts map[uint16][]string) CtrCreateOption {
+	return func(ctr *Container) error {
+		if ctr.valid {
+			return define.ErrCtrFinalized
+		}
+
+		ctr.config.ExposedPorts = exposedPorts
 
 		return nil
 	}
@@ -1101,7 +1000,7 @@ func WithLogDriver(driver string) CtrCreateOption {
 		switch driver {
 		case "":
 			return fmt.Errorf("log driver must be set: %w", define.ErrInvalidArg)
-		case define.JournaldLogging, define.KubernetesLogging, define.JSONLogging, define.NoLogging, define.PassthroughLogging:
+		case define.JournaldLogging, define.KubernetesLogging, define.JSONLogging, define.NoLogging, define.PassthroughLogging, define.PassthroughTTYLogging:
 			break
 		default:
 			return fmt.Errorf("invalid log driver: %w", define.ErrInvalidArg)
@@ -1122,8 +1021,16 @@ func WithLogPath(path string) CtrCreateOption {
 		if path == "" {
 			return fmt.Errorf("log path must be set: %w", define.ErrInvalidArg)
 		}
+		if isDirectory(path) {
+			containerDir := filepath.Join(path, ctr.ID())
+			if err := os.Mkdir(containerDir, 0o755); err != nil {
+				return fmt.Errorf("failed to create container log directory %s: %w", containerDir, err)
+			}
 
-		ctr.config.LogPath = path
+			ctr.config.LogPath = filepath.Join(containerDir, "ctr.log")
+		} else {
+			ctr.config.LogPath = path
+		}
 
 		return nil
 	}
@@ -1140,6 +1047,47 @@ func WithLogTag(tag string) CtrCreateOption {
 		}
 
 		ctr.config.LogTag = tag
+
+		return nil
+	}
+}
+
+// WithLogLabels sets the labels to the log file.
+func WithLogLabels(logLabels map[string]string) CtrCreateOption {
+	return func(ctr *Container) error {
+		if ctr.valid {
+			return define.ErrCtrFinalized
+		}
+
+		ctr.config.LogLabels = logLabels
+
+		return nil
+	}
+}
+
+// WithLogRotate sets whether the container's log file should be rotated
+// instead of truncated when the maximum size is reached.
+func WithLogRotate(rotate bool) CtrCreateOption {
+	return func(ctr *Container) error {
+		if ctr.valid {
+			return define.ErrCtrFinalized
+		}
+
+		ctr.config.LogRotate = rotate
+
+		return nil
+	}
+}
+
+// WithLogMaxFiles sets the maximum number of rotated log files to keep.
+// This is only meaningful when log rotation is enabled.
+func WithLogMaxFiles(maxFiles uint) CtrCreateOption {
+	return func(ctr *Container) error {
+		if ctr.valid {
+			return define.ErrCtrFinalized
+		}
+
+		ctr.config.LogMaxFiles = maxFiles
 
 		return nil
 	}
@@ -1329,28 +1277,12 @@ func WithRootFS(rootfs string, overlay bool, mapping *string) CtrCreateOption {
 		if ctr.valid {
 			return define.ErrCtrFinalized
 		}
-		if _, err := os.Stat(rootfs); err != nil {
+		if err := fileutils.Exists(rootfs); err != nil {
 			return err
 		}
 		ctr.config.Rootfs = rootfs
 		ctr.config.RootfsOverlay = overlay
 		ctr.config.RootfsMapping = mapping
-		return nil
-	}
-}
-
-// WithCtrNamespace sets the namespace the container will be created in.
-// Namespaces are used to create separate views of Podman's state - runtimes can
-// join a specific namespace and see only containers and pods in that namespace.
-// Empty string namespaces are allowed, and correspond to a lack of namespace.
-func WithCtrNamespace(ns string) CtrCreateOption {
-	return func(ctr *Container) error {
-		if ctr.valid {
-			return define.ErrCtrFinalized
-		}
-
-		ctr.config.Namespace = ns
-
 		return nil
 	}
 }
@@ -1364,6 +1296,19 @@ func WithUseImageResolvConf() CtrCreateOption {
 		}
 
 		ctr.config.UseImageResolvConf = true
+
+		return nil
+	}
+}
+
+// WithUseImageHostname tells the container not to bind-mount /etc/hostname in.
+func WithUseImageHostname() CtrCreateOption {
+	return func(ctr *Container) error {
+		if ctr.valid {
+			return define.ErrCtrFinalized
+		}
+
+		ctr.config.UseImageHostname = true
 
 		return nil
 	}
@@ -1392,12 +1337,11 @@ func WithRestartPolicy(policy string) CtrCreateOption {
 			return define.ErrCtrFinalized
 		}
 
-		switch policy {
-		case define.RestartPolicyNone, define.RestartPolicyNo, define.RestartPolicyOnFailure, define.RestartPolicyAlways, define.RestartPolicyUnlessStopped:
-			ctr.config.RestartPolicy = policy
-		default:
-			return fmt.Errorf("%q is not a valid restart policy: %w", policy, define.ErrInvalidArg)
+		if err := define.ValidateRestartPolicy(policy); err != nil {
+			return err
 		}
+
+		ctr.config.RestartPolicy = policy
 
 		return nil
 	}
@@ -1426,7 +1370,7 @@ func WithNamedVolumes(volumes []*ContainerNamedVolume) CtrCreateOption {
 		}
 
 		for _, vol := range volumes {
-			mountOpts, err := util.ProcessOptions(vol.Options, false, "")
+			mountOpts, noCreate, err := util.ProcessOptions(vol.Options, false, "")
 			if err != nil {
 				return fmt.Errorf("processing options for named volume %q mounted at %q: %w", vol.Name, vol.Dest, err)
 			}
@@ -1437,8 +1381,26 @@ func WithNamedVolumes(volumes []*ContainerNamedVolume) CtrCreateOption {
 				Options:     mountOpts,
 				IsAnonymous: vol.IsAnonymous,
 				SubPath:     vol.SubPath,
+				NoCreate:    noCreate,
 			})
 		}
+
+		return nil
+	}
+}
+
+// WithNamedVolumeCreateOptions sets options used only when creating named
+// volumes. The map is keyed by the volume's container destination.
+func WithNamedVolumeCreateOptions(options map[string]NamedVolumeCreateOptions) CtrCreateOption {
+	return func(ctr *Container) error {
+		if ctr.valid {
+			return define.ErrCtrFinalized
+		}
+
+		if ctr.namedVolumeCreateOptions == nil {
+			ctr.namedVolumeCreateOptions = make(map[string]NamedVolumeCreateOptions, len(options))
+		}
+		maps.Copy(ctr.namedVolumeCreateOptions, options)
 
 		return nil
 	}
@@ -1475,8 +1437,22 @@ func WithImageVolumes(volumes []*ContainerImageVolume) CtrCreateOption {
 				Dest:      vol.Dest,
 				Source:    vol.Source,
 				ReadWrite: vol.ReadWrite,
+				SubPath:   vol.SubPath,
 			})
 		}
+
+		return nil
+	}
+}
+
+// WithImageVolumes adds the given artifact volumes to the container.
+func WithArtifactVolumes(volumes []*ContainerArtifactVolume) CtrCreateOption {
+	return func(ctr *Container) error {
+		if ctr.valid {
+			return define.ErrCtrFinalized
+		}
+
+		ctr.config.ArtifactVolumes = volumes
 
 		return nil
 	}
@@ -1489,6 +1465,43 @@ func WithHealthCheck(healthCheck *manifest.Schema2HealthConfig) CtrCreateOption 
 			return define.ErrCtrFinalized
 		}
 		ctr.config.HealthCheckConfig = healthCheck
+		return nil
+	}
+}
+
+// WithHealthCheckLogDestination adds the healthLogDestination to the container config
+func WithHealthCheckLogDestination(destination string) CtrCreateOption {
+	return func(ctr *Container) error {
+		if ctr.valid {
+			return define.ErrCtrFinalized
+		}
+		dest, err := define.GetValidHealthCheckDestination(destination)
+		if err != nil {
+			return err
+		}
+		ctr.config.HealthLogDestination = &dest
+		return nil
+	}
+}
+
+// WithHealthCheckMaxLogCount adds the healthMaxLogCount to the container config
+func WithHealthCheckMaxLogCount(maxLogCount uint) CtrCreateOption {
+	return func(ctr *Container) error {
+		if ctr.valid {
+			return define.ErrCtrFinalized
+		}
+		ctr.config.HealthMaxLogCount = &maxLogCount
+		return nil
+	}
+}
+
+// WithHealthCheckMaxLogSize adds the healthMaxLogSize to the container config
+func WithHealthCheckMaxLogSize(maxLogSize uint) CtrCreateOption {
+	return func(ctr *Container) error {
+		if ctr.valid {
+			return define.ErrCtrFinalized
+		}
+		ctr.config.HealthMaxLogSize = &maxLogSize
 		return nil
 	}
 }
@@ -1554,6 +1567,20 @@ func withIsInfra() CtrCreateOption {
 	}
 }
 
+// withIsDefaultInfra allows us to differentiate between the default infra containers generated
+// directly by podman and custom infra containers within the container config
+func withIsDefaultInfra() CtrCreateOption {
+	return func(ctr *Container) error {
+		if ctr.valid {
+			return define.ErrCtrFinalized
+		}
+
+		ctr.config.IsDefaultInfra = true
+
+		return nil
+	}
+}
+
 // WithIsService allows us to differentiate between service containers and other container
 // within the container config.  It also sets the exit-code propagation of the
 // service container.
@@ -1613,8 +1640,6 @@ func WithVolumeName(name string) VolumeCreateOption {
 }
 
 // WithVolumeDriver sets the volume's driver.
-// It is presently not implemented, but will be supported in a future Podman
-// release.
 func WithVolumeDriver(driver string) VolumeCreateOption {
 	return func(volume *Volume) error {
 		if volume.valid {
@@ -1634,9 +1659,7 @@ func WithVolumeLabels(labels map[string]string) VolumeCreateOption {
 		}
 
 		volume.config.Labels = make(map[string]string)
-		for key, value := range labels {
-			volume.config.Labels[key] = value
-		}
+		maps.Copy(volume.config.Labels, labels)
 
 		return nil
 	}
@@ -1662,9 +1685,7 @@ func WithVolumeOptions(options map[string]string) VolumeCreateOption {
 		}
 
 		volume.config.Options = make(map[string]string)
-		for key, value := range options {
-			volume.config.Options[key] = value
-		}
+		maps.Copy(volume.config.Options, options)
 
 		return nil
 	}
@@ -1748,10 +1769,10 @@ func WithVolumeDisableQuota() VolumeCreateOption {
 	}
 }
 
-// withSetAnon sets a bool notifying libpod that this volume is anonymous and
+// WithVolumeAnonymous sets a bool notifying libpod that this volume is anonymous and
 // should be removed when containers using it are removed and volumes are
 // specified for removal.
-func withSetAnon() VolumeCreateOption {
+func WithVolumeAnonymous() VolumeCreateOption {
 	return func(volume *Volume) error {
 		if volume.valid {
 			return define.ErrVolumeFinalized
@@ -1827,7 +1848,7 @@ func WithSecrets(containerSecrets []*ContainerSecret) CtrCreateOption {
 	}
 }
 
-// WithSecrets adds environment variable secrets to the container
+// WithEnvSecrets adds environment variable secrets to the container
 func WithEnvSecrets(envSecrets map[string]string) CtrCreateOption {
 	return func(ctr *Container) error {
 		ctr.config.EnvSecrets = make(map[string]*secrets.Secret)
@@ -1908,25 +1929,6 @@ func WithSelectedPasswordManagement(passwd *bool) CtrCreateOption {
 	}
 }
 
-// WithInfraConfig allows for inheritance of compatible config entities from the infra container
-func WithInfraConfig(compatibleOptions InfraInherit) CtrCreateOption {
-	return func(ctr *Container) error {
-		if ctr.valid {
-			return define.ErrCtrFinalized
-		}
-		compatMarshal, err := json.Marshal(compatibleOptions)
-		if err != nil {
-			return errors.New("could not marshal compatible options")
-		}
-
-		err = json.Unmarshal(compatMarshal, ctr.config)
-		if err != nil {
-			return errors.New("could not unmarshal compatible options into container config")
-		}
-		return nil
-	}
-}
-
 // WithStartupHealthcheck sets a startup healthcheck for the container.
 // Requires that a healthcheck must be set.
 func WithStartupHealthcheck(startupHC *define.StartupHealthCheck) CtrCreateOption {
@@ -2000,7 +2002,7 @@ func WithPodRestartPolicy(policy string) PodCreateOption {
 		}
 
 		switch policy {
-		//TODO: v5.0 if no restart policy is set, follow k8s convention and default to Always
+		// TODO: v5.0 if no restart policy is set, follow k8s convention and default to Always
 		case define.RestartPolicyNone, define.RestartPolicyNo, define.RestartPolicyOnFailure, define.RestartPolicyAlways, define.RestartPolicyUnlessStopped:
 			pod.config.RestartPolicy = policy
 		default:
@@ -2044,18 +2046,6 @@ func WithPodHostname(hostname string) PodCreateOption {
 	}
 }
 
-// WithInfraConmonPidFile sets the path to a custom conmon PID file for the
-// infra container.
-func WithInfraConmonPidFile(path string, infraSpec *specgen.SpecGenerator) PodCreateOption {
-	return func(pod *Pod) error {
-		if pod.valid {
-			return define.ErrPodFinalized
-		}
-		infraSpec.ConmonPidFile = path
-		return nil
-	}
-}
-
 // WithPodLabels sets the labels of a pod.
 func WithPodLabels(labels map[string]string) PodCreateOption {
 	return func(pod *Pod) error {
@@ -2064,9 +2054,7 @@ func WithPodLabels(labels map[string]string) PodCreateOption {
 		}
 
 		pod.config.Labels = make(map[string]string)
-		for key, value := range labels {
-			pod.config.Labels[key] = value
-		}
+		maps.Copy(pod.config.Labels, labels)
 
 		return nil
 	}
@@ -2085,7 +2073,7 @@ func WithPodCgroupParent(path string) PodCreateOption {
 	}
 }
 
-// WithPodCgroups tells containers in this pod to use the cgroup created for
+// WithPodParent tells containers in this pod to use the cgroup created for
 // this pod.
 // This can still be overridden at the container level by explicitly specifying
 // a Cgroup parent.
@@ -2096,23 +2084,6 @@ func WithPodParent() PodCreateOption {
 		}
 
 		pod.config.UsePodCgroup = true
-
-		return nil
-	}
-}
-
-// WithPodNamespace sets the namespace for the created pod.
-// Namespaces are used to create separate views of Podman's state - runtimes can
-// join a specific namespace and see only containers and pods in that namespace.
-// Empty string namespaces are allowed, and correspond to a lack of namespace.
-// Containers must belong to the same namespace as the pod they join.
-func WithPodNamespace(ns string) PodCreateOption {
-	return func(pod *Pod) error {
-		if pod.valid {
-			return define.ErrPodFinalized
-		}
-
-		pod.config.Namespace = ns
 
 		return nil
 	}
@@ -2145,24 +2116,6 @@ func WithPodNet() PodCreateOption {
 		}
 
 		pod.config.UsePodNet = true
-
-		return nil
-	}
-}
-
-// WithPodMount tells containers in this pod to use the mount namespace
-// created for this pod.
-// Containers in a pod will inherit the kernel namespaces from the
-// first container added.
-// TODO implement WithMountNSFrom, so WithMountNsFromPod functions properly
-// Then this option can be added on the pod level
-func WithPodMount() PodCreateOption {
-	return func(pod *Pod) error {
-		if pod.valid {
-			return define.ErrPodFinalized
-		}
-
-		pod.config.UsePodMount = true
 
 		return nil
 	}

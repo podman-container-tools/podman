@@ -1,3 +1,5 @@
+//go:build !remote && (linux || freebsd)
+
 package libpod
 
 import (
@@ -6,19 +8,23 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
-	"github.com/containers/common/libimage"
-	"github.com/containers/common/pkg/config"
-	"github.com/containers/image/v5/types"
-	"github.com/containers/podman/v4/libpod"
-	"github.com/containers/podman/v4/pkg/api/handlers/utils"
-	api "github.com/containers/podman/v4/pkg/api/types"
-	"github.com/containers/podman/v4/pkg/auth"
-	"github.com/containers/podman/v4/pkg/channel"
-	"github.com/containers/podman/v4/pkg/domain/entities"
 	"github.com/gorilla/schema"
 	"github.com/sirupsen/logrus"
+	"go.podman.io/common/libimage"
+	"go.podman.io/common/pkg/config"
+	"go.podman.io/image/v5/types"
+	"go.podman.io/podman/v6/libpod"
+	"go.podman.io/podman/v6/pkg/api/handlers/utils"
+	api "go.podman.io/podman/v6/pkg/api/types"
+	"go.podman.io/podman/v6/pkg/auth"
+	"go.podman.io/podman/v6/pkg/channel"
+	"go.podman.io/podman/v6/pkg/domain/entities"
 )
+
+// The duration for which we are willing to wait before starting the stream, to be able to decide the HTTP status code more accurately.
+const maximalStreamingDelay = 5 * time.Second
 
 // ImagesPull is the v2 libpod endpoint for pulling images.  Note that the
 // mandatory `reference` must be a reference to a registry (i.e., of docker
@@ -28,12 +34,15 @@ func ImagesPull(w http.ResponseWriter, r *http.Request) {
 	runtime := r.Context().Value(api.RuntimeKey).(*libpod.Runtime)
 	decoder := r.Context().Value(api.DecoderKey).(*schema.Decoder)
 	query := struct {
-		AllTags    bool   `schema:"allTags"`
-		CompatMode bool   `schema:"compatMode"`
-		PullPolicy string `schema:"policy"`
-		Quiet      bool   `schema:"quiet"`
-		Reference  string `schema:"reference"`
-		TLSVerify  bool   `schema:"tlsVerify"`
+		AllTags      bool   `schema:"allTags"`
+		CompatMode   bool   `schema:"compatMode"`
+		PullProgress bool   `schema:"pullProgress"`
+		PullPolicy   string `schema:"policy"`
+		Quiet        bool   `schema:"quiet"`
+		Reference    string `schema:"reference"`
+		Retry        uint   `schema:"retry"`
+		RetryDelay   string `schema:"retrydelay"`
+		TLSVerify    bool   `schema:"tlsVerify"`
 		// Platform fields below:
 		Arch    string `schema:"Arch"`
 		OS      string `schema:"OS"`
@@ -48,13 +57,23 @@ func ImagesPull(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if query.Quiet && query.CompatMode {
-		utils.InternalServerError(w, errors.New("'quiet' and 'compatMode' cannot be used simultaneously"))
+	if query.CompatMode && query.PullProgress {
+		utils.Error(w, http.StatusBadRequest, errors.New("'compatMode' and 'pullProgress' cannot be used simultaneously"))
+		return
+	}
+
+	if query.CompatMode && query.Quiet {
+		utils.Error(w, http.StatusBadRequest, errors.New("'compatMode' and 'quiet' cannot be used simultaneously"))
+		return
+	}
+
+	if query.PullProgress && query.Quiet {
+		utils.Error(w, http.StatusBadRequest, errors.New("'pullProgress' and 'quiet' cannot be used simultaneously"))
 		return
 	}
 
 	if len(query.Reference) == 0 {
-		utils.InternalServerError(w, errors.New("reference parameter cannot be empty"))
+		utils.Error(w, http.StatusBadRequest, errors.New("reference parameter cannot be empty"))
 		return
 	}
 
@@ -95,13 +114,28 @@ func ImagesPull(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if _, found := r.URL.Query()["retry"]; found {
+		pullOptions.MaxRetries = &query.Retry
+	}
+
+	if _, found := r.URL.Query()["retrydelay"]; found {
+		duration, err := time.ParseDuration(query.RetryDelay)
+		if err != nil {
+			utils.Error(w, http.StatusBadRequest, err)
+			return
+		}
+		pullOptions.RetryDelay = &duration
+	}
+
 	// Let's keep thing simple when running in quiet mode and pull directly.
 	if query.Quiet {
 		images, err := runtime.LibimageRuntime().Pull(r.Context(), query.Reference, pullPolicy, pullOptions)
-		var report entities.ImagePullReport
 		if err != nil {
-			report.Error = err.Error()
+			utils.Error(w, utils.HTTPStatusFromRegistryError(err), err)
+			return
 		}
+
+		var report entities.ImagePullReport
 		for _, image := range images {
 			report.Images = append(report.Images, image.ID())
 			// Pull last ID from list and publish in 'id' stanza.  This maintains previous API contract
@@ -112,13 +146,16 @@ func ImagesPull(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if query.CompatMode {
-		utils.CompatPull(r.Context(), w, runtime, query.Reference, pullPolicy, pullOptions)
+		utils.CompatPull(r, w, runtime, query.Reference, pullPolicy, pullOptions)
 		return
 	}
 
 	writer := channel.NewWriter(make(chan []byte))
 	defer writer.Close()
 	pullOptions.Writer = writer
+
+	progress := make(chan types.ProgressProperties)
+	pullOptions.Progress = progress
 
 	var pulledImages []*libimage.Image
 	var pullError error
@@ -134,29 +171,105 @@ func ImagesPull(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	w.WriteHeader(http.StatusOK)
-	w.Header().Set("Content-Type", "application/json")
-	flush()
-
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(true)
-	for {
-		var report entities.ImagePullReport
-		select {
-		case s := <-writer.Chan():
-			report.Stream = string(s)
-			if err := enc.Encode(report); err != nil {
-				logrus.Warnf("Failed to encode json: %v", err)
+
+	streamingStarted := false
+	var reportBuffer []entities.ImagePullReport
+
+	// This timer ensures that streaming is not delayed indefinitely.
+	streamingDelayTimer := time.NewTimer(maximalStreamingDelay)
+
+	// Streaming is delayed to choose the HTTP status code more accurately (e.g. if the image does not exist at all).
+	// Once a message is streamed, it is no longer possible to change the status code.
+	startStreaming := func() {
+		if !streamingStarted {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+
+			for _, report := range reportBuffer {
+				if err := enc.Encode(report); err != nil {
+					logrus.Warnf("Failed to encode json: %v", err)
+				}
+				flush()
 			}
-			flush()
+			streamingStarted = true
+		}
+	}
+
+	reportPullProgress := func(e types.ProgressProperties) {
+		var report entities.ImagePullReport
+		report.Status = entities.ImagePullStatusPulling
+		report.Progress = &entities.ArtifactPullProgress{
+			ProgressComponentID: e.Artifact.Digest.String(),
+		}
+		switch e.Event {
+		case types.ProgressEventNewArtifact:
+			report.Stream = "Starting to pull artifact"
+			report.Progress.Status = entities.ArtifactPullStatusPulling
+			report.Progress.Current = e.Offset
+			report.Progress.Total = e.Artifact.Size
+		case types.ProgressEventRead:
+			report.Stream = "Pulling artifact"
+			report.Progress.Status = entities.ArtifactPullStatusPulling
+			report.Progress.Current = e.Offset
+			report.Progress.Total = e.Artifact.Size
+		case types.ProgressEventDone:
+			report.Stream = "Artifact pulled successfully"
+			report.Progress.Status = entities.ArtifactPullStatusSuccess
+			report.Progress.Current = e.Offset
+			report.Progress.Total = e.Artifact.Size
+		case types.ProgressEventSkipped:
+			report.Stream = "Artifact already exists"
+			report.Progress.Status = entities.ArtifactPullStatusSkipped
+		}
+		if err := enc.Encode(report); err != nil {
+			logrus.Errorf("Error encoding pull report: %v", err)
+			return
+		}
+		flush()
+	}
+
+	for {
+		select {
+		case e := <-progress:
+			startStreaming() // We are reporting progress working with the image contents, so it presumably exists and it is accessible.
+			if query.PullProgress {
+				reportPullProgress(e)
+			}
+		case <-streamingDelayTimer.C:
+			startStreaming() // At some point, give up on the precise error code and let the caller show an “operation in progress, no data available yet” UI.
+		case s := <-writer.Chan():
+			report := entities.ImagePullReport{
+				Status: entities.ImagePullStatusPulling,
+				Stream: string(s),
+			}
+			if streamingStarted {
+				if err := enc.Encode(report); err != nil {
+					logrus.Warnf("Failed to encode json: %v", err)
+				}
+				flush()
+			} else {
+				reportBuffer = append(reportBuffer, report)
+			}
 		case <-runCtx.Done():
+			if !streamingStarted && pullError != nil {
+				utils.Error(w, utils.HTTPStatusFromRegistryError(pullError), pullError)
+				return
+			}
+
+			startStreaming()
+			var report entities.ImagePullReport
 			for _, image := range pulledImages {
 				report.Images = append(report.Images, image.ID())
 				// Pull last ID from list and publish in 'id' stanza.  This maintains previous API contract
 				report.ID = image.ID()
 			}
 			if pullError != nil {
+				report.Status = entities.ImagePullStatusError
 				report.Error = pullError.Error()
+			} else {
+				report.Status = entities.ImagePullStatusSuccess
 			}
 			if err := enc.Encode(report); err != nil {
 				logrus.Warnf("Failed to encode json: %v", err)

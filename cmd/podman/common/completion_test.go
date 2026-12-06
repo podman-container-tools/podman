@@ -3,11 +3,12 @@ package common_test
 import (
 	"testing"
 
-	"github.com/containers/podman/v4/cmd/podman/common"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
+	"go.podman.io/podman/v6/cmd/podman/common"
 )
 
+//nolint:recvcheck // We like to test mixed pointer receiver and non-pointer receiver
 type Car struct {
 	Brand string
 	Stats struct {
@@ -179,9 +180,11 @@ func TestAutocompleteFormat(t *testing.T) {
 		{
 			"two variables struct field name",
 			"{{ .Car.Brand }} {{ .Car.",
-			[]string{"{{ .Car.Brand }} {{ .Car.Color}}", "{{ .Car.Brand }} {{ .Car.Struct.", "{{ .Car.Brand }} {{ .Car.Type}}",
+			[]string{
+				"{{ .Car.Brand }} {{ .Car.Color}}", "{{ .Car.Brand }} {{ .Car.Struct.", "{{ .Car.Brand }} {{ .Car.Type}}",
 				"{{ .Car.Brand }} {{ .Car.Brand}}", "{{ .Car.Brand }} {{ .Car.Stats.", "{{ .Car.Brand }} {{ .Car.Extras.",
-				"{{ .Car.Brand }} {{ .Car.Extras2."},
+				"{{ .Car.Brand }} {{ .Car.Extras2.",
+			},
 		},
 		{
 			"only dot without variable",

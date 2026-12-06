@@ -52,7 +52,7 @@ my $Format_Exceptions = <<'END_EXCEPTIONS';
 # Deep internal structs; pretty sure these are permanent exceptions
 events       .Details
 history      .ImageHistoryLayer
-images       .ImageSummary
+images       .Arch .ImageSummary .Os .IsManifestList
 network-ls   .Network
 
 # FIXME: this one, maybe? But someone needs to write the text
@@ -92,8 +92,10 @@ my %Format_Option_Is_Special = map { $_ => 1 } (
     'diff',   'container diff', 'image diff',   # only supports "json"
     'generate systemd',                         #  "    "  "      "
     'mount',  'container mount', 'image mount', #  "    "  "      "
+    'machine os upgrade',                       #  "    "  "      "
     'push',   'image push', 'manifest push',    # oci | v2s*
     'save',   'image save',                     # image formats (oci-*, ...)
+    'image scp',                                # image archive formats only
     'inspect',                                  # ambiguous (container/image)
  );
 
@@ -203,6 +205,8 @@ sub xref_by_help {
 
   OPTION:
     for my $k (sort keys %$help) {
+        next if $k =~ /^_/;             # metadata ("_desc"). Ignore.
+
         if (! ref($man)) {
             # Super-unlikely but I've seen it
             warn "$ME: 'podman @subcommand' is not documented in man pages!\n";
@@ -256,6 +260,7 @@ sub xref_by_help {
                     }
 
                     warn "$ME: 'podman @subcommand {{$k' $msg\n";
+                    ++$Errs;
                 }
             }
         }
@@ -324,9 +329,6 @@ sub xref_by_man {
             my %diffignore = map { $_ => 1 } qw(-l --latest );
             next if $man =~ /-diff/ && $diffignore{$k};
 
-            # Special case: the 'trust' man page is a mess
-            next if $man =~ /-trust/;
-
             # Special case: '--net' is an undocumented shortcut
             next if $k eq '--net' && $help->{'--network'};
 
@@ -353,16 +355,38 @@ sub xref_by_man {
 ##############
 #  xref_rst  #  Cross-check *.rst files against help
 ##############
+#
+# This makes a pass over top-level commands only. There is no rst
+# documentation for any podman subcommands.
+#
 sub xref_rst {
-    my ($help, $rst, @subcommand) = @_;
+    my ($help, $rst) = @_;
 
-    # Cross-check against rst (but only subcommands, not options).
+
     # We key on $help because that is Absolute Truth: anything in podman --help
-    # must be referenced in an rst (the converse is not true).
-    for my $k (sort grep { $_ !~ /^-/ } keys %$help) {
-        # Check for subcommands, if any (eg podman system -> connection -> add)
-        if (ref $help->{$k}) {
-            xref_rst($help->{$k}, $rst->{$k}, @subcommand, $k);
+    # must be referenced in an rst (the converse is not necessarily true)
+    for my $k (sort grep { $_ !~ /^[_-]/ } keys %$help) {
+        if (exists $rst->{$k}) {
+            # Descriptions must match
+            if ($rst->{$k}{_desc} ne $help->{$k}{_desc}) {
+                warn "$ME: podman $k: inconsistent description in $rst->{$k}{_source}:\n";
+                warn "   help: '$help->{$k}{_desc}'\n";
+                warn "   rst:  '$rst->{$k}{_desc}'\n";
+                ++$Errs;
+            }
+        }
+        else {
+            warn "$ME: Not found in rst: $k\n";
+            ++$Errs;
+         }
+    }
+
+    # Now the other way around: look for anything in Commands.rst that is
+    # not in podman --help
+    for my $k (sort grep { $rst->{$_}{_source} =~ /Commands.rst/ } keys %$rst) {
+        if ($k ne 'Podman' && ! exists $help->{$k}) {
+            warn "$ME: 'podman $k' found in $rst->{$k}{_source} but not 'podman help'\n";
+            ++$Errs;
         }
     }
 }
@@ -380,7 +404,17 @@ sub podman_help {
         or die "$ME: Cannot fork: $!\n";
     my $section = '';
     while (my $line = <$fh>) {
+        chomp $line;
+
+        # First line of --help is a short command description. We compare it
+        # (in a later step) against the blurb in Commands.rst.
+        # FIXME: we should crossref against man pages, but as of 2024-03-18
+        # it would be way too much work to get those aligned.
+        $help{_desc} //= $line;
+
         # Cobra is blessedly consistent in its output:
+        #    [command blurb]
+        #    Description: ...
         #    Usage: ...
         #    Available Commands:
         #       ....
@@ -414,16 +448,19 @@ sub podman_help {
         elsif ($section eq 'options') {
             my $opt = '';
 
-            # Handle '--foo' or '-f, --foo'
+            # Handle '--foo', '--foo[=true|false]', '-f, --foo', or '-f, --foo[=true|false]'
             if ($line =~ /^\s{1,10}(--\S+)\s/) {
                 print "> podman @_ $1\n"                        if $debug;
                 $opt = $1;
+                $opt =~ s/\[=true\|false\]\z//;
                 $help{$opt} = 1;
             }
             elsif ($line =~ /^\s{1,10}(-\S),\s+(--\S+)\s/) {
                 print "> podman @_ $1, $2\n"                    if $debug;
+                my $short = $1;
                 $opt = $2;
-                $help{$1} = $help{$opt} = 1;
+                $opt =~ s/\[=true\|false\]\z//;
+                $help{$short} = $help{$opt} = 1;
             }
 
             # Special case for --format: run podman with autocomplete.
@@ -534,9 +571,33 @@ sub podman_man {
     my $previous_flag = '';
     my $previous_format = '';
     my $previous_filter = '';
+    my $fence = '';
+    my $first_example_line = 0;
   LINE:
     while (my $line = <$fh>) {
         chomp $line;
+        if ($fence) {
+            if ($line =~ /^ {0,3}(`+|~+)[ \t]*$/
+                && substr($1, 0, 1) eq substr($fence, 0, 1)
+                && length($1) >= length($fence)) {
+                $fence = '';
+            }
+            elsif ($first_example_line && $line =~ /\S/ && $line !~ /^\s*###\s/) {
+                # Only inspect the first command: later lines may be output,
+                # shell continuations, or the contents of a here-document.
+                if ($line =~ /^\s*(?:sudo\s+)?podman(?:\s|$)/) {
+                    warn "$ME: $subpath:$.: example command needs a '\$' (rootless) or '#' (root-only) prompt\n";
+                    ++$Errs;
+                }
+                $first_example_line = 0;
+            }
+            next LINE;
+        }
+        if ($line =~ /^ {0,3}(`{3,}|~{3,})(.*)$/) {
+            $fence = $1;
+            $first_example_line = $section eq 'examples' && $2 =~ /^\s*(?:sh|bash|shell|console)?\s*$/;
+            next LINE;
+        }
         next LINE unless $line;		# skip empty lines
 
         # First line (page title) must match the command name.
@@ -554,7 +615,6 @@ sub podman_man {
             $previous_flag = '';
         }
         elsif ($line =~ /^###\s+\w+\s+OPTIONS/) {
-            # podman image trust has sections for set & show
             $section = 'flags';
             $previous_flag = '';
         }
@@ -563,6 +623,13 @@ sub podman_man {
         }
         elsif ($line =~ /^\#\#\s+SEE\s+ALSO/) {
             $section = 'see-also';
+        }
+        elsif ($line =~ /^##\s+EXAMPLES?\s*$/) {
+            $section = 'examples';
+        }
+        # New section or subsection within SEE ALSO: disable the '**' rules.
+        elsif ($line =~ /^\#\#+/ && $section eq 'see-also') {
+            $section = '';
         }
         elsif ($line =~ /^\#\#[^#]/) {
             $section = '';
@@ -807,14 +874,6 @@ sub podman_man {
         $man{"--format"}{$_} = '!' for @$fields;
     }
 
-    # Special case: the 'image trust' man page tries hard to cover both set
-    # and show, which means it ends up not being machine-readable.
-    if ($command eq 'podman-image-trust') {
-        my %set  = %man;
-        my %show = %man;
-        $show{$_} = 1 for qw(--raw -j --json);
-        return +{ set => \%set, show => \%show }
-    }
 
     return \%man;
 }
@@ -839,14 +898,8 @@ sub podman_rst {
         if ($command eq 'Commands') {
             ;
         }
-        elsif ($command eq 'managecontainers') {
-            $subcommand_href = $rst{container} //= { };
-        }
-        elsif ($command eq 'connection') {
-            $subcommand_href = $rst{system}{connection} //= { };
-        }
         else {
-            $subcommand_href = $rst{$command} //= { };
+            $subcommand_href = $rst{$command} //= { _source => $rst };
         }
 
         my $previous_subcommand = '';
@@ -854,15 +907,20 @@ sub podman_rst {
             if ($line =~ /^:doc:`(\S+)\s+<(.*?)>`\s+(.*)/) {
                 my ($subcommand, $target, $desc) = ($1, $2, $3);
 
-                # Check that entries are in alphabetical order
+                # Check that entries are in alphabetical order, and not dups
                 if ($subcommand lt $previous_subcommand) {
                     warn "$ME: $rst:$.: '$previous_subcommand' and '$subcommand' are out of order\n";
+                    ++$Errs;
+                }
+                if ($subcommand eq $previous_subcommand) {
+                    warn "$ME: $rst:$.: duplicate '$subcommand'\n";
                     ++$Errs;
                 }
                 $previous_subcommand = $subcommand;
 
                 # Mark this subcommand as documented.
                 $subcommand_href->{$subcommand}{_desc} = $desc;
+                $subcommand_href->{$subcommand}{_source} = $rst;
 
                 # Check for invalid links. These will be one of two forms:
                 #    <markdown/foo.1>     -> markdown/foo.1.md
@@ -872,19 +930,26 @@ sub podman_rst {
                         warn "$ME: $rst:$.: '$subcommand' links to nonexistent $target\n";
                         ++$Errs;
                     }
+
+                    my $expect = "markdown/podman-$subcommand.1";
+                    if ($subcommand eq 'Podman') {
+                        $expect = "markdown/podman.1";
+                    }
+                    if ($target ne $expect) {
+                        warn "$ME: $rst:$.: '$subcommand' links to $target (expected '$expect')\n";
+                        ++$Errs;
+                    }
                 }
                 else {
                     if (! -e "$Docs_Path/$target.rst") {
                         warn "$ME: $rst:$.: '$subcommand' links to nonexistent $target.rst\n";
+                        ++$Errs;
                     }
                 }
             }
         }
         close $fh;
     }
-
-    # Special case: 'image trust set/show' are documented in image-trust.1
-    $rst{image}{trust}{$_} = { _desc => 'ok' } for (qw(set show));
 
     return \%rst;
 }

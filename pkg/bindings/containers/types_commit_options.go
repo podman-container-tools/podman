@@ -5,7 +5,7 @@ import (
 	"io"
 	"net/url"
 
-	"github.com/containers/podman/v4/pkg/bindings/internal/util"
+	"go.podman.io/podman/v6/pkg/bindings/internal/util"
 )
 
 // Changed returns true if named field has been set
@@ -91,6 +91,21 @@ func (o *CommitOptions) GetFormat() string {
 		return z
 	}
 	return *o.Format
+}
+
+// WithIncludeVolumes set field IncludeVolumes to given value
+func (o *CommitOptions) WithIncludeVolumes(value bool) *CommitOptions {
+	o.IncludeVolumes = &value
+	return o
+}
+
+// GetIncludeVolumes returns value of field IncludeVolumes
+func (o *CommitOptions) GetIncludeVolumes() bool {
+	if o.IncludeVolumes == nil {
+		var z bool
+		return z
+	}
+	return *o.IncludeVolumes
 }
 
 // WithPause set field Pause to given value

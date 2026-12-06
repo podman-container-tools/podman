@@ -15,6 +15,7 @@ function teardown() {
     # annotations and image digests may be different. See
     # https://github.com/containers/podman/discussions/17911
     run_podman rmi -a -f
+    _prefetch $IMAGE
 
     basic_teardown
 }
@@ -30,14 +31,24 @@ get_iid_and_name() {
     archive=$PODMAN_TMPDIR/myimage-$(random_string 8).tar
 }
 
-# Simple verification of image ID and name
-verify_iid_and_name() {
+# Read an image's layer list into $iid_layers.  Rather than assuming image IDs
+# identify content, compare layers to verify that a restored image has the same
+# content.
+get_image_layers() {
+    run_podman image inspect --format '{{.RootFS.Layers}}' "$1"
+    iid_layers="$output"
+}
+
+# Simple verification of restored image name and content.
+# Sets $new_iid for callers that need to remove the restored image.
+verify_loaded_image() {
     run_podman images -a --format '{{.ID}} {{.Repository}}:{{.Tag}}'
     read new_iid new_img_name < <(echo "$output")
 
     # Verify
-    is "$new_iid"      "$iid" "Image ID of loaded image == original"
-    is "$new_img_name" "$1"   "Name & tag of restored image"
+    is "$new_img_name" "$1" "Name & tag of restored image"
+    run_podman image inspect --format '{{.RootFS.Layers}}' "$new_iid"
+    is "$output" "$iid_layers" "Layers of loaded image == original"
 }
 
 @test "podman load invalid file" {
@@ -65,7 +76,7 @@ verify_iid_and_name() {
     # We can't use run_podman because that uses the BATS 'run' function
     # which redirects stdout and stderr. Here we need to guarantee
     # that podman's stdout is a pipe, not any other form of redirection
-    $PODMAN save --format oci-archive $fqin | cat >$archive
+    "${PODMAN_CMD[@]}" save --format oci-archive $fqin | cat >$archive
     assert "$?" -eq 0 "Command failed: podman save ... | cat"
 
     # Make sure we can reload it
@@ -80,12 +91,22 @@ verify_iid_and_name() {
     run_podman rmi $fqin
 }
 
+
+@test "podman image scp --format invalid" {
+    skip_if_remote "only applicable under local podman"
+
+    run_podman 125 image scp --format invalid-format $IMAGE somehost::
+    assert "$output" =~ "Error:.*invalid-format.*is not a valid value" "invalid --format is rejected"
+}
+
 @test "podman image scp transfer" {
     skip_if_remote "only applicable under local podman"
 
-    # See https://github.com/containers/podman/pull/21300 for details
-    if [[ "$CI_DESIRED_DATABASE" = "boltdb" ]]; then
-        skip "impossible due to pitfalls in our SSH implementation"
+    # FIXME: Broken on debian SID; still broken 2024-09-11
+    # See https://github.com/containers/podman/pull/23020#issuecomment-2179284640
+    OS_RELEASE_ID="${OS_RELEASE_ID:-$(source /etc/os-release; echo $ID)}"
+    if [[ "$OS_RELEASE_ID" == "debian" ]]; then
+        skip "broken warning about cgroup-manager=systemd and enabling linger"
     fi
 
     # The testing is the same whether we're root or rootless; all that
@@ -102,11 +123,23 @@ verify_iid_and_name() {
         if [[ -z "$notme" ]]; then
             skip "To run this test, set PODMAN_ROOTLESS_USER to a safe username"
         fi
-        _sudo() { command sudo -n -u "$notme" "$@"; }
+        _sudo() (
+            cd /
+            command sudo -n -u "$notme" "$@"
+        )
     fi
 
     # If we can't sudo, we can't test.
     _sudo true || skip "cannot sudo to $notme"
+
+    # Verify that save, load, and tag work when the destination user cannot access the caller's working directory.
+    if ! is_rootless; then
+        local private_dir=$PODMAN_TMPDIR/scp-cwd
+        mkdir -m 0700 "$private_dir"
+        run _sudo test -x "$private_dir"
+        assert "$status" -eq 1 "destination user cannot access the working directory"
+        cd "$private_dir"
+    fi
 
     # Preserve digest of original image; we will compare against it later
     run_podman image inspect --format '{{.RepoDigests}}' $IMAGE
@@ -120,8 +153,9 @@ verify_iid_and_name() {
     run_podman image scp $newname ${notme}@localhost::
     is "$output" "Copying blob .*Copying config.*Writing manifest"
 
-    # confirm that image was copied. FIXME: also try $PODMAN image inspect?
-    _sudo $PODMAN image exists $newname
+    # Confirm image was copied and manifest format is preserved (OCI).
+    run _sudo "${PODMAN_CMD[@]}" image inspect --format '{{.ManifestType}}' $newname
+    assert "$output" == "application/vnd.docker.distribution.manifest.v2+json" "destination image has Docker manifest type (default) after transfer"
 
     # Copy it back, this time using -q
     run_podman untag $IMAGE $newname
@@ -142,93 +176,127 @@ verify_iid_and_name() {
     assert "$output" =~ "$src_digest" "Digest of re-fetched image is in list of original image digests"
 
     # remove root img for transfer back with another name
-    _sudo $PODMAN image rm $newname
+    _sudo "${PODMAN_CMD[@]}" image rm $newname
 
     # get foobar's ID, for an ID transfer test
     run_podman image inspect --format '{{.ID}}' foobar:123
-    run_podman image scp $output ${notme}@localhost::foobartwo
+    run_podman image scp --format oci-archive $output ${notme}@localhost::foobartwo
 
-    _sudo $PODMAN image exists foobartwo
+    run _sudo "${PODMAN_CMD[@]}" image inspect --format '{{.ManifestType}}' foobartwo
+    assert "$output" == "application/vnd.oci.image.manifest.v1+json" "destination image has OCI manifest type"
 
     # Clean up
-    _sudo $PODMAN image rm foobartwo
+    _sudo "${PODMAN_CMD[@]}" image rm foobartwo
     run_podman untag $IMAGE $newname
 
-    # Negative test for nonexistent image.
-    # FIXME: error message is 2 lines, the 2nd being "exit status 125".
-    # FIXME: is that fixable, or do we have to live with it?
+    # Negative test for nonexistent image (output may include exit status on second line).
     nope="nope.nope/nonesuch:notag"
     run_podman 125 image scp ${notme}@localhost::$nope
-    is "$output" "Error: $nope: image not known.*" "Pulling nonexistent image"
+    assert "$output" =~ "Error:.*$nope.*image not known" "Pulling nonexistent image"
 
     run_podman 125 image scp $nope ${notme}@localhost::
-    is "$output" "Error: $nope: image not known.*" "Pushing nonexistent image"
+    assert "$output" =~ "Error:.*$nope.*image not known" "Pushing nonexistent image"
 
     run_podman rmi foobar:123
 }
 
+@test "podman image scp transfer with relative paths" {
+    skip_if_remote "only applicable under local podman"
+    skip_if_rootless "tests local transfers between root-owned stores"
+
+    cd "$PODMAN_TMPDIR"
+    local conf=registries-$(random_string).conf
+    printf 'unqualified-search-registries = ["example.com"]\n' > "$conf"
+
+    # Both forms must resolve paths relative to the caller's directory.
+    run_podman --registries-conf "./$conf" image scp root@localhost::$IMAGE root@localhost::
+    run_podman --registries-conf="./$conf" image scp root@localhost::$IMAGE root@localhost::
+    run_podman --registries-conf "$PODMAN_TMPDIR/$conf" image scp root@localhost::$IMAGE root@localhost::
+
+    # A command failure must be returned without retrying from another directory.
+    run_podman 125 --registries-conf "./$conf" image scp root@localhost::example.com/no-such-image:missing root@localhost::
+    assert "$output" =~ "image not known" "missing image error is preserved"
+}
 
 @test "podman load - by image ID" {
     # FIXME: how to build a simple archive instead?
     get_iid_and_name
+    get_image_layers $iid
 
     # Save image by ID, and remove it.
     run_podman save $iid -o $archive
     run_podman rmi $iid
 
-    # Load using -i; IID should be preserved, but name is not.
+    # Load using -i; the image content must be preserved, but neither the ID
+    # nor the name is guaranteed to be.
     run_podman load -i $archive
-    verify_iid_and_name "<none>:<none>"
+    verify_loaded_image "<none>:<none>"
 
     # Same as above, using stdin
-    run_podman rmi $iid
+    run_podman rmi $new_iid
     run_podman load < $archive
-    verify_iid_and_name "<none>:<none>"
+    verify_loaded_image "<none>:<none>"
 
     # Same as above, using stdin but with `podman image load`
-    run_podman rmi $iid
+    run_podman rmi $new_iid
     run_podman image load < $archive
-    verify_iid_and_name "<none>:<none>"
+    verify_loaded_image "<none>:<none>"
 }
 
 @test "podman load - by image name" {
     get_iid_and_name
+    get_image_layers $iid
     run_podman save $img_name -o $archive
     run_podman rmi $iid
 
     # Load using -i; this time the image should be tagged.
     run_podman load -i $archive
-    verify_iid_and_name $img_name
-    run_podman rmi $iid
+    verify_loaded_image $img_name
+    run_podman rmi $new_iid
 
     # Also make sure that `image load` behaves the same.
     run_podman image load -i $archive
-    verify_iid_and_name $img_name
-    run_podman rmi $iid
+    verify_loaded_image $img_name
+    run_podman rmi $new_iid
 
     # Same as above, using stdin
     run_podman load < $archive
-    verify_iid_and_name $img_name
+    verify_loaded_image $img_name
 }
 
 @test "podman load - from URL" {
-    get_iid_and_name
-    run_podman save $img_name -o $archive
-    run_podman rmi $iid
+    # Use a different image, not $IMAGE, as we need that for the webserver container.
+    img1=${PODMAN_NONLOCAL_IMAGE_FQN}
+    _prefetch $img1
+
+    # Image IDs must not be assumed to be content digests and need not be
+    # preserved across save/load, so compare the name and the layers instead.
+    run_podman images -a --format '{{.Repository}}:{{.Tag}}' $img1
+    images_output="$output"
+    get_image_layers $img1
+
+    archive=$PODMAN_TMPDIR/myimage-$(safename).tar
+    run_podman save $img1 -o $archive
+    run_podman rmi $img1
 
     HOST_PORT=$(random_free_port)
     SERVER=http://127.0.0.1:$HOST_PORT
 
     # Bind-mount the archive to a container running httpd
+    local cname="cweb=$(safename)"
     run_podman run -d --name myweb -p "$HOST_PORT:80" \
             -v $archive:/var/www/image.tar:Z \
             -w /var/www \
             $IMAGE /bin/busybox-extras httpd -f -p 80
 
     run_podman load -i $SERVER/image.tar
-    verify_iid_and_name $img_name
 
-    run_podman rm -f -t0 myweb
+    run_podman images -a --format '{{.Repository}}:{{.Tag}}' $img1
+    assert "$output" == "$images_output"
+    run_podman image inspect --format '{{.RootFS.Layers}}' $img1
+    assert "$output" == "$iid_layers" "Layers of loaded image == original"
+
+    run_podman rm -f -t0 $cname
 }
 
 @test "podman load - redirect corrupt payload" {
@@ -275,7 +343,7 @@ verify_iid_and_name() {
     # We can't use run_podman because that uses the BATS 'run' function
     # which redirects stdout and stderr. Here we need to guarantee
     # that podman's stdout is a pipe, not any other form of redirection
-    $PODMAN save -m $img1 $img2 | cat >$archive
+    "${PODMAN_CMD[@]}" save -m $img1 $img2 | cat >$archive
     assert "$?" -eq 0 "Command failed: podman save ... | cat"
 
     run_podman rmi -f $img1 $img2

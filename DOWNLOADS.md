@@ -13,7 +13,7 @@ by your OS/Distro vendor.
 ## CI Artifacts
 
 If you're looking for something even more bleeding-edge, esp. for testing
-purposes and/or in other CI systems.  There are several permalinks available
+purposes and/or in other CI systems, there are several permalinks available
 depending on how much you want to download.  Everything inside has at least
 gone through and passed CI testing.  However, **they are all unsigned**, and
 frequently changing.  Perfectly fine for non-production testing but please
@@ -23,7 +23,7 @@ don't take them beyond that.
   archive](https://api.cirrus-ci.com/v1/artifact/github/containers/podman/Artifacts/binary.zip)
   containing every binary produced in CI from the most recent successful run.
   *Warning*: This file is pretty large, expect a 700+MB download.  However,
-  it's guaranteed to contain everything, where as the items below can change
+  it's guaranteed to contain everything, whereas the items below can change
   or become unavailable due to somebody forgetting to update this doc.
 
 <!--
@@ -40,24 +40,9 @@ matches corresponding changes in the artifacts task.
   , and
   [rootlessport](https://api.cirrus-ci.com/v1/artifact/github/containers/podman/Artifacts/binary/rootlessport) -
   Built on the latest supported Fedora release.
-* MacOS,
-  [both x86_64](https://api.cirrus-ci.com/v1/artifact/github/containers/podman/Artifacts/binary/podman-installer-macos-amd64.pkg)
-  and
-  [aarch64 (ARM)](https://api.cirrus-ci.com/v1/artifact/github/containers/podman/Artifacts/binary/podman-installer-macos-aarch64.pkg)
-  installation packages.  Again, these are **not** signed, so expect warnings. There's
-  also binary release *ZIP-files* for
-  [darwin_amd64](https://api.cirrus-ci.com/v1/artifact/github/containers/podman/Artifacts/binary/podman-remote-release-darwin_amd64.zip)
-  and
+* macOS
+  [arm64](https://api.cirrus-ci.com/v1/artifact/github/containers/podman/Artifacts/binary/podman-installer-macos-arm64.pkg)
+  installation package.  Again, this is **not** signed, so expect warnings if you try to install it.
+  There's also a binary release *ZIP-file* for
   [darwin_arm64](https://api.cirrus-ci.com/v1/artifact/github/containers/podman/Artifacts/binary/podman-remote-release-darwin_arm64.zip).
-  if you try to install them.
 * Windows [podman-remote](https://api.cirrus-ci.com/v1/artifact/github/containers/podman/Artifacts/binary/podman-remote-release-windows_amd64.zip) for x86_64 only.
-* Other podman-remote release builds (includes configuration files & documentation):
-  * [podman-release-386.tar.gz](https://api.cirrus-ci.com/v1/artifact/github/containers/podman/Artifacts/binary/podman-release-386.tar.gz)
-  * [podman-release-arm.tar.gz](https://api.cirrus-ci.com/v1/artifact/github/containers/podman/Artifacts/binary/podman-release-arm.tar.gz)
-  * [podman-release-arm64.tar.gz](https://api.cirrus-ci.com/v1/artifact/github/containers/podman/Artifacts/binary/podman-release-arm64.tar.gz)
-  * [podman-release-mips.tar.gz](https://api.cirrus-ci.com/v1/artifact/github/containers/podman/Artifacts/binary/podman-release-mips.tar.gz)
-  * [podman-release-mips64.tar.gz](https://api.cirrus-ci.com/v1/artifact/github/containers/podman/Artifacts/binary/podman-release-mips64.tar.gz)
-  * [podman-release-mips64le.tar.gz](https://api.cirrus-ci.com/v1/artifact/github/containers/podman/Artifacts/binary/podman-release-mips64le.tar.gz)
-  * [podman-release-mipsle.tar.gz](https://api.cirrus-ci.com/v1/artifact/github/containers/podman/Artifacts/binary/podman-release-mipsle.tar.gz)
-  * [podman-release-ppc64le.tar.gz](https://api.cirrus-ci.com/v1/artifact/github/containers/podman/Artifacts/binary/podman-release-ppc64le.tar.gz)
-  * [podman-release-s390x.tar.gz](https://api.cirrus-ci.com/v1/artifact/github/containers/podman/Artifacts/binary/podman-release-s390x.tar.gz)

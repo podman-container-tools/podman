@@ -5,6 +5,7 @@
 
 load helpers
 
+# bats test_tags=ci:parallel
 @test "podman logs - basic test" {
     rand_string=$(random_string 40)
 
@@ -42,13 +43,6 @@ function _log_test_tail() {
     assert "$log1" =~ "^[0-9-]+T[0-9:.]+([\+-][0-9:]+|Z) test2" \
            "logs should only show last line"
 
-    # Sigh. I hate doing this, but podman-remote --timestamp only has 1-second
-    # resolution (regular podman has sub-second). For the timestamps-differ
-    # check below, we need to force a different second.
-    if is_remote; then
-        sleep 2
-    fi
-
     run_podman restart $cid
     run_podman wait $cid
 
@@ -62,10 +56,12 @@ function _log_test_tail() {
     run_podman rm $cid
 }
 
+# CANNOT BE PARALLELIZED - #23750, events-backend=file cannot coexist with journal
 @test "podman logs - tail test, k8s-file" {
     _log_test_tail k8s-file
 }
 
+# bats test_tags=ci:parallel
 @test "podman logs - tail test, journald" {
     # We can't use journald on RHEL as rootless: rhbz#1895105
     skip_if_journald_unavailable
@@ -89,42 +85,40 @@ function _log_test_multi() {
 
     skip_if_remote "logs does not support multiple containers when run remotely"
 
-    # Under k8s file, 'podman logs' returns just the facts, Ma'am.
-    # Under journald, there may be other cruft (e.g. container removals)
-    local etc=
-    if [[ $driver =~ journal ]]; then
-        etc='.*'
-    fi
-
     local events_backend=$(_additional_events_backend $driver)
 
     # Simple helper to make the container starts, below, easier to read
+    local cname1="c-ltm-1-$(safename)"
+    local cname2="c-ltm-2-$(safename)"
     local -a cid
     doit() {
-        run_podman ${events_backend} run --log-driver=$driver --rm -d --name "$1" $IMAGE sh -c "$2";
+        run_podman ${events_backend} run --log-driver=$driver -d \
+            --name "$1" $IMAGE sh -c "$2";
         cid+=($(echo "${output:0:12}"))
     }
 
-    # Not really a guarantee that we'll get a-b-c-d in order, but it's
-    # the best we can do. The trailing 'sleep' in each container
-    # minimizes the chance of a race condition in which the container
-    # is removed before 'podman logs' has a chance to wake up and read
-    # the final output.
-    doit c1         "echo a;sleep 10;echo d;sleep 3"
-    doit c2 "sleep 1;echo b;sleep  2;echo c;sleep 3"
+    doit $cname1 "echo a1; echo a2"
+    doit $cname2 "echo b1; echo b2"
 
-    run_podman ${events_backend} logs -f c1 c2
+    # Reading logs only guarantees the order for a single container,
+    # when using multiple containers the line order between them can vary.
+    run_podman ${events_backend} logs -f $cname1 $cname2
     assert "$output" =~ \
-       "${cid[0]} a$etc
-${cid[1]} b$etc
-${cid[1]} c$etc
-${cid[0]} d"   "Sequential output from logs"
+       ".*^${cid[0]} a1\$.*
+${cid[0]} a2"   "Sequential output from c1"
+    assert "$output" =~ \
+       ".*^${cid[1]} b1\$.*
+${cid[1]} b2"   "Sequential output from c2"
+
+    run_podman rm -f -t0 ${cid[0]} ${cid[1]}
 }
 
+# CANNOT BE PARALLELIZED - #23750, events-backend=file cannot coexist with journal
 @test "podman logs - multi k8s-file" {
     _log_test_multi k8s-file
 }
 
+# bats test_tags=ci:parallel
 @test "podman logs - multi journald" {
     # We can't use journald on RHEL as rootless: rhbz#1895105
     skip_if_journald_unavailable
@@ -138,23 +132,24 @@ function _log_test_restarted() {
     if [[ -n "${events_backend}" ]]; then
         skip_if_remote "remote does not support --events-backend"
     fi
-    run_podman run --log-driver=$driver ${events_backend} --name logtest $IMAGE sh -c 'start=0; if test -s log; then start=`tail -n 1 log`; fi; seq `expr $start + 1` `expr $start + 10` | tee -a log'
-    # FIXME: #9597
-    # run/start is flaking for remote so let's wait for the container condition
-    # to stop wasting energy until the root cause gets fixed.
-    run_podman container wait --condition=exited --condition=stopped logtest
-    run_podman ${events_backend} start -a logtest
+    cname="c-ltr-$(safename)"
+    run_podman run --log-driver=$driver ${events_backend} --name $cname $IMAGE sh -c 'start=0; if test -s log; then start=`tail -n 1 log`; fi; seq `expr $start + 1` `expr $start + 10` | tee -a log'
+    run_podman ${events_backend} start -a $cname
     logfile=$(mktemp -p ${PODMAN_TMPDIR} logfileXXXXXXXX)
-    $PODMAN $_PODMAN_TEST_OPTS ${events_backend} logs -f logtest > $logfile
+    "${PODMAN_CMD[@]}" $_PODMAN_TEST_OPTS ${events_backend} logs -f $cname > $logfile
     expected=$(mktemp -p ${PODMAN_TMPDIR} expectedXXXXXXXX)
     seq 1 20  > $expected
     diff -u ${expected} ${logfile}
+
+    run_podman rm -f -t0 $cname
 }
 
+# CANNOT BE PARALLELIZED - #23750, events-backend=file cannot coexist with journal
 @test "podman logs restarted - k8s-file" {
     _log_test_restarted k8s-file
 }
 
+# bats test_tags=ci:parallel
 @test "podman logs restarted journald" {
     # We can't use journald on RHEL as rootless: rhbz#1895105
     skip_if_journald_unavailable
@@ -162,15 +157,18 @@ function _log_test_restarted() {
     _log_test_restarted journald
 }
 
+# CANNOT BE PARALLELIZED - #23750, events-backend=file cannot coexist with journal
 @test "podman logs - journald log driver requires journald events backend" {
     skip_if_remote "remote does not support --events-backend"
     # We can't use journald on RHEL as rootless: rhbz#1895105
     skip_if_journald_unavailable
 
-    run_podman --events-backend=file run --log-driver=journald -d --name test --replace $IMAGE ls /
-    run_podman --events-backend=file logs test
-    run_podman 125 --events-backend=file logs --follow test
+    cname="c-$(safename)"
+    run_podman --events-backend=file run --log-driver=journald -d --name $cname --replace $IMAGE ls /
+    run_podman --events-backend=file logs $cname
+    run_podman 125 --events-backend=file logs --follow $cname
     is "$output" "Error: using --follow with the journald --log-driver but without the journald --events-backend (file) is not supported" "journald logger requires journald eventer"
+    run_podman rm $cname
 }
 
 function _log_test_since() {
@@ -179,36 +177,39 @@ function _log_test_since() {
     s_before="before_$(random_string)_${driver}"
     s_after="after_$(random_string)_${driver}"
 
+    cname="c-lts-$(safename)"
     before=$(date --iso-8601=seconds)
-    run_podman run --log-driver=$driver -d --name test $IMAGE sh -c \
+    run_podman run --log-driver=$driver -d --name $cname $IMAGE sh -c \
         "echo $s_before; trap 'echo $s_after; exit' SIGTERM; while :; do sleep 0.1; done"
-    wait_for_output "$s_before" test
+    wait_for_output "$s_before" $cname
 
     # sleep a second to make sure the date is after the first echo
     # (We could instead use iso-8601=ns but seconds feels more real-world)
     sleep 1
     after=$(date --iso-8601=seconds)
-    run_podman stop test
+    run_podman stop $cname
 
-    run_podman logs test
+    run_podman logs $cname
     is "$output" \
         "$s_before
 $s_after"
 
-    run_podman logs --since $before test
+    run_podman logs --since $before $cname
     is "$output" \
         "$s_before
 $s_after"
 
-    run_podman logs --since $after test
+    run_podman logs --since $after $cname
     is "$output" "$s_after"
-    run_podman rm -t 1 -f test
+    run_podman rm -t 1 -f $cname
 }
 
+# CANNOT BE PARALLELIZED - #23750, events-backend=file cannot coexist with journal
 @test "podman logs - since k8s-file" {
     _log_test_since k8s-file
 }
 
+# bats test_tags=ci:parallel
 @test "podman logs - since journald" {
     # We can't use journald on RHEL as rootless: rhbz#1895105
     skip_if_journald_unavailable
@@ -222,22 +223,23 @@ function _log_test_until() {
     s_before="before_$(random_string)_${driver}"
     s_after="after_$(random_string)_${driver}"
 
+    cname="c-ltu-$(safename)"
     before=$(date --iso-8601=seconds)
     sleep 1
-    run_podman run --log-driver=$driver -d --name test $IMAGE sh -c \
+    run_podman run --log-driver=$driver -d --name $cname $IMAGE sh -c \
         "echo $s_before; trap 'echo $s_after; exit' SIGTERM; while :; do sleep 0.1; done"
 
     # sleep a second to make sure the date is after the first echo
     sleep 1
-    run_podman stop test
-    run_podman wait test
+    run_podman stop $cname
+    run_podman wait $cname
 
     # Sigh. Stupid journald has a lag. Wait a few seconds for it to catch up.
     retries=20
     s_both="$s_before
 $s_after"
     while [[ $retries -gt 0 ]]; do
-        run_podman logs test
+        run_podman logs $cname
         if [[ "$output" = "$s_both" ]]; then
             break
         fi
@@ -247,20 +249,22 @@ $s_after"
     assert $retries -gt 0 \
            "Timed out waiting for before&after in podman logs: $output"
 
-    run_podman logs --until $before test
+    run_podman logs --until $before $cname
     is "$output" "" "podman logs --until before"
 
     after=$(date --date='+1 second' --iso-8601=ns)
 
-    run_podman logs --until $after test
+    run_podman logs --until $after $cname
     is "$output" "$s_both" "podman logs --until after"
-    run_podman rm -t 0 -f test
+    run_podman rm -t 0 -f $cname
 }
 
+# CANNOT BE PARALLELIZED - #23750, events-backend=file cannot coexist with journal
 @test "podman logs - until k8s-file" {
     _log_test_until k8s-file
 }
 
+# bats test_tags=ci:parallel
 @test "podman logs - until journald" {
     # We can't use journald on RHEL as rootless: rhbz#1895105
     skip_if_journald_unavailable
@@ -270,7 +274,7 @@ $s_after"
 
 function _log_test_follow() {
     local driver=$1
-    cname=$(random_string)
+    cname="c-ltf-$(safename)"
     contentA=$(random_string)
     contentB=$(random_string)
     contentC=$(random_string)
@@ -290,10 +294,12 @@ $contentC" "logs -f on exited container works"
     run_podman ${events_backend} rm -t 0 -f $cname
 }
 
+# CANNOT BE PARALLELIZED - #23750, events-backend=file cannot coexist with journal
 @test "podman logs - --follow k8s-file" {
     _log_test_follow k8s-file
 }
 
+# bats test_tags=ci:parallel
 @test "podman logs - --follow journald" {
     # We can't use journald on RHEL as rootless: rhbz#1895105
     skip_if_journald_unavailable
@@ -303,7 +309,7 @@ $contentC" "logs -f on exited container works"
 
 function _log_test_follow_since() {
     local driver=$1
-    cname=$(random_string)
+    cname="c-ltfs-$(safename)"
     content=$(random_string)
     local events_backend=$(_additional_events_backend $driver)
 
@@ -321,25 +327,27 @@ function _log_test_follow_since() {
 
     # Now do the same with a running container to check #16950.
     run_podman ${events_backend} run --log-driver=$driver --name $cname -d $IMAGE \
-        sh -c "sleep 1; while :; do echo $content && sleep 5; done"
+        sh -c "sleep 1; while :; do echo $content && sleep 1; done"
 
     # sleep is required to make sure the podman event backend no longer sees the start event in the log
     # This value must be greater or equal than the value given in --since below
     sleep 0.2
 
     # Make sure podman logs actually follows by giving a low timeout and check that the command times out
-    PODMAN_TIMEOUT=3 run_podman 124 ${events_backend} logs --since 0.1s -f $cname
-    assert "$output" =~ "^$content
+    # Option after container name should work as well: https://github.com/containers/podman/issues/25653
+    PODMAN_TIMEOUT=3 run_podman 124 ${events_backend} logs --since 0.1s $cname -f
+    assert "$output" =~ "$content
 timeout: sending signal TERM to command.*" "logs --since -f on running container works"
 
     run_podman ${events_backend} rm -t 0 -f $cname
 }
 
+# CANNOT BE PARALLELIZED - #23750, events-backend=file cannot coexist with journal
 @test "podman logs - --since --follow k8s-file" {
     _log_test_follow_since k8s-file
 }
 
-# bats test_tags=distro-integration
+# bats test_tags=ci:parallel
 @test "podman logs - --since --follow journald" {
     # We can't use journald on RHEL as rootless: rhbz#1895105
     skip_if_journald_unavailable
@@ -349,7 +357,7 @@ timeout: sending signal TERM to command.*" "logs --since -f on running container
 
 function _log_test_follow_until() {
     local driver=$1
-    cname=$(random_string)
+    cname="c-ltfu-$(safename)"
     content=$(random_string)
     local events_backend=$(_additional_events_backend $driver)
 
@@ -360,16 +368,16 @@ function _log_test_follow_until() {
     run_podman ${events_backend} run --log-driver=$driver --name $cname -d $IMAGE \
         sh -c "n=1;while :; do echo $content--\$n; n=\$((n+1));sleep 0.1; done"
 
-    t0=$SECONDS
+    t0=$(date +%s%3N)
     # The logs command should exit after the until time even when follow is set
     PODMAN_TIMEOUT=10 run_podman ${events_backend} logs --until 3s -f $cname
-    t1=$SECONDS
+    t1=$(date +%s%3N)
     logs_seen="$output"
 
-    # The delta should be 3 but because it could be a bit longer on a slow system such as CI we also accept 4.
-    delta_t=$(( $t1 - $t0 ))
-    assert $delta_t -gt 2 "podman logs --until: exited too early!"
-    assert $delta_t -lt 5 "podman logs --until: exited too late!"
+    # The delta should be 3 but could be longer on a slow CI system
+    delta_t_ms=$(( $t1 - $t0 ))
+    assert $delta_t_ms -gt 2000 "podman logs --until: exited too early!"
+    assert $delta_t_ms -lt 5000 "podman logs --until: exited too late!"
 
     # Impossible to know how many lines we'll see, but require at least two
     assert "$logs_seen" =~ "$content--1
@@ -378,11 +386,12 @@ $content--2.*" "logs --until -f on running container works"
     run_podman ${events_backend} rm -t 0 -f $cname
 }
 
+# CANNOT BE PARALLELIZED - #23750, events-backend=file cannot coexist with journal
 @test "podman logs - --until --follow k8s-file" {
     _log_test_follow_until k8s-file
 }
 
-# bats test_tags=distro-integration
+# bats test_tags=ci:parallel
 @test "podman logs - --until --follow journald" {
     # We can't use journald on RHEL as rootless: rhbz#1895105
     skip_if_journald_unavailable
@@ -391,8 +400,9 @@ $content--2.*" "logs --until -f on running container works"
 }
 
 # https://github.com/containers/podman/issues/19545
+# CANNOT BE PARALLELIZED - #23750, events-backend=file cannot coexist with journal
 @test "podman logs --tail, k8s-file with partial lines" {
-    cname="tail_container"
+    cname="c-$(safename)"
 
     # "-t" gives us ^Ms (CRs) in the log
     run_podman run --name $cname --log-driver k8s-file -t $IMAGE echo hi

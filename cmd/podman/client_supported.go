@@ -3,7 +3,7 @@
 package main
 
 import (
-	"github.com/containers/podman/v4/pkg/machine/provider"
+	"go.podman.io/podman/v6/pkg/machine/provider"
 )
 
 func getProvider() (string, error) {

@@ -1,3 +1,5 @@
+//go:build !remote && (linux || freebsd)
+
 package parse
 
 import (
@@ -5,10 +7,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/containers/podman/v4/libpod"
-	"github.com/containers/podman/v4/libpod/define"
 	"github.com/docker/go-units"
 	"github.com/sirupsen/logrus"
+	"go.podman.io/podman/v6/libpod"
+	"go.podman.io/podman/v6/libpod/define"
 )
 
 // Handle volume options from CLI.
@@ -22,9 +24,8 @@ func VolumeOptions(opts map[string]string) ([]libpod.VolumeCreateOption, error) 
 		case "o":
 			// o has special handling to parse out UID, GID.
 			// These are separate Libpod options.
-			splitVal := strings.Split(value, ",")
 			finalVal := []string{}
-			for _, o := range splitVal {
+			for o := range strings.SplitSeq(value, ",") {
 				// Options will be formatted as either "opt" or
 				// "opt=value"
 				opt, val, hasVal := strings.Cut(o, "=")

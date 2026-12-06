@@ -76,56 +76,67 @@ The [protocol:keyfile] specifies the encryption protocol, which can be JWE (RFC7
 
 Manifest Type (oci, v2s2, or v2s1) to use when pushing an image.
 
-#### **--quiet**, **-q**
+#### **--platform**=*OS[/ARCH[/VARIANT]]*
 
-When writing the output image, suppress progress output
+Specify the platform for selecting a specific image from a manifest list to push.
+When this option is specified and the source is a manifest list, only the image matching the
+specified platform will be pushed as a single-platform image rather than the entire manifest list.
+Architecture defaults to the runtime architecture if not specified.
+
+@@option quiet
 
 #### **--remove-signatures**
 
 Discard any pre-existing signatures in the image.
 
+@@option retry
+
+@@option retry-delay
+
 #### **--sign-by**=*key*
 
 Add a “simple signing” signature at the destination using the specified key. (This option is not available with the remote Podman client, including Mac and Windows (excluding WSL2) machines)
 
-#### **--sign-by-sigstore**=*param-file*
-
-Add a sigstore signature based on further options specified in a container's sigstore signing parameter file *param-file*.
-See containers-sigstore-signing-params.yaml(5) for details about the file format.
+@@option sign-by-sigstore
 
 #### **--sign-by-sigstore-private-key**=*path*
 
 Add a sigstore signature at the destination using a private key at the specified path. (This option is not available with the remote Podman client, including Mac and Windows (excluding WSL2) machines)
 
+@@option sign-by-sq-fingerprint
+
 @@option sign-passphrase-file
 
 @@option tls-verify
 
-## EXAMPLE
+## EXAMPLES
 
-This example pushes the image specified by the imageID to a local directory in docker format.
+Push the specified image to a local directory:
+```
+# podman push imageID dir:/path/to/image
+```
 
- `# podman push imageID dir:/path/to/image`
+Push the specified image to a local directory in OCI format:
+```
+# podman push imageID oci-archive:/path/to/layout:image:tag
+```
 
-This example pushes the image specified by the imageID to a local directory in oci format.
+Push the specified image to a container registry:
+```
+# podman push imageID docker://registry.example.com/repository:tag
+```
 
- `# podman push imageID oci-archive:/path/to/layout:image:tag`
+Push the specified image to a container registry and save the digest in the specified file:
+```
+# podman push --digestfile=/tmp/mydigest imageID docker://registry.example.com/repository:tag
+```
 
-This example pushes the image specified by the imageID to a container registry named registry.example.com
+Push the specified image into the local Docker daemon container store:
+```
+# podman push imageID docker-daemon:image:tag
+```
 
- `# podman push imageID docker://registry.example.com/repository:tag`
-
-This example pushes the image specified by the imageID to a container registry named registry.example.com and saves the digest in the specified digestfile.
-
- `# podman push --digestfile=/tmp/mydigest imageID docker://registry.example.com/repository:tag`
-
-This example pushes the image specified by the imageID and puts it into the local docker container store
-
- `# podman push imageID docker-daemon:image:tag`
-
-This example pushes the alpine image to umohnani/alpine on dockerhub and reads the creds from
-the path given to --authfile
-
+Push the specified image with a different image name using credentials from an alternate authfile path:
 ```
 # podman push --authfile temp-auths/myauths.json alpine docker://docker.io/umohnani/alpine
 Getting image source signatures
@@ -137,7 +148,7 @@ Writing manifest to image destination
 Storing signatures
 ```
 
-This example pushes the rhel7 image to rhel7-dir with the "oci" manifest type
+Push the specified image to a local directory as an OCI image:
 ```
 # podman push --format oci registry.access.redhat.com/rhel7 dir:rhel7-dir
 Getting image source signatures
@@ -153,3 +164,8 @@ Storing signatures
 
 ## SEE ALSO
 **[podman(1)](podman.1.md)**, **[podman-pull(1)](podman-pull.1.md)**, **[podman-login(1)](podman-login.1.md)**, **[containers-certs.d(5)](https://github.com/containers/image/blob/main/docs/containers-certs.d.5.md)**, **[containers-registries.conf(5)](https://github.com/containers/image/blob/main/docs/containers-registries.conf.5.md)**, **[containers-transports(5)](https://github.com/containers/image/blob/main/docs/containers-transports.5.md)**
+
+### Troubleshooting
+
+See [podman-troubleshooting(7)](https://github.com/containers/podman/blob/main/troubleshooting.md)
+for solutions to common issues.

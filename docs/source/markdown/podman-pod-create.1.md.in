@@ -76,15 +76,19 @@ Set the exit policy of the pod when the last container exits.  Supported policie
 | Exit Policy        | Description                                                                                                                |
 | ------------------ | -------------------------------------------------------------------------------------------------------------------------- |
 | *continue*         | The pod continues running, by keeping its infra container alive, when the last container exits. Used by default.           |
-| *stop*             | The pod (including its infra container) is stopped when the last container exits. Used in `kube play`.                     |
+| *stop*             | The pod (including its infra container) is stopped when the last container exits. Used in `kube play` and quadlets.        |
 
 @@option gidmap.pod
+
+@@option gpus
 
 #### **--help**, **-h**
 
 Print usage statement.
 
 @@option hostname.pod
+
+@@option hosts-file
 
 #### **--infra**
 
@@ -123,6 +127,8 @@ Assign a name to the pod.
 Invalid if using **--dns**, **--dns-option**, or **--dns-search** with **--network** set to **none** or **container:**_id_.
 
 @@option network-alias
+
+@@option no-hostname
 
 @@option no-hosts
 
@@ -206,11 +212,6 @@ Create a pod with published ports on the host.
 $ podman pod create --publish 8443:443
 ```
 
-Create a pod with the specified network configuration.
-```
-$ podman pod create --network slirp4netns:outbound_addr=127.0.0.1,allow_host_loopback=true
-```
-
 Create a pod with the specified network.
 ```
 $ podman pod create --network pasta
@@ -221,12 +222,45 @@ Create a pod on two networks.
 $ podman pod create --network net1:ip=10.89.1.5 --network net2:ip=10.89.10.10
 ```
 
+Create a pod with shared CPU and memory limits for all containers.
+```
+$ podman pod create --cpus=2 --memory=512m mypod
+```
+
+Create a pod with shared volume mounts accessible to all containers.
+```
+$ podman pod create --volume /host/path:/container/path:Z mypod
+```
+
+Create a pod with shared resource limits and volume mounts for all containers.
+```
+$ podman pod create --volume /data:/data:Z --volume /config:/etc/config:ro --cpus=1.5 --memory=1g --cpu-shares=512 mypod
+```
+
+Create a pod with shared device access and resource limits.
+```
+$ podman pod create --device /dev/sda:/dev/sda:rw --cpus=4 --memory=2g --blkio-weight=500 mypod
+```
+
+Create a pod with shared CPU set limits and volumes from another container that will be shared to all containers in the pod.
+```
+$ podman pod create --cpuset-cpus=0,2 --volumes-from=source-container --memory=1g mypod
+```
+
+Create a pod with shared resources and add containers to it.
+```
+$ podman pod create --cpus=2 --memory=1g --volume /data:/data:Z mypod
+$ podman create --pod mypod nginx
+$ podman create --pod mypod redis
+```
+
 ## SEE ALSO
 **[podman(1)](podman.1.md)**, **[podman-pod(1)](podman-pod.1.md)**, **[podman-kube-play(1)](podman-kube-play.1.md)**, **containers.conf(1)**, **[cgroups(7)](https://man7.org/linux/man-pages/man7/cgroups.7.html)**
 
+### Troubleshooting
 
-## HISTORY
-July 2018, Originally compiled by Peter Hunt <pehunt@redhat.com>
+See [podman-troubleshooting(7)](https://github.com/containers/podman/blob/main/troubleshooting.md)
+for solutions to common issues.
 
 ## FOOTNOTES
 <a name="Footnote1">1</a>: The Podman project is committed to inclusivity, a core value of open source. The `master` and `slave` mount propagation terminology used here is problematic and divisive, and needs to be changed. However, these terms are currently used within the Linux kernel and must be used as-is at this time. When the kernel maintainers rectify this usage, Podman will follow suit immediately.

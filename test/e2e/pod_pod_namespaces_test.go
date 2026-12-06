@@ -1,13 +1,14 @@
+//go:build linux || freebsd
+
 package integration
 
 import (
-	. "github.com/containers/podman/v4/test/utils"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	. "go.podman.io/podman/v6/test/utils"
 )
 
 var _ = Describe("Podman pod create", func() {
-
 	It("podman pod container share Namespaces", func() {
 		session := podmanTest.Podman([]string{"pod", "create"})
 		session.WaitWithDefaultTimeout()
@@ -80,5 +81,4 @@ var _ = Describe("Podman pod create", func() {
 		GinkgoWriter.Println("NAMESPACE2:", NAMESPACE2)
 		Expect(NAMESPACE1).To(Not(Equal(NAMESPACE2)))
 	})
-
 })

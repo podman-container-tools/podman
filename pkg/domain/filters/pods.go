@@ -1,25 +1,26 @@
-//go:build !remote
+//go:build !remote && (linux || freebsd)
 
 package filters
 
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
-	"github.com/containers/common/pkg/filters"
-	"github.com/containers/common/pkg/util"
-	"github.com/containers/podman/v4/libpod"
-	"github.com/containers/podman/v4/libpod/define"
-	"golang.org/x/exp/slices"
+	"go.podman.io/common/pkg/filters"
+	"go.podman.io/common/pkg/util"
+	"go.podman.io/podman/v6/libpod"
+	"go.podman.io/podman/v6/libpod/define"
 )
 
 // GeneratePodFilterFunc takes a filter and filtervalue (key, value)
 // and generates a libpod function that can be used to filter
 // pods
 func GeneratePodFilterFunc(filter string, filterValues []string, r *libpod.Runtime) (
-	func(pod *libpod.Pod) bool, error) {
+	func(pod *libpod.Pod) bool, error,
+) {
 	switch filter {
 	case "ctr-ids":
 		return func(p *libpod.Pod) bool {
@@ -75,9 +76,10 @@ func GeneratePodFilterFunc(filter string, filterValues []string, r *libpod.Runti
 			}
 			for _, ctrStatus := range ctrStatuses {
 				state := ctrStatus.String()
-				if ctrStatus == define.ContainerStateConfigured {
+				switch ctrStatus {
+				case define.ContainerStateConfigured:
 					state = "created"
-				} else if ctrStatus == define.ContainerStateStopped {
+				case define.ContainerStateStopped:
 					state = "exited"
 				}
 				for _, filterValue := range filterValues {
@@ -110,12 +112,7 @@ func GeneratePodFilterFunc(filter string, filterValues []string, r *libpod.Runti
 			if err != nil {
 				return false
 			}
-			for _, filterValue := range filterValues {
-				if strings.ToLower(status) == filterValue {
-					return true
-				}
-			}
-			return false
+			return slices.Contains(filterValues, strings.ToLower(status))
 		}, nil
 	case "label":
 		return func(p *libpod.Pod) bool {
@@ -125,7 +122,7 @@ func GeneratePodFilterFunc(filter string, filterValues []string, r *libpod.Runti
 	case "label!":
 		return func(p *libpod.Pod) bool {
 			labels := p.Labels()
-			return !filters.MatchLabelFilters(filterValues, labels)
+			return filters.MatchNegatedLabelFilters(filterValues, labels)
 		}, nil
 	case "until":
 		return func(p *libpod.Pod) bool {

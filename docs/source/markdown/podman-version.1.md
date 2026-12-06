@@ -21,7 +21,7 @@ Change output format to "json" or a Go template.
 | .Client ...         | Version of local podman  |
 | .Server ...         | Version of remote podman |
 
-Each of the above fields branch deeper into further subfields
+Each of the above fields branches deeper into further subfields
 such as .Version, .APIVersion, .GoVersion, and more.
 
 ## Example
@@ -49,7 +49,3 @@ Print usage statement
 
 ## SEE ALSO
 **[podman(1)](podman.1.md)**
-
-## HISTORY
-November 2018, Added --format flag by Tomas Tomecek <ttomecek@redhat.com>
-July 2017, Originally compiled by Urvashi Mohnani <umohnani@redhat.com>

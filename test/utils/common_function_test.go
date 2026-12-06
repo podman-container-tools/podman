@@ -8,9 +8,9 @@ import (
 	"reflect"
 	"strings"
 
-	. "github.com/containers/podman/v4/test/utils"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	. "go.podman.io/podman/v6/test/utils"
 )
 
 var _ = Describe("Common functions test", func() {
@@ -27,51 +27,26 @@ var _ = Describe("Common functions test", func() {
 		ProcessOneCgroupPath = defaultCgroupPath
 	})
 
-	It("Test CreateTempDirInTempDir", func() {
-		tmpDir, _ := CreateTempDirInTempDir()
-		_, err := os.Stat(tmpDir)
-		Expect(os.IsNotExist(err)).ShouldNot(BeTrue(), "Directory is not created as expect")
-	})
-
 	It("Test SystemExec", func() {
 		session := SystemExec(GoechoPath, []string{})
 		Expect(session.Command.Process).ShouldNot(BeNil(), "SystemExec cannot start a process")
 	})
 
 	DescribeTable("Test GetHostDistributionInfo",
-		func(path, id, ver string, empty bool) {
+		func(path, id, ver string) {
 			txt := fmt.Sprintf("ID=%s\nVERSION_ID=%s", id, ver)
-			if !empty {
-				f, _ := os.Create(path)
-				_, err := f.WriteString(txt)
-				Expect(err).ToNot(HaveOccurred(), "Failed to write data.")
-				f.Close()
-			}
+			f, _ := os.Create(path)
+			_, err := f.WriteString(txt)
+			Expect(err).ToNot(HaveOccurred(), "Failed to write data.")
+			f.Close()
 
 			OSReleasePath = path
 			host := GetHostDistributionInfo()
-			if empty {
-				Expect(host).To(Equal(HostOS{}), "HostOs should be empty.")
-			} else {
-				Expect(host.Distribution).To(Equal(strings.Trim(id, "\"")))
-				Expect(host.Version).To(Equal(strings.Trim(ver, "\"")))
-			}
+			Expect(host.Distribution).To(Equal(strings.Trim(id, "\"")))
+			Expect(host.Version).To(Equal(strings.Trim(ver, "\"")))
 		},
-		Entry("Configure file is not exist.", "/tmp/nonexistent", "", "", true),
-		Entry("Item value with and without \"", "/tmp/os-release.test", "fedora", "\"28\"", false),
-		Entry("Item empty with and without \"", "/tmp/os-release.test", "", "\"\"", false),
-	)
-
-	DescribeTable("Test IsKernelNewerThan",
-		func(kv string, expect, isNil bool) {
-			newer, err := IsKernelNewerThan(kv)
-			Expect(newer).To(Equal(expect), "Version compare results is not as expect.")
-			Expect(err == nil).To(Equal(isNil), "Error is not as expect.")
-		},
-		Entry("Invalid kernel version: 0", "0", false, false),
-		Entry("Older kernel version:0.0", "0.0", true, true),
-		Entry("Newer kernel version: 100.17.14", "100.17.14", false, true),
-		Entry("Invalid kernel version: I am not a kernel version", "I am not a kernel version", false, false),
+		Entry("Item value with and without \"", "/tmp/os-release.test", "fedora", "\"28\""),
+		Entry("Item empty with and without \"", "/tmp/os-release.test", "", "\"\""),
 	)
 
 	DescribeTable("Test TestIsCommandAvailable",
@@ -158,5 +133,4 @@ var _ = Describe("Common functions test", func() {
 		Expect(err).ToNot(HaveOccurred(), "Cannot find the private key file after we write it.")
 		defer read.Close()
 	})
-
 })

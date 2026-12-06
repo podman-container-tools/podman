@@ -19,7 +19,7 @@ The path to the CA cert file for the Kubernetes cluster. Usually the kubeconfig 
 
 #### **--file**, **-f**=*kube yaml filepath*
 
-Path to the kubernetes yaml file to deploy onto the kubernetes cluster. This file can be generated using the `podman kube generate` command. The input may be in the form of a yaml file, or stdin. For stdin, use `--file=-`.
+Path to the Kubernetes yaml file to deploy onto the Kubernetes cluster. This file can be generated using the `podman kube generate` command. The input may be in the form of a yaml file, or stdin. For stdin, use `--file=-`.
 
 #### **--kubeconfig**, **-k**=*kubeconfig filepath*
 
@@ -69,6 +69,3 @@ vol-test-3-pod   1/1     Running   0          9m
 
 ## SEE ALSO
 **[podman(1)](podman.1.md)**, **[podman-container(1)](podman-container.1.md)**, **[podman-pod(1)](podman-pod.1.md)**, **[podman-kube-play(1)](podman-kube-play.1.md)**, **[podman-kube-generate(1)](podman-kube-generate.1.md)**
-
-## HISTORY
-September 2022, Originally compiled by Urvashi Mohnani (umohnani at redhat dot com)

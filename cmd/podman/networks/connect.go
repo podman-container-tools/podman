@@ -3,12 +3,12 @@ package network
 import (
 	"net"
 
-	"github.com/containers/common/libnetwork/types"
-	"github.com/containers/common/pkg/completion"
-	"github.com/containers/podman/v4/cmd/podman/common"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/pkg/domain/entities"
 	"github.com/spf13/cobra"
+	"go.podman.io/common/libnetwork/types"
+	"go.podman.io/common/pkg/completion"
+	"go.podman.io/podman/v6/cmd/podman/common"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/pkg/domain/entities"
 )
 
 var (
@@ -73,5 +73,5 @@ func networkConnect(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	return registry.ContainerEngine().NetworkConnect(registry.Context(), args[0], networkConnectOptions)
+	return registry.ContainerEngine().NetworkConnect(cmd.Context(), args[0], networkConnectOptions)
 }

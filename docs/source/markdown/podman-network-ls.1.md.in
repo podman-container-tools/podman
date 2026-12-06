@@ -1,7 +1,7 @@
 % podman-network-ls 1
 
 ## NAME
-podman\-network\-ls - Display a summary of networks
+podman\-network\-ls - Display a summary of networks (alias list)
 
 ## SYNOPSIS
 **podman network ls**  [*options*]
@@ -10,31 +10,7 @@ podman\-network\-ls - Display a summary of networks
 Displays a list of existing podman networks.
 
 ## OPTIONS
-#### **--filter**, **-f**=*filter=value*
-
-Provide filter values.
-
-The *filters* argument format is of `key=value`. If there is more than one *filter*, then pass multiple OPTIONS: **--filter** *foo=bar* **--filter** *bif=baz*.
-
-Supported filters:
-
-| **Filter** | **Description**                                                                                  |
-| ---------- | ------------------------------------------------------------------------------------------------ |
-| driver     | Filter by driver type.                                                                           |
-| id         | Filter by full or partial network ID.                                                            |
-| label      | Filter by network with (or without, in the case of label!=[...] is used) the specified labels.   |
-| name       | Filter by network name (accepts `regex`).                                                        |
-| until      | Filter by networks created before given timestamp.                                               |
-| dangling   | Filter by networks with no containers attached.                                                  |
-
-
-The `driver` filter accepts values: `bridge`, `macvlan`, `ipvlan`.
-
-The `label` *filter* accepts two formats. One is the `label`=*key* or `label`=*key*=*value*, which shows images with the specified labels. The other format is the `label!`=*key* or `label!`=*key*=*value*, which shows images without the specified labels.
-
-The `until` *filter* can be Unix timestamps, date formatted timestamps, or Go duration strings (e.g. 10m, 1h30m) computed relative to the machine’s time.
-
-The `dangling` *filter* accepts values `true` or `false`.
+@@option filter.network-ls
 
 #### **--format**=*format*
 
@@ -71,8 +47,7 @@ The `quiet` option restricts the output to only the network names.
 
 ## EXAMPLE
 
-Display networks
-
+Display networks:
 ```
 $ podman network ls
 NETWORK ID    NAME         DRIVER
@@ -81,7 +56,7 @@ NETWORK ID    NAME         DRIVER
 8e35c2cd3bf6  podman5  macvlan
 ```
 
-Display only network names
+Display only network names:
 ```
 $ podman network ls -q
 podman
@@ -90,14 +65,14 @@ outside
 podman9
 ```
 
-Display name of network which support bridge plugin
+Display name of network which support bridge plugin:
 ```
 $ podman network ls --filter driver=bridge --format {{.Name}}
 podman
 podman2
 podman9
 ```
-List networks with their subnets
+List networks with their subnets:
 ```
 $ podman network ls --format "{{.Name}}: {{range .Subnets}}{{.Subnet}} {{end}}"
 podman: 10.88.0.0/16
@@ -107,8 +82,3 @@ macvlan:
 
 ## SEE ALSO
 **[podman(1)](podman.1.md)**, **[podman-network(1)](podman-network.1.md)**, **[podman-network-inspect(1)](podman-network-inspect.1.md)**, **[podman-network-create(1)](podman-network-create.1.md)**
-
-## HISTORY
-August 2021, Updated with the new network format by Paul Holzinger <pholzing@redhat.com>
-
-August 2019, Originally compiled by Brent Baude <bbaude@redhat.com>

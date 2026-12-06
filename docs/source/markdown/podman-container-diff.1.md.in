@@ -25,7 +25,7 @@ Alter the output into a different format. The only valid format for **podman con
 
 @@option latest
 
-## EXAMPLE
+## EXAMPLES
 
 ```
 # podman container diff container1
@@ -44,8 +44,10 @@ $ podman container diff --format json container1 container2
 }
 ```
 
+```
+$ podman container diff --latest
+C /etc
+```
+
 ## SEE ALSO
 **[podman(1)](podman.1.md)**, **[podman-container(1)](podman-container.1.md)**
-
-## HISTORY
-July 2021, Originally compiled by Paul Holzinger <pholzing@redhat.com>

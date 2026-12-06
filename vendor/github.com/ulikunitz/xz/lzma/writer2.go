@@ -74,10 +74,13 @@ func (c *Writer2Config) Verify() error {
 // writers as long the output of the first writer has only been flushed
 // but not closed.
 //
+// After a write or flush error, subsequent operations return that error.
+//
 // Any change to the fields Properties, DictCap must be done before the
 // first call to Write, Flush or Close.
 type Writer2 struct {
-	w io.Writer
+	w   io.Writer
+	err error
 
 	start   *state
 	encoder *encoder
@@ -134,12 +137,18 @@ func (w *Writer2) written() int {
 // errClosed indicates that the writer is closed.
 var errClosed = errors.New("lzma: writer closed")
 
+// Uncompressed chunks encode their size in two bytes.
+const maxRawChunkSize = 1 << 16
+
 // Writes data to LZMA2 stream. Note that written data will be buffered.
 // Use Flush or Close to ensure that data is written to the underlying
 // writer.
 func (w *Writer2) Write(p []byte) (n int, err error) {
 	if w.cstate == stop {
 		return 0, errClosed
+	}
+	if w.err != nil {
+		return 0, w.err
 	}
 	for n < len(p) {
 		m := maxUncompressed - w.written()
@@ -155,10 +164,12 @@ func (w *Writer2) Write(p []byte) (n int, err error) {
 		k, err := w.encoder.Write(q)
 		n += k
 		if err != nil && err != ErrLimit {
+			w.err = err
 			return n, err
 		}
 		if err == ErrLimit || k == m {
 			if err = w.flushChunk(); err != nil {
+				w.err = err
 				return n, err
 			}
 		}
@@ -175,6 +186,9 @@ func (w *Writer2) writeUncompressedChunk() error {
 	}
 	if u > maxUncompressed {
 		panic("overrun of uncompressed data limit")
+	}
+	if u > maxRawChunkSize || u > int64(w.encoder.dict.Len()) {
+		return ErrNoSpace
 	}
 	switch w.ctype {
 	case cLRND:
@@ -239,9 +253,11 @@ func (w *Writer2) writeCompressedChunk() error {
 
 // writes a single chunk to the underlying writer.
 func (w *Writer2) writeChunk() error {
-	u := int(uncompressedHeaderLen + w.encoder.Compressed())
+	u := w.encoder.Compressed()
 	c := headerLen(w.ctype) + w.buf.Len()
-	if u < c {
+	// Raw chunks require all their input to remain in the dictionary.
+	if u <= maxRawChunkSize && u <= int64(w.encoder.dict.Len()) &&
+		int64(uncompressedHeaderLen)+u < int64(c) {
 		return w.writeUncompressedChunk()
 	}
 	return w.writeCompressedChunk()
@@ -279,8 +295,12 @@ func (w *Writer2) Flush() error {
 	if w.cstate == stop {
 		return errClosed
 	}
+	if w.err != nil {
+		return w.err
+	}
 	for w.written() > 0 {
 		if err := w.flushChunk(); err != nil {
+			w.err = err
 			return err
 		}
 	}
@@ -293,11 +313,12 @@ func (w *Writer2) Close() error {
 		return errClosed
 	}
 	if err := w.Flush(); err != nil {
-		return nil
+		return err
 	}
 	// write zero byte EOS chunk
 	_, err := w.w.Write([]byte{0})
 	if err != nil {
+		w.err = err
 		return err
 	}
 	w.cstate = stop

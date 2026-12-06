@@ -4,12 +4,10 @@
 #
 
 # WORKDIR=/data
-ENV_WORKDIR_IMG=quay.io/libpod/testimage:20200929
 MultiTagName=localhost/test/testformultitag:tag
 
 podman pull $IMAGE &>/dev/null
 podman tag $IMAGE $MultiTagName
-podman pull $ENV_WORKDIR_IMG &>/dev/null
 # Unimplemented
 #t POST libpod/containers/create '' 201 'sdf'
 
@@ -32,6 +30,7 @@ t POST "containers/foo/attach?logs=true&stream=false" 200 \
   $'\001\031'$mytext
 
 # check old docker header
+t POST "/v1.40/containers/foo/attach?logs=true&stream=false" 200
 response_headers=$(cat "$WORKDIR/curl.headers.out")
 like "$response_headers" ".*Content-Type: application/vnd\.docker\.raw-stream.*" "vnd.docker.raw-stream docker v1.40"
 # check new vnd.docker.multiplexed-stream header
@@ -44,6 +43,11 @@ like "$response_headers" ".*Content-Type: application/vnd\.docker\.raw-stream.*"
 t POST "/v4.7.0/libpod/containers/foo/attach?logs=true&stream=false" 200
 response_headers=$(cat "$WORKDIR/curl.headers.out")
 like "$response_headers" ".*Content-Type: application/vnd\.docker\.multiplexed-stream.*" "vnd.docker.multiplexed-stream libpod v4.7.0"
+
+t POST "containers/foo/attach?logs=true&stream=false" 101
+response_headers=$(cat "$WORKDIR/curl.headers.out")
+like "$response_headers" ".*Content-Type: application/vnd\.docker\.multiplexed-stream.*" "hijacked connection header: Content-type: application/vnd.docker.multiplexed-stream"
+like "$response_headers" ".*Upgrade: tcp.*" "hijacked connection header: Upgrade: tcp"
 
 t POST "containers/foo/kill" 204
 
@@ -69,16 +73,20 @@ t GET libpod/containers/json?all=true 200 \
   .[0].IsInfra=false
 
 # Test compat API for Network Settings (.Network is N/A when rootless)
-network_expect="Networks.slirp4netns.NetworkID=slirp4netns"
+network_expect="Networks.pasta.NetworkID=pasta"
+network_mode_expect="pasta"
 if root; then
-    network_expect="Networks.podman.NetworkID=podman"
+    network_expect="Networks.podman.NetworkID=2f259bab93aaaaa2542ba43ef33eb990d0999ee1b9924b557b7be53c0b7a1bb9"
+    network_mode_expect="bridge"
 fi
 t GET /containers/json?all=true 200 \
   length=1 \
   .[0].Id~[0-9a-f]\\{64\\} \
   .[0].Image=$IMAGE \
+  .[0].State="exited" \
   .[0].Mounts~.*/tmp \
-  .[0].NetworkSettings.$network_expect
+  .[0].NetworkSettings.$network_expect \
+  .[0].HostConfig.NetworkMode=$network_mode_expect
 
 # compat API imageid with sha256: prefix
 t GET containers/json?limit=1 200 \
@@ -107,21 +115,8 @@ t GET libpod/containers/json?last=1 200 \
 
 cid=$(jq -r '.[0].Id' <<<"$output")
 
-if root; then
-    t GET libpod/containers/stats?containers='[$cid]' 200
-else
-    if have_cgroupsv2; then
-        t GET libpod/containers/stats?containers='[$cid]' 200
-    else
-        t GET libpod/containers/stats?containers='[$cid]' 409
-    fi
-fi
-
-# max_usage is not set for cgroupv2
-if have_cgroupsv2; then
-    t GET libpod/containers/stats?containers='[$cid]' 200 \
-    .memory_stats.max_usage=null
-fi
+t GET "libpod/containers/stats?containers=$cid&stream=false" 200 \
+  .memory_stats.max_usage=null
 
 t DELETE libpod/containers/$cid 200 .[0].Id=$cid
 
@@ -153,6 +148,33 @@ if root; then
 
     podman rm -f $CTRNAME
 fi
+
+# Verify that compat top endpoint combines multi-entry COMMAND lines
+CTRNAME=testtopproc
+podman run --name $CTRNAME -d $IMAGE sleep 25
+t GET containers/$CTRNAME/top?stream=false 200 \
+  .Processes.[0].[6]="00:00:00" \
+  .Processes.[0].[7]="sleep 25"
+
+# check logs output, IMPORTANT the container should write no logs to reproduce #23712
+APIV2_TEST_EXPECT_TIMEOUT=1 t GET "containers/${CTRNAME}/logs?follow=true&stdout=true&stderr=true" 999
+is "" "$(<$WORKDIR/curl.result.out)" "Container MUST NOT log output"
+like "$(<$WORKDIR/curl.headers.out)" ".*HTTP.* 200 OK.*" \
+     "Received headers from /container/<id>/logs"
+
+podman rm -f -t0 $CTRNAME
+
+# verify API logs return timestamps with nanosecond precision
+CTRNAME=timestamp-test
+podman run --name $CTRNAME -d $IMAGE sh -c "echo test message"
+podman wait $CTRNAME
+t GET "containers/${CTRNAME}/logs?timestamps=true&stdout=true" 200
+# /logs returns application/octet-stream with binary headers. Strip null bytes.
+# Verify timestamp format includes nanoseconds (LogTimeFormat with 9 zero-padded digits)
+# Timezone can be 'Z' (UTC) or '+/-HH:MM'
+like "$(tr -d \\0 <$WORKDIR/curl.result.out)" ".*[0-9]\\{4\\}-[0-9]\\{2\\}-[0-9]\\{2\\}T[0-9]\\{2\\}:[0-9]\\{2\\}:[0-9]\\{2\\}\\.[0-9]\\{9\\}\\(Z\\|[+-][0-9]\\{2\\}:[0-9]\\{2\\}\\).*test message.*" \
+     "logs timestamps should include nanosecond precision"
+podman rm -f $CTRNAME
 
 CTRNAME=test123
 podman run --name $CTRNAME -d $IMAGE top
@@ -186,12 +208,18 @@ cid=$(jq -r '.Id' <<<"$output")
 t POST   libpod/containers/${cid}/start 204
 # Container should exit almost immediately. Wait for it, confirm successful run
 t POST   "libpod/containers/${cid}/wait?condition=stopped&condition=exited"  200 '0'
+
+# Regression check for #15036 (Umask) and #25026 (CreateCommand)
 t GET    libpod/containers/${cid}/json 200 \
   .Id=$cid \
   .State.Status~\\\(exited\\\|stopped\\\) \
   .State.Running=false \
   .State.ExitCode=0 \
-  .Config.Umask=0022 # regression check for #15036
+  .Config.Umask=0022 \
+  .Config.CreateCommand=null \
+  .Config.HealthLogDestination=local \
+  .Config.HealthcheckMaxLogCount=5 \
+  .Config.HealthcheckMaxLogSize=500
 t DELETE libpod/containers/$cid 200 .[0].Id=$cid
 
 CNAME=myfoo
@@ -215,7 +243,7 @@ iid=$(jq -r '.Id' <<<"$output")
 t GET libpod/images/$iid/json 200 \
   .RepoTags[0]=null \
   .Author="" \
-  .Comment=""
+  .Comment~"FROM docker\.io/.*"
 
 # Commit a new image w/o tag
 cparam="repo=newrepo&comment=foo&author=bob&format=docker"
@@ -236,20 +264,17 @@ t GET libpod/images/newrepo:v1/json 200 \
 cparam="repo=newrepo&tag=v2&comment=bar&author=eric"
 cparam="$cparam&format=docker&changes=CMD=/bin/foo"
 
-if root || have_cgroupsv2; then
-    t POST "libpod/commit?container=${cid:0:12}&$cparam&pause=true" 200
-    t GET libpod/images/newrepo:v2/json 200 \
-      .RepoTags[0]=localhost/newrepo:v2	\
-      .Author=eric \
-      .Comment=bar \
-      .Config.Cmd[-1]="/bin/foo"
-    t DELETE images/localhost/newrepo:v2?force=true 200
-else
-    # cgroupsv1 rootless : pause is not supported in cgroups v1 rootless
-    t POST "libpod/commit?container=${cid:0:12}&$cparam&pause=true" 500 \
-      .cause="this container does not have a cgroup" \
-      .message~".*pause containers on rootless containers with cgroup V1"
-fi
+t POST "libpod/commit?container=${cid:0:12}&$cparam&pause=true" 200
+t GET libpod/images/newrepo:v2/json 200 \
+  .RepoTags[0]=localhost/newrepo:v2	\
+  .Author=eric \
+  .Comment=bar \
+  .Config.Cmd[-1]="/bin/foo"
+# compat image inspect must report the author too
+t GET images/newrepo:v2/json 200 \
+  .Author=eric \
+  .Comment=bar
+t DELETE images/localhost/newrepo:v2?force=true 200
 
 # Create a container for testing the container initializing later
 podman create -t -i --name myctr $IMAGE ls
@@ -296,7 +321,7 @@ t DELETE libpod/containers/bogus 404
 
 
 # test apiv2 create container with correct entrypoint and cmd
-# --data '{"Image":"quay.io/libpod/alpine_labels:latest","Entrypoint":["echo"],"Cmd":["param1","param2"]}'
+# --data '{"Image":"quay.io/libpod/some:thing","Entrypoint":["echo"],"Cmd":["param1","param2"]}'
 t POST containers/create \
   Image=$IMAGE \
   Entrypoint='["echo"]' \
@@ -311,7 +336,35 @@ t GET containers/$cid/json 200 \
   .Path="echo" \
   .Args[0]="param1" \
   .Args[1]="param2"
+# Regression check for #25026 (CreateCommand)
+t GET    libpod/containers/${cid}/json 200 \
+  .Id=$cid \
+  .Config.CreateCommand=null
+
 t DELETE containers/$cid 204
+
+# Regression test for #27710. Docker clients send the seccomp profile JSON
+# itself in HostConfig.SecurityOpt (the docker CLI reads the file client-side
+# and inlines it). Pad with enough whitespace to exceed NAME_MAX so treating
+# the value as a path cannot accidentally succeed.
+SECCOMP_TMPD=$(mktemp -d podman-apiv2-test.seccomp.XXXXXXXX)
+seccomp_profile=$(printf '\n  {"defaultAction":"SCMP_ACT_ALLOW","syscalls":[{"names":["link","linkat"],"action":"SCMP_ACT_ERRNO"}]}%300s' '')
+jq -cn --arg image "$IMAGE" --arg profile "$seccomp_profile" \
+  '{Image:$image,
+    Cmd:["sh","-c","echo test > /tmp/link-src && ln /tmp/link-src /tmp/link-not-allowed"],
+    HostConfig:{SecurityOpt:["seccomp=" + $profile]}}' \
+  >$SECCOMP_TMPD/create.json
+t POST containers/create $SECCOMP_TMPD/create.json 201 \
+  .Id~[0-9a-f]\\{64\\}
+cid=$(jq -r '.Id' <<<"$output")
+# the inline profile must round-trip through inspect like docker does
+t GET containers/$cid/json 200 \
+  .HostConfig.SecurityOpt[0]~seccomp=.*SCMP_ACT_ERRNO.*
+t POST containers/$cid/start 204
+t POST containers/$cid/wait 200 \
+  .StatusCode=1
+t DELETE containers/$cid 204
+rm -rf $SECCOMP_TMPD
 
 # test only set the entrypoint, Cmd should be []
 t POST containers/create \
@@ -337,11 +390,26 @@ t GET containers/${cid_top}/json 200 \
   .Config.Cmd='[]' \
   .Config.StopTimeout="10" \
   .Path="top" \
-  .NetworkSettings.Networks.podman.NetworkID=podman
+  .NetworkSettings.Networks.podman.NetworkID=2f259bab93aaaaa2542ba43ef33eb990d0999ee1b9924b557b7be53c0b7a1bb9
 t POST  containers/${cid_top}/start 204
 # make sure the container is running
 t GET containers/${cid_top}/json 200 \
   .State.Status="running"
+
+# check that gateway is empty not "<nil>", https://github.com/containers/podman/issues/28705
+podman network create testnet --ipv6 --internal --disable-dns
+podman run --name testcon --network testnet -d $IMAGE top
+
+t GET containers/testcon/json 200 \
+  .NetworkSettings.Networks.testnet.Gateway="" \
+  .NetworkSettings.Networks.testnet.IPAddress~10\..* \
+  .NetworkSettings.Networks.testnet.IPPrefixLen=24 \
+  .NetworkSettings.Networks.testnet.IPv6Gateway="" \
+  .NetworkSettings.Networks.testnet.GlobalIPv6Address~fd.* \
+  .NetworkSettings.Networks.testnet.GlobalIPv6PrefixLen=64
+
+podman rm -f -t0 testcon
+podman network rm testnet
 
 # 0 means unlimited, need same with docker
 t GET containers/json?limit=0 200 \
@@ -367,7 +435,7 @@ t DELETE containers/$cid_top 204
 
 # test the WORKDIR and StopSignal
 t POST containers/create \
-  Image=$ENV_WORKDIR_IMG \
+  Image=$IMAGE \
   WorkingDir=/dataDir \
   StopSignal=\"9\" \
   201 \
@@ -410,6 +478,21 @@ t GET containers/$cid/json 200 \
 
 t DELETE containers/$cid?v=true 204
 
+
+# test compact API in rootless mode ignores ulimits https://github.com/containers/podman/issues/25881
+t POST containers/create \
+  Image=$IMAGE           \
+  HostConfig='{"Ulimits":[{"Name":"cpu","Soft":1,"Hard":2}]}' \
+  201                    \
+  .Id~[0-9a-f]\\{64\\}
+cid=$(jq -r '.Id' <<<"$output")
+t GET containers/$cid/json 200 \
+  .HostConfig.Ulimits[0].Name="RLIMIT_CPU" \
+  .HostConfig.Ulimits[0].Hard=2            \
+  .HostConfig.Ulimits[0].Soft=1            \
+
+t DELETE containers/$cid 204
+
 # test port mapping
 podman run -d --rm --name bar -p 8080:9090 $IMAGE top
 
@@ -418,10 +501,20 @@ t GET containers/json 200 \
   .[0].Ports[0].PublicPort=8080 \
   .[0].Ports[0].Type="tcp"
 
-podman stop bar
+podman rm -f bar
+
+# confirm exposed port 8080 shows up in /containers/json
+
+podman run -d --rm --name bar --expose 8080 $IMAGE top
+
+t GET containers/json 200 \
+  .[0].Ports[0].PrivatePort=8080 \
+  .[0].Ports[0].Type="tcp"
+
+podman rm -f bar
 
 #compat api list containers sanity checks
-podman run -d --rm --name labelcontainer_with $ENV_WORKDIR_IMG top
+podman run -d --rm --name labelcontainer_with --label slartibart=fast $IMAGE top
 podman run -d --rm --name labelcontainer_without $IMAGE top
 
 t GET containers/json?filters='garb1age}' 500 \
@@ -429,10 +522,32 @@ t GET containers/json?filters='garb1age}' 500 \
 t GET containers/json?filters='{"label":["testl' 500 \
     .cause="unexpected end of JSON input"
 
+# "dead" and "restarting" are documented Docker status values with no Podman
+# equivalent; the compat endpoint accepts them and they match no containers #28904
+podman run --name statusfilter-exited $IMAGE true
+t GET containers/json?filters='{"status":["dead"]}' 200 '[]'
+t GET containers/json?filters='{"status":["restarting"]}' 200 length=0
+t GET containers/json?filters='{"status":["dead","running"]}' 200 length=2
+t GET containers/json?filters='{"status":["dead","exited"]}' 200 \
+  length=1 \
+  .[0].Names[0]="/statusfilter-exited"
+t GET containers/json?filters='{"status":["dead"],"label":["slartibart=fast"]}' 200 length=0
+t GET containers/json?filters='{"status":["bogus"]}' 500 \
+    .cause="invalid argument"
+# other filters must still be validated when the status filter matches nothing
+t GET containers/json?filters='{"status":["dead"],"bogusfilter":["x"]}' 500 \
+    .cause="bogusfilter is an invalid filter"
+podman rm statusfilter-exited
 
 #libpod api list containers sanity checks
 t GET libpod/containers/json?filters='{"status":["removing"]}' 200 length=0
 t GET libpod/containers/json?filters='{"status":["bogus"]}' 500 \
+    .cause="invalid argument"
+# unlike the compat endpoint, the libpod endpoint does not accept Docker-only
+# status values
+t GET libpod/containers/json?filters='{"status":["dead"]}' 500 \
+    .cause="invalid argument"
+t GET libpod/containers/json?filters='{"status":["restarting"]}' 500 \
     .cause="invalid argument"
 t GET libpod/containers/json?filters='garb1age}' 500 \
     .cause="invalid character 'g' looking for beginning of value"
@@ -451,10 +566,10 @@ t POST containers/prune?filters='{"label":["tes' 500 \
 t POST libpod/containers/prune?filters='{"label":["tes' 500 \
     .cause="unexpected end of JSON input"
 
-t GET libpod/containers/json?filters='{"label":["created_by"]}' 200 \
+t GET libpod/containers/json?filters='{"label":["slartibart"]}' 200 \
   length=1 \
   .[0].Names[0]="labelcontainer_with"
-t GET libpod/containers/json?filters='{"label!":["created_by"]}' 200 \
+t GET libpod/containers/json?filters='{"label!":["slartibart"]}' 200 \
   length=1 \
   .[0].Names[0]="labelcontainer_without"
 t GET libpod/containers/json?filters='{"label!":["testlabel"]}' 200 length=2
@@ -479,24 +594,8 @@ t POST containers/prune?filters='{"network":["anynetwork"]}' 500 \
 
 # Test CPU limit (NanoCPUs)
 nanoCpu=500000
-if have_cgroupsv2; then
-    t POST containers/create Image=$IMAGE HostConfig='{"NanoCpus":500000}' 201 \
-      .Id~[0-9a-f]\\{64\\}
-else
-    if root; then
-      # cgroupsv1 rootful : NanoCpus needs to set more than 10000000
-      t POST containers/create Image=$IMAGE HostConfig='{"NanoCpus":500000}' 500 \
-        .cause="CPU cfs quota cannot be less than 1ms (i.e. 1000)"
-      t POST containers/create Image=$IMAGE HostConfig='{"NanoCpus":10000000}' 201 \
-        .Id~[0-9a-f]\\{64\\}
-      nanoCpu=10000000
-    else
-      # cgroupsv1 rootless : Resource limits that include NanoCPUs are not supported and ignored
-      t POST containers/create Image=$IMAGE HostConfig='{"NanoCpus":500000}' 201 \
-        .Id~[0-9a-f]\\{64\\}
-      nanoCpu=0
-    fi
-fi
+t POST containers/create Image=$IMAGE HostConfig='{"NanoCpus":500000}' 201 \
+  .Id~[0-9a-f]\\{64\\}
 
 cid=$(jq -r '.Id' <<<"$output")
 t GET containers/$cid/json 200 \
@@ -527,6 +626,30 @@ t GET containers/$cid/json 200 \
 
 t DELETE containers/$cid?v=true 204
 
+# test create container like Docker >= 25 cli: NetworkMode="default" but EndpointsConfig struct is explicitly set and netns="host"
+t POST containers/create \
+  Image=$IMAGE \
+  HostConfig='{"NetworkMode":"default"}' \
+  NetworkingConfig='{"EndpointsConfig":{"default":{"IPAMConfig":null,"Links":null,"Aliases":null,"MacAddress":"","NetworkID":"","EndpointID":"","Gateway":"","IPAddress":"","IPPrefixLen":0,"IPv6Gateway":"","GlobalIPv6Address":"","GlobalIPv6PrefixLen":0,"DriverOpts":null,"DNSNames":null}}}' \
+  201 \
+  .Id~[0-9a-f]\\{64\\}
+cid=$(jq -r '.Id' <<<"$output")
+t GET containers/$cid/json 200 \
+  .HostConfig.NetworkMode="host"
+
+t DELETE containers/$cid?v=true 204
+
+# test creating a container fails with netns="hosts" on podman side but keep using the default network mode
+# on docker CLI side and trying to use --ip 1.2.3.4 which is only valid for the bridge network mode (docker CLI
+# will assume the default is the bridge mode, so it's valid from docker CLI point of view).
+# Static IP must be set via IPAMConfig.IPv4Address, not the operational IPAddress field.
+t POST containers/create \
+  Image=$IMAGE \
+  HostConfig='{"NetworkMode":"default"}' \
+  NetworkingConfig='{"EndpointsConfig":{"default":{"IPAMConfig":{"IPv4Address":"1.2.3.4"},"Links":null,"Aliases":null,"MacAddress":"","NetworkID":"","EndpointID":"","Gateway":"","IPAddress":"","IPPrefixLen":0,"IPv6Gateway":"","GlobalIPv6Address":"","GlobalIPv6PrefixLen":0,"DriverOpts":null,"DNSNames":null}}}' \
+  500 \
+    .cause="networks and static ip/mac address can only be used with Bridge mode networking"
+
 # Restart with the default containers.conf for next tests.
 stop_service
 start_service
@@ -539,6 +662,85 @@ t GET containers/$cid/json 200 \
   .Config.Healthcheck.Interval=30000000000 \
   .Config.Healthcheck.Timeout=30000000000 \
   .Config.Healthcheck.Retries=3
+
+t DELETE containers/$cid?v=true 204
+
+# Test Compat Create with healthcheck preserving arguments with spaces
+HEALTHCHECK_TMPD=$(mktemp -d podman-apiv2-test.healthcheck.XXXXXXXX)
+cat >$HEALTHCHECK_TMPD/create.json <<EOF
+{
+  "Image": "$IMAGE",
+  "Cmd": ["top"],
+  "Healthcheck": {
+    "Test": ["CMD", "/usr/bin/test", "--arg=value with spaces", "another arg"]
+  }
+}
+EOF
+t POST containers/create $HEALTHCHECK_TMPD/create.json 201 \
+  .Id~[0-9a-f]\\{64\\}
+cid=$(jq -r '.Id' <<<"$output")
+t GET containers/$cid/json 200 \
+  .Config.Healthcheck.Test[0]="CMD" \
+  .Config.Healthcheck.Test[1]="/usr/bin/test" \
+  .Config.Healthcheck.Test[2]="--arg=value with spaces" \
+  .Config.Healthcheck.Test[3]="another arg"
+
+t DELETE containers/$cid?v=true 204
+rm -rf $HEALTHCHECK_TMPD
+
+# Test Compat Create with an empty healthcheck (compose "healthcheck: {}") inherits image health check
+HEALTHCHECK_INHERIT_TMPD=$(mktemp -d podman-apiv2-test.healthcheck-inherit.XXXXXXXX)
+cat >$HEALTHCHECK_INHERIT_TMPD/Dockerfile <<EOF
+FROM $IMAGE
+HEALTHCHECK --interval=99s --timeout=98s --start-period=97s --start-interval=96s --retries=95 CMD true
+EOF
+# HEALTHCHECK is only recorded in the docker image format, the oci default drops it
+podman build --format docker -t healthcheck_inherit $HEALTHCHECK_INHERIT_TMPD &>/dev/null
+
+# empty Test inherits the image healthcheck unchanged (all fields preserved)
+t POST containers/create Image=healthcheck_inherit Cmd='["top"]' Healthcheck='{"Test":[]}' 201 \
+  .Id~[0-9a-f]\\{64\\}
+cid=$(jq -r '.Id' <<<"$output")
+t GET containers/$cid/json 200 \
+  .Config.Healthcheck.Test[0]="CMD-SHELL" \
+  .Config.Healthcheck.Test[1]="true" \
+  .Config.Healthcheck.Interval=99000000000 \
+  .Config.Healthcheck.Timeout=98000000000 \
+  .Config.Healthcheck.StartPeriod=97000000000 \
+  .Config.Healthcheck.StartInterval=96000000000 \
+  .Config.Healthcheck.Retries=95
+t DELETE containers/$cid?v=true 204
+
+# empty Test with explicit fields inherits the command, overrides every field
+t POST containers/create Image=healthcheck_inherit Cmd='["top"]' Healthcheck='{"Test":[],"Interval":10000000000,"Timeout":11000000000,"StartPeriod":12000000000,"StartInterval":13000000000,"Retries":14}' 201 \
+  .Id~[0-9a-f]\\{64\\}
+cid=$(jq -r '.Id' <<<"$output")
+t GET containers/$cid/json 200 \
+  .Config.Healthcheck.Test[0]="CMD-SHELL" \
+  .Config.Healthcheck.Test[1]="true" \
+  .Config.Healthcheck.Interval=10000000000 \
+  .Config.Healthcheck.Timeout=11000000000 \
+  .Config.Healthcheck.StartPeriod=12000000000 \
+  .Config.Healthcheck.StartInterval=13000000000 \
+  .Config.Healthcheck.Retries=14
+t DELETE containers/$cid?v=true 204
+
+# empty Test overrides explicitly provided fields, inherits the rest
+t POST containers/create Image=healthcheck_inherit Cmd='["top"]' Healthcheck='{"Test":[],"Timeout":11000000000,"Retries":14}' 201 \
+  .Id~[0-9a-f]\\{64\\}
+cid=$(jq -r '.Id' <<<"$output")
+t GET containers/$cid/json 200 \
+  .Config.Healthcheck.Test[0]="CMD-SHELL" \
+  .Config.Healthcheck.Test[1]="true" \
+  .Config.Healthcheck.Interval=99000000000 \
+  .Config.Healthcheck.Timeout=11000000000 \
+  .Config.Healthcheck.StartPeriod=97000000000 \
+  .Config.Healthcheck.StartInterval=96000000000 \
+  .Config.Healthcheck.Retries=14
+t DELETE containers/$cid?v=true 204
+
+podman rmi -f healthcheck_inherit &>/dev/null
+rm -rf $HEALTHCHECK_INHERIT_TMPD
 
 # compat api: Test for mount options support
 # Sigh, JSON can't handle octal. 0755(octal) = 493(decimal)
@@ -636,6 +838,35 @@ for endpoint in containers/create libpod/containers/create; do
 done
 
 stop_service
+# Create a temporary containers.conf with custom base_hosts_file set
+testdir=$(mktemp -d)
+cat > $testdir/containers.base_hosts_file.conf <<EOF
+[containers]
+base_hosts_file = "$testdir/hosts"
+EOF
+
+cat > $testdir/hosts <<EOF
+10.0.0.2 testname
+192.168.1.1 abc
+EOF
+
+CONTAINERS_CONF_OVERRIDE=$testdir/containers.base_hosts_file.conf start_service
+
+t POST containers/create \
+  Image=$IMAGE \
+  Cmd='["cat","/etc/hosts"]' \
+  Tty=true \
+  201 \
+  .Id~[0-9a-f]\\{64\\}
+cid=$(jq -r '.Id' <<<"$output")
+
+t POST  containers/${cid}/start 204
+
+t GET "containers/${cid}/logs?follow=true&stdout=true&stderr=true" 200
+like "$(<$WORKDIR/curl.result.out)" ".*10.0.0.2[[:space:]]testname.*192.168.1.1[[:space:]]abc.*" "contains containers.conf base_hosts_file hosts"
+
+stop_service
+rm -rf "$testdir"
 start_service
 
 # Our states are different from Docker's.
@@ -649,18 +880,15 @@ t GET containers/status-test/json 200 .State.Status="created"
 podman start status-test
 t GET containers/status-test/json 200 .State.Status="running"
 
-# cgroupsv1 rootless : pause and unpause are not supported in cgroups v1 rootless
-if root || have_cgroupsv2; then
-    podman pause status-test
-    t GET containers/status-test/json 200 .State.Status="paused"
+podman pause status-test
+t GET containers/status-test/json 200 .State.Status="paused"
 
-    podman unpause status-test
-    t GET containers/status-test/json 200 .State.Status="running"
-fi
+podman unpause status-test
+t GET containers/status-test/json 200 .State.Status="running"
 
 podman stop status-test &
 sleep 1
-t GET containers/status-test/json 200 .State.Status="stopping"
+t GET containers/status-test/json 200 .State.Status="running"
 
 sleep 3
 t GET containers/status-test/json 200 .State.Status="exited"
@@ -682,28 +910,173 @@ t GET libpod/containers/$cname/json 200 \
   .ImageName=$IMAGE \
   .Name=$cname
 
-if root; then
+if root && test -e /dev/nullb0; then
   podman run -dt --name=updateCtr alpine
-  echo '{"Memory":{"Limit":500000}, "CPU":{"Shares":123}}' >${TMPD}/update.json
+  echo '{
+    "Memory":{"Limit":500000},
+    "CPU":{"Shares":123},
+    "DeviceReadBPs": [{ "Path": "/dev/nullb0", "Rate": 10485760 }],
+    "DeviceWriteBPs": [{ "Path": "/dev/nullb0", "Rate": 31457280 }],
+    "DeviceReadIOPs": [{ "Path": "/dev/nullb0", "Rate": 2000 }],
+    "DeviceWriteIOPs": [{ "Path": "/dev/nullb0", "Rate": 4000 }]
+    }' >${TMPD}/update.json
   t POST libpod/containers/updateCtr/update ${TMPD}/update.json 201
 
   cgroupPath=/sys/fs/cgroup/cpu.weight
-  # 002 is the byte length
-  cpu_weight_expect=$'\001\0025'
-  if ! have_cgroupsv2; then
-    cgroupPath=/sys/fs/cgroup/cpu/cpu.shares
-    # 004 is the byte length
-    cpu_weight_expect=$'\001\004123'
-  fi
 
-  # Verify
+  # Verify CPU weight
   echo '{ "AttachStdout":true,"Cmd":["cat", "'$cgroupPath'"]}' >${TMPD}/exec.json
   t POST containers/updateCtr/exec ${TMPD}/exec.json 201 .Id~[0-9a-f]\\{64\\}
   eid=$(jq -r '.Id' <<<"$output")
-  t POST exec/$eid/start 200 $cpu_weight_expect
+  t POST exec/$eid/start 200
+  like "$(<$WORKDIR/curl.result.out)" $'^\x01.\(20\|5\)$' "cpu.weight is 5 or 20"
+
+  BlkioDeviceReadBps_expected='[
+  {
+    "Path": "/dev/nullb0",
+    "Rate": 10485760
+  }
+]'
+  BlkioDeviceWriteBPs_expected='[
+  {
+    "Path": "/dev/nullb0",
+    "Rate": 31457280
+  }
+]'
+  BlkioDeviceReadIOPs_expected='[
+  {
+    "Path": "/dev/nullb0",
+    "Rate": 2000
+  }
+]'
+  BlkioDeviceWriteIOPs_expected='[
+  {
+    "Path": "/dev/nullb0",
+    "Rate": 4000
+  }
+]'
+  # Verify Device limits
+  t GET containers/updateCtr/json 200 \
+  .HostConfig.BlkioDeviceReadBps="$BlkioDeviceReadBps_expected"     \
+  .HostConfig.BlkioDeviceWriteBps="$BlkioDeviceWriteBPs_expected"   \
+  .HostConfig.BlkioDeviceReadIOps="$BlkioDeviceReadIOPs_expected"   \
+  .HostConfig.BlkioDeviceWriteIOps="$BlkioDeviceWriteIOPs_expected" \
+
+  # Now use the compat API
+  echo '{ "Memory": 536870912 }' >${TMPD}/compatupdate.json
+  t POST containers/updateCtr/update ${TMPD}/compatupdate.json 200
+  t GET libpod/containers/updateCtr/json 200 \
+    .HostConfig.Memory=536870912
 
   podman rm -f updateCtr
 fi
+
+# test apiv2 create container with empty entrypoint
+# --data '{"Image":"quay.io/libpod/some:thing","Entrypoint": []}'
+# Fixes #26078
+podman image build -t test1:latest -<<EOF
+from alpine
+ENTRYPOINT ["echo", "test"]
+EOF
+
+t POST containers/create \
+  Image=test1:latest \
+  Entrypoint=[] \
+  201 \
+  .Id~[0-9a-f]\\{64\\}
+cid=$(jq -r '.Id' <<<"$output")
+t GET containers/$cid/json 200 \
+  .Config.Entrypoint[0]=null
+
+t DELETE containers/$cid 204
+podman rmi test1
+
+# test MemorySwappiness
+podman run -d --rm --name swappiness_with_mem_limit --memory 200M $IMAGE top
+podman run -d --rm --name swappiness_without_mem_limit $IMAGE top
+
+t GET containers/swappiness_with_mem_limit/json 200 \
+  .HostConfig.MemorySwappiness=null
+t GET containers/swappiness_without_mem_limit/json 200 \
+  .HostConfig.MemorySwappiness=null
+
+t GET libpod/containers/swappiness_with_mem_limit/json 200 \
+  .HostConfig.MemorySwappiness=null
+t GET libpod/containers/swappiness_without_mem_limit/json 200 \
+  .HostConfig.MemorySwappiness=null
+
+podman stop -t0 swappiness_with_mem_limit swappiness_without_mem_limit
+
+# test if API support -1 for ulimits https://github.com/containers/podman/issues/24886
+
+# Compat API
+t POST containers/create \
+  Image=$IMAGE           \
+  HostConfig='{"Ulimits":[{"Name":"memlock","Soft":-1,"Hard":-1}]}' \
+  201                    \
+  .Id~[0-9a-f]\\{64\\}
+cid=$(jq -r '.Id' <<<"$output")
+
+t POST containers/$cid/update \
+  Ulimits='[{"Name":"memlock","Soft":-1,"Hard":-1}]' \
+  200
+
+t DELETE containers/$cid 204
+
+# 29790: compat update must not reset the restart policy when the body omits it
+t POST containers/create \
+  Image=$IMAGE           \
+  HostConfig='{"RestartPolicy":{"Name":"unless-stopped"}}' \
+  201                    \
+  .Id~[0-9a-f]\\{64\\}
+cid=$(jq -r '.Id' <<<"$output")
+
+t POST containers/$cid/update Memory=67108864 200
+t GET containers/$cid/json 200 \
+  .HostConfig.RestartPolicy.Name=unless-stopped
+
+t POST containers/$cid/update RestartPolicy='{"Name":"always"}' 200
+t GET containers/$cid/json 200 \
+  .HostConfig.RestartPolicy.Name=always
+
+t DELETE containers/$cid 204
+
+# Libpod API
+t POST libpod/containers/create \
+  Image=$IMAGE           \
+  r_limits='[{"type":"memlock","soft":-1,"hard":-1}]' \
+  201                    \
+  .Id~[0-9a-f]\\{64\\}
+cid=$(jq -r '.Id' <<<"$output")
+
+t POST libpod/containers/$cid/update \
+  r_limits='[{"type":"memlock","soft":-1,"hard":-1}]' \
+  201
+
+t DELETE containers/$cid 204
+
+# Verify that exec session with no attach streams specified can be started
+CTRNAME=exectest
+podman run -d --name $CTRNAME $IMAGE top
+echo '{ "Cmd":["sh", "-c", "echo hello > /tmp/testfile"]}' >${TMPD}/exec_empty.json
+t POST "containers/$CTRNAME/exec" ${TMPD}/exec_empty.json 201 .Id~[0-9a-f]\\{64\\}
+eid=$(jq -r '.Id' <<<"$output")
+t POST exec/$eid/start 200
+# Need to wait for the exec to actually run, given it's detached.
+# Use $PODMAN_BIN --root directly instead of the podman wrapper, since we
+# need to capture the command output.
+TRIES=5
+while [[ $TRIES -gt 0 ]]; do
+    exec_out=$($PODMAN_BIN --root $WORKDIR/server_root exec $CTRNAME ls /tmp/testfile 2>/dev/null)
+    if [[ "$exec_out" = "/tmp/testfile" ]]; then
+	break
+    fi
+    sleep 1
+    TRIES=$((TRIES - 1))
+done
+out=$($PODMAN_BIN --root $WORKDIR/server_root exec $CTRNAME cat /tmp/testfile 2>/dev/null)
+is "$out" "hello"
+podman rm -f $CTRNAME
 
 rm -rf $TMPD
 
@@ -718,4 +1091,209 @@ t POST containers/create?platform=linux/amd64 \
 t POST containers/create?platform=linux/aarch64 \
   Image=$IMAGE \
   404
+
+# test apiv2 create container with oci_runtime option :- https://github.com/containers/podman/issues/28429
+oci_runtimes=('runc' 'crun')
+
+# Create, Check and Delete for provided runtime container
+for runtime in "${oci_runtimes[@]}"; do
+    t POST libpod/containers/create \
+            Image=$IMAGE \
+            "oci_runtime"="$runtime" \
+            201 \
+            .Id~[0-9a-f]\\{64\\}
+
+    cid=$(jq -r '.Id' <<<"$output")
+    t GET libpod/containers/$cid/json 200 \
+    .OCIRuntime="$runtime"
+
+    t DELETE containers/$cid 204
+done
+
+# Docker-compatible API runtime selection.
+# Docker Compose sends service runtime: as HostConfig.Runtime.
+for runtime in "${oci_runtimes[@]}"; do
+    t POST containers/create \
+      Image=$IMAGE \
+      HostConfig="{\"Runtime\":\"$runtime\"}" \
+      201 \
+      .Id~[0-9a-f]\\{64\\}
+    cid=$(jq -r '.Id' <<<"$output")
+    t GET libpod/containers/$cid/json 200 \
+      .OCIRuntime="$runtime"
+    t GET containers/$cid/json 200 \
+      .HostConfig.Runtime="$runtime"
+    t DELETE containers/$cid 204
+done
+
+# Omitting HostConfig.Runtime must preserve the server's default runtime.
+t GET info 200
+default_runtime=$(jq -r '.DefaultRuntime' <<<"$output")
+t POST containers/create Image=$IMAGE 201
+cid=$(jq -r '.Id' <<<"$output")
+t GET libpod/containers/$cid/json 200 \
+  .OCIRuntime="$default_runtime"
+t GET containers/$cid/json 200 \
+  .HostConfig.Runtime="$default_runtime"
+t DELETE containers/$cid 204
+
+# An unavailable runtime must fail rather than silently use the default.
+t POST containers/create \
+  Image=$IMAGE \
+  HostConfig='{"Runtime":"podman-test-nonexistent-runtime"}' \
+  400 \
+  .message~".*requested OCI runtime podman-test-nonexistent-runtime is not available.*"
+
+# 27998: make sure a created (and not started) container with userns=auto shows
+# UsernsMode = private before being started
+# 27988: make sure creation with "userns": {"nsmode": "auto"} works even without
+# explicit idmappings
+
+t POST libpod/containers/create \
+  Image=$IMAGE \
+  UserNS='{"NSMode":"auto"}' \
+  201
+cid=$(jq -r '.Id' <<<"$output")
+
+t GET libpod/containers/$cid/json \
+  200 \
+  .HostConfig.UsernsMode='private'
+
+t POST   libpod/containers/$cid/start 204
+
+t GET libpod/containers/$cid/json \
+  200 \
+  .HostConfig.UsernsMode=private
+
+t DELETE libpod/containers/$cid 200 .[0].Id=$cid
+
+
+# clean up
 podman rmi -f $IMAGE
+
+# Test health status in /containers/json (GH #27786)
+podman create --name healthcheck-test-created --health-cmd "true" $IMAGE top
+t GET /v1.52/containers/json?all=true\&filters='{"name":["healthcheck-test-created"]}' 200 \
+  .[0].Health.Status="starting"
+podman rm -f healthcheck-test-created
+
+# Test health status is 'none' for containers without a healthcheck
+podman create --name no-healthcheck $IMAGE top
+t GET /v1.52/containers/json?all=true\&filters='{"name":["no-healthcheck"]}' 200 \
+  .[0].Health.Status="none"
+podman rm -f no-healthcheck
+
+# Test health status with explicit v1.52 API
+podman create --name healthcheck-v152 --health-cmd "true" $IMAGE top
+t GET /v1.52/containers/json?all=true\&filters='{"name":["healthcheck-v152"]}' 200 \
+  .[0].Health.Status="starting"
+podman rm -f healthcheck-v152
+
+# Test health status is HIDDEN for API versions < 1.52
+podman create --name healthcheck-v144 --health-cmd "true" $IMAGE top
+t GET /v1.44/containers/json?all=true\&filters='{"name":["healthcheck-v144"]}' 200 \
+  .[0].Health=null
+podman rm -f healthcheck-v144
+
+podman run -d --name healthcheck-test-running --health-cmd "true" --health-interval 1s $IMAGE top
+podman healthcheck run healthcheck-test-running
+t GET /v1.52/containers/json?filters='{"name":["healthcheck-test-running"]}' 200 \
+  .[0].Health.Status="healthy"
+t GET containers/healthcheck-test-running/json 200 \
+  .State.Health.Status="healthy"
+
+# Verify that health status is 'none' when container is stopped
+podman stop -t0 healthcheck-test-running
+t GET "/v1.52/containers/json?all=true&filters={\"name\":[\"healthcheck-test-running\"]}" 200 \
+  .[0].Health.Status="none"
+t GET containers/healthcheck-test-running/json 200 \
+  .State.Health.Status="healthy"
+
+podman rm -f healthcheck-test-running
+
+#
+# Test DNSNames / Aliases field in container inspect
+#
+podman network create dnstest
+podman create --name dnscontainer --network dnstest --hostname myhostname --network-alias myalias $IMAGE top
+t GET containers/dnscontainer/json 200
+cid=$(jq -r '.Id' <<<"$output")
+short_id=${cid:0:12}
+
+# Compat API should return DNSNames and user-only Aliases
+t GET containers/dnscontainer/json 200 \
+  .NetworkSettings.Networks.dnstest.Aliases[0]=myalias \
+  .NetworkSettings.Networks.dnstest.DNSNames[0]=dnscontainer \
+  .NetworkSettings.Networks.dnstest.DNSNames[1]=myalias \
+  .NetworkSettings.Networks.dnstest.DNSNames[2]=$short_id \
+  .NetworkSettings.Networks.dnstest.DNSNames[3]=myhostname
+
+# Test network connect adds DNSNames but not short ID/hostname to Aliases
+podman network create dnstest2
+t POST networks/dnstest2/connect Container=dnscontainer 200
+t GET containers/dnscontainer/json 200 \
+  .NetworkSettings.Networks.dnstest2.Aliases=null \
+  .NetworkSettings.Networks.dnstest2.DNSNames[0]=dnscontainer \
+  .NetworkSettings.Networks.dnstest2.DNSNames[1]=$short_id
+
+# cleanup
+podman rm -f dnscontainer
+podman network rm -f dnstest dnstest2
+
+# Empty PortBindings lists are backfilled with an unspecified HostIP/HostPort;
+# API >= 1.52 also returns a deprecation warning
+pb_hostport=$(random_port)
+pb_body='{"PortBindings":{"8080/tcp":[],"53/udp":[],"80/tcp":[{"HostPort":"'$pb_hostport'"}]}}'
+t POST /v1.52/containers/create?name=empty_pb_warn \
+  Image=$IMAGE \
+  Cmd='["top"]' \
+  HostConfig="$pb_body" \
+  201 \
+  .Warnings\|length=1 \
+  .Warnings[0]~".*empty list of port-bindings: 53/udp, 8080/tcp\. Such bindings will be discarded.*"
+cid=$(jq -r '.Id' <<<"$output")
+t GET containers/$cid/json 200 \
+  .HostConfig.PortBindings[\"8080/tcp\"]\|length=1 \
+  .HostConfig.PortBindings[\"53/udp\"]\|length=1 \
+  .HostConfig.PortBindings[\"80/tcp\"][0].HostPort=$pb_hostport
+
+# The backfilled bindings must actually be published (on a random host port)
+t POST containers/$cid/start 204
+t GET containers/$cid/json 200 \
+  .NetworkSettings.Ports[\"8080/tcp\"][0].HostPort~[1-9][0-9]* \
+  .NetworkSettings.Ports[\"53/udp\"][0].HostPort~[1-9][0-9]* \
+  .NetworkSettings.Ports[\"80/tcp\"][0].HostPort=$pb_hostport
+t DELETE containers/$cid?force=true 204
+
+# Older API versions are backfilled without a warning
+t POST /v1.51/containers/create?name=empty_pb_nowarn \
+  Image=$IMAGE \
+  Cmd='["true"]' \
+  HostConfig="$pb_body" \
+  201 \
+  .Warnings\|length=0
+cid=$(jq -r '.Id' <<<"$output")
+t GET containers/$cid/json 200 \
+  .HostConfig.PortBindings[\"8080/tcp\"]\|length=1 \
+  .HostConfig.PortBindings[\"53/udp\"]\|length=1
+t DELETE containers/$cid 204
+
+# Image volumes with compat api
+img_vol_name=image_vol
+img_vol_body="{\"Mounts\":[{\"Type\":\"image\",\"Source\":\"$IMAGE\",\"Target\":\"/vol\",\"ImageOptions\":{\"Subpath\":\"/home/podman\"}}]}"
+t POST /v1.45/containers/create?name=$img_vol_name \
+  Image=$IMAGE \
+  Cmd='["top"]' \
+  HostConfig="$img_vol_body" \
+  201
+cid=$(jq -r '.Id' <<<"$output")
+t POST   libpod/containers/${cid}/start 204
+t GET containers/$img_vol_name/json 200 .State.Status="running"
+image_vol_tmpd=$(mktemp -d podman-apiv2-test.imagevolumes.XXXXXXXX)
+# Verify subpath is correct - we mounted /home/podman, which includes testimage-id. this matches the tag..
+echo '{ "AttachStdout":true,"Cmd":["cat", "/vol/testimage-id"]}' >${image_vol_tmpd}/exec.json
+t POST containers/$img_vol_name/exec ${image_vol_tmpd}/exec.json 201 .Id~[0-9a-f]\\{64\\}
+eid=$(jq -r '.Id' <<<"$output")
+t POST exec/$eid/start 200
+like "$(tr -d \\0 < $WORKDIR/curl.result.out)" ".*${PODMAN_TEST_IMAGE_TAG}$" "/vol/testimage-id existed"
+t DELETE containers/$cid?force=true 204

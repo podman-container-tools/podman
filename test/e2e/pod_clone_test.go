@@ -1,15 +1,16 @@
+//go:build linux || freebsd
+
 package integration
 
 import (
 	"os"
 
-	. "github.com/containers/podman/v4/test/utils"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	. "go.podman.io/podman/v6/test/utils"
 )
 
 var _ = Describe("Podman pod clone", func() {
-
 	hostname, _ := os.Hostname()
 
 	BeforeEach(func() {
@@ -80,7 +81,6 @@ var _ = Describe("Podman pod clone", func() {
 		Expect(podInspect).To(ExitCleanly())
 		data := podInspect.InspectPodToJSON()
 		Expect(data.State).To(ContainSubstring("Running"))
-
 	})
 
 	It("podman pod clone destroy test", func() {
@@ -133,9 +133,7 @@ var _ = Describe("Podman pod clone", func() {
 		run := podmanTest.Podman([]string{"run", "--pod", podClone.OutputToString(), ALPINE, "mount"})
 		run.WaitWithDefaultTimeout()
 		Expect(run).Should(ExitCleanly())
-		t, strings := run.GrepString("shm on /dev/shm type tmpfs")
-		Expect(t).To(BeTrue(), "found /dev/shm")
-		Expect(strings[0]).Should(ContainSubstring("size=10240k"))
+		Expect(run.OutputToStringArray()).To(ContainElement(MatchRegexp(`shm on /dev/shm type tmpfs.*size=10240k`)))
 	})
 
 	It("podman pod clone --uts test", func() {
@@ -173,4 +171,15 @@ var _ = Describe("Podman pod clone", func() {
 		Expect(podJSON.InfraConfig).To(HaveField("UtsNS", ns))
 	})
 
+	It("podman pod clone without infra", func() {
+		podmanTest.PodmanExitCleanly("pod", "create", "--infra=false", "--name", "noinfra")
+		podmanTest.PodmanExitCleanly("run", "--pod", "noinfra", "-dt", ALPINE)
+
+		podmanTest.PodmanExitCleanly("pod", "clone", "--name", "noinfra-clone", "noinfra")
+
+		podInspect := podmanTest.PodmanExitCleanly("pod", "inspect", "noinfra-clone")
+		data := podInspect.InspectPodToJSON()
+		Expect(data.InfraConfig).To(BeNil())
+		Expect(data.NumContainers).To(Equal(uint(1)))
+	})
 })

@@ -5,7 +5,7 @@ import (
 	"os"
 	"time"
 
-	sig "github.com/containers/podman/v4/pkg/signal"
+	sig "go.podman.io/podman/v6/pkg/signal"
 	"golang.org/x/sys/windows"
 	"golang.org/x/term"
 )
@@ -34,7 +34,7 @@ func makeRawTerm(stdin *os.File) (*term.State, error) {
 	return state, nil
 }
 
-func notifyWinChange(ctx context.Context, winChange chan os.Signal, stdin *os.File, stdout *os.File) {
+func notifyWinChange(ctx context.Context, winChange chan os.Signal, _ *os.File, stdout *os.File) {
 	// Simulate WINCH with polling
 	go func() {
 		var lastW int
@@ -48,7 +48,6 @@ func notifyWinChange(ctx context.Context, winChange chan os.Signal, stdin *os.Fi
 			case <-ctx.Done():
 				return
 			case <-timer.C:
-				break
 			}
 
 			w, h, err := term.GetSize(int(stdout.Fd()))
@@ -61,9 +60,8 @@ func notifyWinChange(ctx context.Context, winChange chan os.Signal, stdin *os.Fi
 			}
 		}
 	}()
-
 }
 
-func getTermSize(stdin *os.File, stdout *os.File) (width, height int, err error) {
+func getTermSize(_ *os.File, stdout *os.File) (width, height int, err error) {
 	return term.GetSize(int(stdout.Fd()))
 }

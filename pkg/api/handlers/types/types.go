@@ -1,6 +1,6 @@
 package types
 
-import "github.com/containers/podman/v4/pkg/domain/entities"
+import "go.podman.io/podman/v6/pkg/domain/entities"
 
 // LibpodImagesRemoveReport is the return type for image removal via the rest
 // api.

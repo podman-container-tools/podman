@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/containers/libhvee/pkg/wmiext"
-	"github.com/containers/podman/v4/pkg/strongunits"
+	"go.podman.io/common/pkg/strongunits"
 )
 
 // ResizeDisk takes a diskPath and strongly typed new size and uses powershell

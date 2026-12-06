@@ -1,8 +1,10 @@
+//go:build !remote && (linux || freebsd)
+
 package server
 
 import (
-	"github.com/containers/podman/v4/pkg/api/handlers/compat"
 	"github.com/gorilla/mux"
+	"go.podman.io/podman/v6/pkg/api/handlers/compat"
 )
 
 func (s *APIServer) registerPluginsHandlers(r *mux.Router) error {

@@ -3,15 +3,14 @@
 package machine
 
 import (
-	"errors"
+	"bytes"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 
-	"github.com/sirupsen/logrus"
+	"go.podman.io/storage/pkg/fileutils"
 )
 
 var sshCommand = []string{"ssh-keygen", "-N", "", "-t", "ed25519", "-f"}
@@ -20,10 +19,10 @@ var sshCommand = []string{"ssh-keygen", "-N", "", "-t", "ed25519", "-f"}
 // the a VM.
 func CreateSSHKeys(writeLocation string) (string, error) {
 	// If the SSH key already exists, hard fail
-	if _, err := os.Stat(writeLocation); err == nil {
+	if err := fileutils.Exists(writeLocation); err == nil {
 		return "", fmt.Errorf("SSH key already exists: %s", writeLocation)
 	}
-	if err := os.MkdirAll(filepath.Dir(writeLocation), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(writeLocation), 0o700); err != nil {
 		return "", err
 	}
 	if err := generatekeys(writeLocation); err != nil {
@@ -39,7 +38,7 @@ func CreateSSHKeys(writeLocation string) (string, error) {
 // GetSSHKeys checks to see if there is a ssh key at the provided location.
 // If not, we create the priv and pub keys. The ssh key is then returned.
 func GetSSHKeys(identityPath string) (string, error) {
-	if _, err := os.Stat(identityPath); err == nil {
+	if err := fileutils.Exists(identityPath); err == nil {
 		b, err := os.ReadFile(identityPath + ".pub")
 		if err != nil {
 			return "", err
@@ -50,72 +49,20 @@ func GetSSHKeys(identityPath string) (string, error) {
 	return CreateSSHKeys(identityPath)
 }
 
-func CreateSSHKeysPrefix(identityPath string, passThru bool, skipExisting bool, prefix ...string) (string, error) {
-	_, e := os.Stat(identityPath)
-	if !skipExisting || errors.Is(e, os.ErrNotExist) {
-		if err := generatekeysPrefix(identityPath, passThru, prefix...); err != nil {
-			return "", err
-		}
-	} else {
-		fmt.Println("Keys already exist, reusing")
-	}
-	b, err := os.ReadFile(identityPath + ".pub")
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSuffix(string(b), "\n"), nil
-}
-
 // generatekeys creates an ed25519 set of keys
 func generatekeys(writeLocation string) error {
 	args := append(append([]string{}, sshCommand[1:]...), writeLocation)
 	cmd := exec.Command(sshCommand[0], args...)
-	stdErr, err := cmd.StderrPipe()
-	if err != nil {
-		return err
-	}
+	stdErr := &bytes.Buffer{}
+	cmd.Stderr = stdErr
+
 	if err := cmd.Start(); err != nil {
 		return err
 	}
 	waitErr := cmd.Wait()
-	if waitErr == nil {
-		return nil
-	}
-	errMsg, err := io.ReadAll(stdErr)
-	if err != nil {
-		return fmt.Errorf("key generation failed, unable to read from stderr: %w", waitErr)
-	}
-	return fmt.Errorf("failed to generate keys: %s: %w", string(errMsg), waitErr)
-}
-
-// generatekeys creates an ed25519 set of keys
-func generatekeysPrefix(identityPath string, passThru bool, prefix ...string) error {
-	dir := filepath.Dir(identityPath)
-	file := filepath.Base(identityPath)
-
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return fmt.Errorf("could not create ssh directory: %w", err)
+	if waitErr != nil {
+		return fmt.Errorf("failed to generate keys: %s: %w", strings.TrimSpace(stdErr.String()), waitErr)
 	}
 
-	args := append([]string{}, prefix[1:]...)
-	args = append(args, sshCommand...)
-	args = append(args, file)
-
-	binary, err := exec.LookPath(prefix[0])
-	if err != nil {
-		return err
-	}
-	binary, err = filepath.Abs(binary)
-	if err != nil {
-		return err
-	}
-	cmd := exec.Command(binary, args...)
-	cmd.Dir = dir
-	if passThru {
-		cmd.Stdin = os.Stdin
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-	}
-	logrus.Debugf("Running wsl cmd %v in dir: %s", args, dir)
-	return cmd.Run()
+	return nil
 }

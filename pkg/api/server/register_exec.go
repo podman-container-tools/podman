@@ -1,10 +1,12 @@
+//go:build !remote && (linux || freebsd)
+
 package server
 
 import (
 	"net/http"
 
-	"github.com/containers/podman/v4/pkg/api/handlers/compat"
 	"github.com/gorilla/mux"
+	"go.podman.io/podman/v6/pkg/api/handlers/compat"
 )
 
 func (s *APIServer) registerExecHandlers(r *mux.Router) error {
@@ -271,7 +273,8 @@ func (s *APIServer) registerExecHandlers(r *mux.Router) error {
 	//      properties:
 	//        Detach:
 	//          type: boolean
-	//          description: Detach from the command.
+	//          description: |
+	//           "Detach from the command. Detach defaults to true if no attach streams were specified when the session was created (IE AttachStdin, AttachStdout, AttachStderr are all false)."
 	//        Tty:
 	//          type: boolean
 	//          description: Allocate a pseudo-TTY.
@@ -314,6 +317,10 @@ func (s *APIServer) registerExecHandlers(r *mux.Router) error {
 	//    name: w
 	//    type: integer
 	//    description: Width of the TTY session in characters
+	//  - in: query
+	//    name: running
+	//    type: boolean
+	//    description: Ignore containers not running errors
 	// produces:
 	// - application/json
 	// responses:
@@ -380,5 +387,36 @@ func (s *APIServer) registerExecHandlers(r *mux.Router) error {
 	//   500:
 	//     $ref: "#/responses/internalError"
 	r.Handle(VersionedPath("/libpod/exec/{id}/remove"), s.APIHandler(compat.ExecRemoveHandler)).Methods(http.MethodPost)
+
+	// swagger:operation POST /libpod/exec/{id}/kill libpod ExecKillLibpod
+	// ---
+	// tags:
+	//   - exec
+	// summary: Signal an exec instance
+	// description: |
+	//   Send a signal to a running exec instance's process group.
+	// parameters:
+	//  - in: path
+	//    name: id
+	//    type: string
+	//    required: true
+	//    description: Exec instance ID
+	//  - in: query
+	//    name: signal
+	//    type: string
+	//    required: true
+	//    description: Signal name or number to send.
+	// produces:
+	// - application/json
+	// responses:
+	//   200:
+	//     description: no error
+	//   404:
+	//     $ref: "#/responses/execSessionNotFound"
+	//   409:
+	//	   description: exec session is not running.
+	//   500:
+	//     $ref: "#/responses/internalError"
+	r.Handle(VersionedPath("/libpod/exec/{id}/kill"), s.APIHandler(compat.ExecKillHandler)).Methods(http.MethodPost)
 	return nil
 }

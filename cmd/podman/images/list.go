@@ -1,22 +1,23 @@
 package images
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
 
-	"github.com/containers/common/pkg/completion"
-	"github.com/containers/common/pkg/report"
-	"github.com/containers/image/v5/docker/reference"
-	"github.com/containers/podman/v4/cmd/podman/common"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/pkg/domain/entities"
 	"github.com/docker/go-units"
 	"github.com/spf13/cobra"
+	"go.podman.io/common/pkg/report"
+	"go.podman.io/image/v5/docker/reference"
+	"go.podman.io/podman/v6/cmd/podman/common"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/cmd/podman/validate"
+	"go.podman.io/podman/v6/pkg/domain/entities"
 )
 
 type listFlagType struct {
@@ -40,8 +41,8 @@ var (
 		RunE:              images,
 		ValidArgsFunction: common.AutocompleteImages,
 		Example: `podman image list --format json
-  podman image list --sort repository --format "table {{.ID}} {{.Repository}} {{.Tag}}"
-  podman image list --filter dangling=true`,
+podman image list --sort repository --format "table {{.ID}} {{.Repository}} {{.Tag}}"
+podman image list --filter dangling=true`,
 	}
 
 	imagesCmd = &cobra.Command{
@@ -52,8 +53,8 @@ var (
 		RunE:              imageListCmd.RunE,
 		ValidArgsFunction: imageListCmd.ValidArgsFunction,
 		Example: `podman images --format json
-  podman images --sort repository --format "table {{.ID}} {{.Repository}} {{.Tag}}"
-  podman images --filter dangling=true`,
+podman images --sort repository --format "table {{.ID}} {{.Repository}} {{.Tag}}"
+podman images --filter dangling=true`,
 	}
 
 	// Options to pull data
@@ -61,13 +62,6 @@ var (
 
 	// Options for presenting data
 	listFlag = listFlagType{}
-
-	sortFields = entities.NewStringSet(
-		"created",
-		"id",
-		"repository",
-		"size",
-		"tag")
 )
 
 func init() {
@@ -101,9 +95,18 @@ func imageListFlagSet(cmd *cobra.Command) {
 	flags.BoolVar(&listFlag.noTrunc, "no-trunc", false, "Do not truncate output")
 	flags.BoolVarP(&listFlag.quiet, "quiet", "q", false, "Display only image IDs")
 
+	// set default sort value
+	listFlag.sort = "created"
+	sort := validate.Value(&listFlag.sort,
+		"created",
+		"id",
+		"repository",
+		"size",
+		"tag",
+	)
 	sortFlagName := "sort"
-	flags.StringVar(&listFlag.sort, sortFlagName, "created", "Sort by "+sortFields.String())
-	_ = cmd.RegisterFlagCompletionFunc(sortFlagName, completion.AutocompleteNone)
+	flags.Var(sort, sortFlagName, "Sort by "+sort.Choices())
+	_ = cmd.RegisterFlagCompletionFunc(sortFlagName, common.AutocompleteImageSort)
 
 	flags.BoolVarP(&listFlag.history, "history", "", false, "Display the image name history")
 }
@@ -117,12 +120,7 @@ func images(cmd *cobra.Command, args []string) error {
 		listOptions.Filter = append(listOptions.Filter, "reference="+args[0])
 	}
 
-	if cmd.Flags().Changed("sort") && !sortFields.Contains(listFlag.sort) {
-		return fmt.Errorf("\"%s\" is not a valid field for sorting. Choose from: %s",
-			listFlag.sort, sortFields.String())
-	}
-
-	summaries, err := registry.ImageEngine().List(registry.GetContext(), listOptions)
+	summaries, err := registry.ImageEngine().List(cmd.Context(), listOptions)
 	if err != nil {
 		return err
 	}
@@ -163,8 +161,11 @@ func writeID(imgs []imageReporter) error {
 func writeJSON(images []imageReporter) error {
 	type image struct {
 		entities.ImageSummary
-		Created   int64
-		CreatedAt string
+		Created    int64
+		CreatedAt  string
+		Repository string   `json:"Repository,omitempty"`
+		Tag        string   `json:"Tag,omitempty"`
+		RepoTags   []string `json:",omitempty"`
 	}
 
 	imgs := make([]image, 0, len(images))
@@ -173,6 +174,10 @@ func writeJSON(images []imageReporter) error {
 		h.ImageSummary = e.ImageSummary
 		h.Created = e.ImageSummary.Created
 		h.CreatedAt = e.created().Format(time.RFC3339Nano)
+		h.Repository = e.Repository
+		h.Tag = e.Tag
+		// This field is redundant with Repository and Tag
+		// but embedded from entities.ImageSummary
 		h.RepoTags = nil
 
 		imgs = append(imgs, h)
@@ -249,7 +254,35 @@ func sortImages(imageS []*entities.ImageSummary) ([]imageReporter, error) {
 		listFlag.readOnly = e.IsReadOnly()
 	}
 
-	sort.Slice(imgs, sortFunc(listFlag.sort, imgs))
+	slices.SortFunc(imgs, func(a, b imageReporter) int {
+		switch listFlag.sort {
+		case "id":
+			return cmp.Compare(a.ID(), b.ID())
+
+		case "repository":
+			r := cmp.Compare(a.Repository, b.Repository)
+			if r == 0 {
+				// if repository is the same imply tag sorting
+				return cmp.Compare(a.Tag, b.Tag)
+			}
+			return r
+		case "size":
+			return cmp.Compare(a.size(), b.size())
+		case "tag":
+			return cmp.Compare(a.Tag, b.Tag)
+		case "created":
+			if a.created().After(b.created()) {
+				return -1
+			}
+			if a.created().Equal(b.created()) {
+				return 0
+			}
+			return 1
+		default:
+			return 0
+		}
+	})
+
 	return imgs, err
 }
 
@@ -282,32 +315,6 @@ func tokenRepoTag(ref string) (string, string, error) {
 	}
 
 	return name, tag, nil
-}
-
-func sortFunc(key string, data []imageReporter) func(i, j int) bool {
-	switch key {
-	case "id":
-		return func(i, j int) bool {
-			return data[i].ID() < data[j].ID()
-		}
-	case "repository":
-		return func(i, j int) bool {
-			return data[i].Repository < data[j].Repository
-		}
-	case "size":
-		return func(i, j int) bool {
-			return data[i].size() < data[j].size()
-		}
-	case "tag":
-		return func(i, j int) bool {
-			return data[i].Tag < data[j].Tag
-		}
-	default:
-		// case "created":
-		return func(i, j int) bool {
-			return data[i].created().After(data[j].created())
-		}
-	}
 }
 
 func lsFormatFromFlags(flags listFlagType) string {

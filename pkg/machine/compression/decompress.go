@@ -1,184 +1,121 @@
 package compression
 
 import (
-	"archive/zip"
-	"bufio"
-	"errors"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 
-	"github.com/containers/image/v5/pkg/compression"
-	"github.com/containers/podman/v4/pkg/machine/define"
-	"github.com/containers/podman/v4/utils"
-	"github.com/containers/storage/pkg/archive"
 	"github.com/sirupsen/logrus"
-	"github.com/ulikunitz/xz"
+	"go.podman.io/podman/v6/pkg/machine/define"
+	"go.podman.io/podman/v6/utils"
+	"go.podman.io/storage/pkg/archive"
 )
 
-func Decompress(localPath *define.VMFile, uncompressedPath string) error {
-	var isZip bool
-	uncompressedFileWriter, err := os.OpenFile(uncompressedPath, os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return err
-	}
-	sourceFile, err := localPath.Read()
-	if err != nil {
-		return err
-	}
-	if strings.HasSuffix(localPath.GetPath(), ".zip") {
-		isZip = true
-	}
-	prefix := "Copying uncompressed file"
-	compressionType := archive.DetectCompression(sourceFile)
-	if compressionType != archive.Uncompressed || isZip {
-		prefix = "Extracting compressed file"
-	}
-	prefix += ": " + filepath.Base(uncompressedPath)
-	if compressionType == archive.Xz {
-		return decompressXZ(prefix, localPath.GetPath(), uncompressedFileWriter)
-	}
-	if isZip && runtime.GOOS == "windows" {
-		return decompressZip(prefix, localPath.GetPath(), uncompressedFileWriter)
-	}
-	return decompressEverythingElse(prefix, localPath.GetPath(), uncompressedFileWriter)
+const (
+	decompressedFileFlag = os.O_CREATE | os.O_TRUNC | os.O_WRONLY
+	macOs                = "darwin"
+	progressBarPrefix    = "Extracting compressed file"
+	zipExt               = ".zip"
+	magicNumberMaxBytes  = 10
+)
+
+type decompressor interface {
+	compressedFileSize() int64
+	compressedFileMode() os.FileMode
+	compressedFileReader() (io.ReadCloser, error)
+	decompress(w io.WriteSeeker, r io.Reader) error
+	close()
 }
 
-// Will error out if file without .Xz already exists
-// Maybe extracting then renaming is a good idea here..
-// depends on Xz: not pre-installed on mac, so it becomes a brew dependency
-func decompressXZ(prefix string, src string, output io.WriteCloser) error {
-	var read io.Reader
-	var cmd *exec.Cmd
-
-	stat, err := os.Stat(src)
+func Decompress(compressedVMFile *define.VMFile, decompressedFilePath string) error {
+	compressedFilePath := compressedVMFile.GetPath()
+	compressedFileMagicNum, err := compressedVMFile.ReadMagicNumber(magicNumberMaxBytes)
 	if err != nil {
 		return err
 	}
-	file, err := os.Open(src)
+
+	var d decompressor
+	if d, err = newDecompressor(compressedFilePath, compressedFileMagicNum); err != nil {
+		return err
+	}
+
+	return runDecompression(d, decompressedFilePath)
+}
+
+func newDecompressor(compressedFilePath string, compressedFileMagicNum []byte) (decompressor, error) {
+	compressionType := archive.DetectCompression(compressedFileMagicNum)
+	hasZipSuffix := strings.HasSuffix(compressedFilePath, zipExt)
+
+	switch {
+	// Zip files are not guaranteed to have a magic number at the beginning
+	// of the file, so we need to use the file name to detect them.
+	case compressionType == archive.Uncompressed && hasZipSuffix:
+		return newZipDecompressor(compressedFilePath)
+	case compressionType == archive.Uncompressed:
+		return newUncompressedDecompressor(compressedFilePath)
+	default:
+		return newGenericDecompressor(compressedFilePath)
+	}
+}
+
+func runDecompression(d decompressor, decompressedFilePath string) (retErr error) {
+	compressedFileReader, err := d.compressedFileReader()
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer d.close()
 
-	p, bar := utils.ProgressBar(prefix, stat.Size(), prefix+": done")
-	proxyReader := bar.ProxyReader(file)
+	filesize := d.compressedFileSize()
+	// bar.ProxyReader() returns nil when the bar is finished.
+	// When the size is set to 0 the bar will finfish immediately, but this happens
+	// in a different goroutine so it is race and only happens sometimes.
+	// In general if the input is an empty file then we do not have to display a
+	// progress bar at all as there is nothing to copy/extract really
+	// https://github.com/containers/podman/issues/23281
+	if filesize > 0 {
+		initMsg := progressBarPrefix + ": " + filepath.Base(decompressedFilePath)
+		finalMsg := initMsg + ": done"
+
+		p, bar := utils.ProgressBar(initMsg, filesize, finalMsg)
+		// Wait for bars to complete and then shut down the bars container
+		defer p.Wait()
+
+		compressedFileReader, err = bar.ProxyReader(compressedFileReader)
+		if err != nil {
+			logrus.Errorf("Error creating progress bar %q", err)
+			return err
+		}
+		// Interrupts the bar goroutine. It's important that
+		// bar.Abort(false) is called before p.Wait(), otherwise
+		// can hang.
+		defer bar.Abort(false)
+	}
+
+	var decompressedFileWriter *os.File
+
+	mode := d.compressedFileMode()
+
+	// Ensure the owner always has write permission.
+	mode |= 0o200
+
+	if decompressedFileWriter, err = os.OpenFile(decompressedFilePath, decompressedFileFlag, mode); err != nil {
+		logrus.Errorf("Unable to open destination file %s for writing: %q", decompressedFilePath, err)
+		return err
+	}
 	defer func() {
-		if err := proxyReader.Close(); err != nil {
-			logrus.Error(err)
+		if err := decompressedFileWriter.Close(); err != nil {
+			logrus.Warnf("Unable to close destination file %s: %q", decompressedFilePath, err)
+			if retErr == nil {
+				retErr = err
+			}
 		}
 	}()
 
-	// Prefer Xz utils for fastest performance, fallback to go xi2 impl
-	if _, err := exec.LookPath("xz"); err == nil {
-		cmd = exec.Command("xz", "-d", "-c")
-		cmd.Stdin = proxyReader
-		read, err = cmd.StdoutPipe()
-		if err != nil {
-			return err
-		}
-		cmd.Stderr = os.Stderr
-	} else {
-		// This XZ implementation is reliant on buffering. It is also 3x+ slower than XZ utils.
-		// Consider replacing with a faster implementation (e.g. xi2) if podman machine is
-		// updated with a larger image for the distribution base.
-		buf := bufio.NewReader(proxyReader)
-		read, err = xz.NewReader(buf)
-		if err != nil {
-			return err
-		}
+	if err = d.decompress(decompressedFileWriter, compressedFileReader); err != nil {
+		logrus.Errorf("Error extracting compressed file: %q", err)
+		return err
 	}
 
-	done := make(chan bool)
-	go func() {
-		if _, err := io.Copy(output, read); err != nil {
-			logrus.Error(err)
-		}
-		output.Close()
-		done <- true
-	}()
-
-	if cmd != nil {
-		err := cmd.Start()
-		if err != nil {
-			return err
-		}
-		p.Wait()
-		return cmd.Wait()
-	}
-	<-done
-	p.Wait()
 	return nil
-}
-
-func decompressEverythingElse(prefix string, src string, output io.WriteCloser) error {
-	stat, err := os.Stat(src)
-	if err != nil {
-		return err
-	}
-	f, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	p, bar := utils.ProgressBar(prefix, stat.Size(), prefix+": done")
-	proxyReader := bar.ProxyReader(f)
-	defer func() {
-		if err := proxyReader.Close(); err != nil {
-			logrus.Error(err)
-		}
-	}()
-	uncompressStream, _, err := compression.AutoDecompress(proxyReader)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err := uncompressStream.Close(); err != nil {
-			logrus.Error(err)
-		}
-		if err := output.Close(); err != nil {
-			logrus.Error(err)
-		}
-	}()
-
-	_, err = io.Copy(output, uncompressStream)
-	p.Wait()
-	return err
-}
-
-func decompressZip(prefix string, src string, output io.WriteCloser) error {
-	zipReader, err := zip.OpenReader(src)
-	if err != nil {
-		return err
-	}
-	if len(zipReader.File) != 1 {
-		return errors.New("machine image files should consist of a single compressed file")
-	}
-	f, err := zipReader.File[0].Open()
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err := f.Close(); err != nil {
-			logrus.Error(err)
-		}
-	}()
-	defer func() {
-		if err := output.Close(); err != nil {
-			logrus.Error(err)
-		}
-	}()
-	size := int64(zipReader.File[0].CompressedSize64)
-	p, bar := utils.ProgressBar(prefix, size, prefix+": done")
-	proxyReader := bar.ProxyReader(f)
-	defer func() {
-		if err := proxyReader.Close(); err != nil {
-			logrus.Error(err)
-		}
-	}()
-	_, err = io.Copy(output, proxyReader)
-	p.Wait()
-	return err
 }

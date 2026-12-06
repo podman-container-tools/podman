@@ -1,4 +1,4 @@
-//go:build !remote
+//go:build !remote && (linux || freebsd)
 
 package libpod
 
@@ -7,15 +7,39 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
+	"sync"
 
-	"github.com/containers/common/libnetwork/types"
-	"github.com/containers/podman/v4/libpod/define"
 	"github.com/sirupsen/logrus"
+	"go.podman.io/common/libnetwork/types"
+	"go.podman.io/podman/v6/libpod/define"
+	"go.podman.io/podman/v6/libpod/plugin"
+	"go.podman.io/storage/pkg/fileutils"
 
 	// SQLite backend for database/sql
 	_ "github.com/mattn/go-sqlite3"
 )
+
+// sqliteStatePath returns the path to the sqlite file.
+func sqliteStatePath(runtime *Runtime) string {
+	basePath := runtime.storageConfig.GraphRoot
+	if runtime.storageConfig.TransientStore {
+		basePath = runtime.storageConfig.RunRoot
+	} else if !runtime.storageSet.StaticDirSet {
+		basePath = runtime.config.Engine.StaticDir
+	}
+	return filepath.Join(basePath, sqliteDbFilename)
+}
+
+func checkSQLiteDBExists(runtime *Runtime) bool {
+	if err := fileutils.Exists(sqliteStatePath(runtime)); err != nil {
+		return false
+	}
+	return true
+}
 
 func initSQLiteDB(conn *sql.DB) (defErr error) {
 	// Start with a transaction to avoid "database locked" errors.
@@ -328,22 +352,13 @@ func finalizeVolumeSqlite(vol *Volume) error {
 	}
 	vol.lock = lock
 
-	// Retrieve volume driver
-	if vol.UsesVolumeDriver() {
-		plugin, err := vol.runtime.getVolumePlugin(vol.config)
-		if err != nil {
-			// We want to fail gracefully here, to ensure that we
-			// can still remove volumes even if their plugin is
-			// missing. Otherwise, we end up with volumes that
-			// cannot even be retrieved from the database and will
-			// cause things like `volume ls` to fail.
-			logrus.Errorf("Volume %s uses volume plugin %s, but it cannot be accessed - some functionality may not be available: %v", vol.Name(), vol.config.Driver, err)
-		} else {
-			vol.plugin = plugin
-		}
-	}
-
 	vol.valid = true
+	vol.volumePlugin = sync.OnceValues(func() (*plugin.VolumePlugin, error) {
+		if !vol.UsesVolumeDriver() {
+			return nil, nil
+		}
+		return vol.runtime.getVolumePlugin(vol.config)
+	})
 
 	return nil
 }
@@ -444,6 +459,7 @@ func (s *SQLiteState) addContainer(ctr *Container) (defErr error) {
 			if errors.Is(err, sql.ErrNoRows) {
 				return fmt.Errorf("container dependency %s does not exist in database: %w", dep, define.ErrNoSuchCtr)
 			}
+			return fmt.Errorf("internal error querying for container dependency %s: %w", dep, err)
 		}
 		switch {
 		case ctr.config.Pod == "" && depPod.Valid:
@@ -491,6 +507,9 @@ func (s *SQLiteState) removeContainer(ctr *Container) (defErr error) {
 	}()
 
 	if err := s.removeContainerWithTx(ctr.ID(), tx); err != nil {
+		if errors.Is(err, define.ErrNoSuchCtr) {
+			ctr.valid = false
+		}
 		return err
 	}
 
@@ -504,32 +523,55 @@ func (s *SQLiteState) removeContainer(ctr *Container) (defErr error) {
 // removeContainerWithTx removes the container with the specified transaction.
 // Callers are responsible for committing.
 func (s *SQLiteState) removeContainerWithTx(id string, tx *sql.Tx) error {
-	// TODO TODO TODO:
-	// Need to verify that at least 1 row was deleted from ContainerConfig.
-	// Otherwise return ErrNoSuchCtr.
-	if _, err := tx.Exec("DELETE FROM IDNamespace WHERE ID=?;", id); err != nil {
-		return fmt.Errorf("removing container %s id from database: %w", id, err)
+	var lastErr error
+
+	exec := func(countRows bool, field, query string, args ...any) {
+		res, err := tx.Exec(query, args...)
+		if err != nil {
+			if lastErr != nil {
+				logrus.Errorf("Error: %v", lastErr)
+			}
+			lastErr = fmt.Errorf("removing container %s %s from database: %w", id, field, err)
+			return
+		}
+		if !countRows {
+			return
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			if lastErr != nil {
+				logrus.Errorf("Error: %v", lastErr)
+			}
+			lastErr = fmt.Errorf("getting rows affected while removing container %s %s from database: %w", id, field, err)
+		}
+		if n == 0 {
+			if lastErr != nil {
+				// No need to report duplicate ErrNoSuchCtr
+				if errors.Is(lastErr, define.ErrNoSuchCtr) {
+					return
+				}
+				logrus.Errorf("Error: %v", lastErr)
+			}
+			lastErr = fmt.Errorf("removing container %s from database: %w", id, define.ErrNoSuchCtr)
+		} else if n > 1 {
+			if lastErr != nil {
+				logrus.Errorf("Error: %v", lastErr)
+			}
+			lastErr = fmt.Errorf("removing container %s %s from database found more than 1 row: %w", id, field, define.ErrInternal)
+		}
 	}
-	if _, err := tx.Exec("DELETE FROM ContainerConfig WHERE ID=?;", id); err != nil {
-		return fmt.Errorf("removing container %s config from database: %w", id, err)
-	}
-	if _, err := tx.Exec("DELETE FROM ContainerState WHERE ID=?;", id); err != nil {
-		return fmt.Errorf("removing container %s state from database: %w", id, err)
-	}
-	if _, err := tx.Exec("DELETE FROM ContainerDependency WHERE ID=?;", id); err != nil {
-		return fmt.Errorf("removing container %s dependencies from database: %w", id, err)
-	}
-	if _, err := tx.Exec("DELETE FROM ContainerVolume WHERE ContainerID=?;", id); err != nil {
-		return fmt.Errorf("removing container %s volumes from database: %w", id, err)
-	}
-	if _, err := tx.Exec("DELETE FROM ContainerExecSession WHERE ContainerID=?;", id); err != nil {
-		return fmt.Errorf("removing container %s exec sessions from database: %w", id, err)
-	}
-	return nil
+
+	exec(true, "id", "DELETE FROM IDNamespace WHERE ID=?;", id)
+	exec(true, "config", "DELETE FROM ContainerConfig WHERE ID=?;", id)
+	exec(true, "state", "DELETE FROM ContainerState WHERE ID=?;", id)
+	exec(false, "dependencies", "DELETE FROM ContainerDependency WHERE ID=?;", id)
+	exec(false, "volumes", "DELETE FROM ContainerVolume WHERE ContainerID=?;", id)
+	exec(false, "exec sessions", "DELETE FROM ContainerExecSession WHERE ContainerID=?;", id)
+	return lastErr
 }
 
 // networkModify allows you to modify or add a new network, to add a new network use the new bool
-func (s *SQLiteState) networkModify(ctr *Container, network string, opts types.PerNetworkOptions, new, disconnect bool) error {
+func (s *SQLiteState) networkModify(ctr *Container, network types.NamedPerNetworkOptions, new, disconnect bool) error {
 	if !s.valid {
 		return define.ErrDBClosed
 	}
@@ -538,7 +580,7 @@ func (s *SQLiteState) networkModify(ctr *Container, network string, opts types.P
 		return define.ErrCtrRemoved
 	}
 
-	if network == "" {
+	if network.Name == "" {
 		return fmt.Errorf("network names must not be empty: %w", define.ErrInvalidArg)
 	}
 
@@ -553,21 +595,34 @@ func (s *SQLiteState) networkModify(ctr *Container, network string, opts types.P
 		return define.ErrNoSuchCtr
 	}
 
-	_, ok := newCfg.Networks[network]
-	if new && ok {
-		return fmt.Errorf("container %s is already connected to network %s: %w", ctr.ID(), network, define.ErrNetworkConnected)
-	}
-	if !ok && (!new || disconnect) {
-		return fmt.Errorf("container %s is not connected to network %s: %w", ctr.ID(), network, define.ErrNoSuchNetwork)
+	// If we have old-style networks: convert them to new format.
+	if newCfg.Networks == nil && newCfg.LegacyNetworks != nil {
+		newCfg.Networks = convertLegacyNetworks(newCfg.LegacyNetworks)
+		newCfg.LegacyNetworks = nil
 	}
 
-	if !disconnect {
-		if newCfg.Networks == nil {
-			newCfg.Networks = make(map[string]types.PerNetworkOptions)
-		}
-		newCfg.Networks[network] = opts
-	} else {
-		delete(newCfg.Networks, network)
+	finderFunc := func(testNet types.NamedPerNetworkOptions) bool { return testNet.Name == network.Name }
+
+	index := slices.IndexFunc(newCfg.Networks, finderFunc)
+	ok := index >= 0
+	if new && ok {
+		return fmt.Errorf("container %s is already connected to network %s: %w", ctr.ID(), network.Name, define.ErrNetworkConnected)
+	}
+	if !ok && (!new || disconnect) {
+		return fmt.Errorf("container %s is not connected to network %s: %w", ctr.ID(), network.Name, define.ErrNoSuchNetwork)
+	}
+
+	switch {
+	case new:
+		// If we're adding a network, just throw it on the back, it will be configured last.
+		newCfg.Networks = append(newCfg.Networks, network)
+	case disconnect:
+		// Removing an existing network is easy, just delete the element
+		newCfg.Networks = slices.DeleteFunc(newCfg.Networks, finderFunc)
+	default:
+		// Modifying an existing network, modify existing array in place.
+		// We have a guarantee that index is valid from the conditionals above.
+		newCfg.Networks[index] = network
 	}
 
 	if err := s.rewriteContainerConfig(ctr, newCfg); err != nil {
@@ -577,4 +632,53 @@ func (s *SQLiteState) networkModify(ctr *Container, network string, opts types.P
 	ctr.config = newCfg
 
 	return nil
+}
+
+func hasContainerBody(id string, row *sql.Row) (bool, error) {
+	var check int
+	if err := row.Scan(&check); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, fmt.Errorf("looking up container %s in database: %w", id, err)
+	} else if check != 1 {
+		return false, fmt.Errorf("check digit for container %s lookup incorrect: %w", id, define.ErrInternal)
+	}
+
+	return true, nil
+}
+
+func hasPodTx(id string, tx *sql.Tx) (bool, error) {
+	row := tx.QueryRow("SELECT 1 FROM PodConfig WHERE ID=?;", id)
+	return hasPodBody(id, row)
+}
+
+func hasPodBody(id string, row *sql.Row) (bool, error) {
+	var check int
+	if err := row.Scan(&check); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, fmt.Errorf("looking up pod %s in database: %w", id, err)
+	} else if check != 1 {
+		return false, fmt.Errorf("check digit for pod %s lookup incorrect: %w", id, define.ErrInternal)
+	}
+
+	return true, nil
+}
+
+func convertLegacyNetworks(legacyNetworks map[string]types.PerNetworkOptions) []types.NamedPerNetworkOptions {
+	keys := make([]string, 0, len(legacyNetworks))
+	for k := range legacyNetworks {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	networks := make([]types.NamedPerNetworkOptions, 0, len(legacyNetworks))
+	for _, k := range keys {
+		networks = append(networks, types.NamedPerNetworkOptions{
+			Name:              k,
+			PerNetworkOptions: legacyNetworks[k],
+		})
+	}
+	return networks
 }

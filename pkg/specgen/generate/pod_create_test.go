@@ -1,15 +1,15 @@
-//go:build !remote
+//go:build !remote && (linux || freebsd)
 
 package generate
 
 import (
 	"net"
-
-	"github.com/containers/common/libnetwork/types"
-	"github.com/containers/podman/v4/pkg/specgen"
-	"github.com/stretchr/testify/assert"
-
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.podman.io/common/libnetwork/types"
+	"go.podman.io/podman/v6/pkg/specgen"
 )
 
 var (
@@ -31,11 +31,14 @@ func TestMapSpecCopyPodSpecToInfraContainerSpec(t *testing.T) {
 	infraImage := "someimage"
 	conmonPidFile := "/var/run/conmon.pid"
 	podSpec := specgen.PodSpecGenerator{
-		PodBasicConfig: specgen.PodBasicConfig{InfraCommand: infraCommand, InfraImage: infraImage,
-			InfraConmonPidFile: conmonPidFile},
+		PodBasicConfig: specgen.PodBasicConfig{
+			InfraCommand: infraCommand, InfraImage: infraImage,
+			InfraConmonPidFile: conmonPidFile,
+		},
 		PodNetworkConfig: specgen.PodNetworkConfig{
 			PortMappings: portMappings, HostAdd: addedHosts, DNSServer: dnsServers, DNSOption: dnsOptions, DNSSearch: dnsSearch,
-			Networks: networks, NoManageResolvConf: true, NoManageHosts: true},
+			Networks: networks, NoManageResolvConf: true, NoManageHosts: true,
+		},
 		PodCgroupConfig:    specgen.PodCgroupConfig{},
 		PodResourceConfig:  specgen.PodResourceConfig{},
 		PodStorageConfig:   specgen.PodStorageConfig{},
@@ -54,9 +57,11 @@ func TestMapSpecCopyPodSpecToInfraContainerSpec(t *testing.T) {
 	assert.Equal(t, dnsServers, mappedSpec.DNSServers)
 	assert.Equal(t, dnsOptions, mappedSpec.DNSOptions)
 	assert.Equal(t, dnsSearch, mappedSpec.DNSSearch)
-	assert.True(t, mappedSpec.UseImageResolvConf)
+	require.NotNil(t, mappedSpec.UseImageResolvConf)
+	assert.True(t, *mappedSpec.UseImageResolvConf)
 	assert.Equal(t, networks, mappedSpec.Networks)
-	assert.True(t, mappedSpec.UseImageHosts)
+	require.NotNil(t, mappedSpec.UseImageHosts)
+	assert.True(t, *mappedSpec.UseImageHosts)
 	assert.Equal(t, conmonPidFile, mappedSpec.ConmonPidFile)
 	assert.Equal(t, infraImage, mappedSpec.Image)
 }
@@ -111,7 +116,8 @@ func TestMapSpecNetworkOptions(t *testing.T) {
 			name:           "Private",
 			podSpec:        createPodSpec(specgen.Private),
 			expectedNSMode: specgen.Private,
-		}, {
+		},
+		{
 			name:           "Host",
 			podSpec:        createPodSpec(specgen.Host),
 			expectedNSMode: specgen.Host,
@@ -120,27 +126,11 @@ func TestMapSpecNetworkOptions(t *testing.T) {
 			name:      "Host but with port mappings",
 			podSpec:   createPodSpecWithPortMapping(specgen.Host),
 			mustError: true,
-		}, {
+		},
+		{
 			name:      "Host but with networks",
 			podSpec:   createPodSpecWithNetworks(specgen.Host),
 			mustError: true,
-		},
-		{
-			name:           "Slirp",
-			podSpec:        createPodSpec(specgen.Slirp),
-			expectedNSMode: specgen.Slirp,
-		},
-		{
-			name: "Slirp but if infra spec NS mode is Host",
-			podSpec: specgen.PodSpecGenerator{
-				InfraContainerSpec: &specgen.SpecGenerator{
-					ContainerNetworkConfig: specgen.ContainerNetworkConfig{NetNS: specgen.Namespace{NSMode: host}},
-				},
-				PodNetworkConfig: specgen.PodNetworkConfig{
-					NetNS: specgen.Namespace{NSMode: specgen.Slirp},
-				},
-			},
-			expectedNSMode: specgen.Host,
 		},
 		{
 			name:            "Path",
@@ -167,7 +157,8 @@ func TestMapSpecNetworkOptions(t *testing.T) {
 			name:      "FromContainer",
 			podSpec:   createPodSpec(specgen.FromContainer),
 			mustError: true,
-		}, {
+		},
+		{
 			name:      "FromPod",
 			podSpec:   createPodSpec(specgen.FromPod),
 			mustError: true,

@@ -6,6 +6,7 @@ package env
 import (
 	"bufio"
 	"fmt"
+	"maps"
 	"os"
 	"strings"
 )
@@ -50,11 +51,10 @@ func Map(slice []string) map[string]string {
 // Join joins the two environment maps with override overriding base.
 func Join(base map[string]string, override map[string]string) map[string]string {
 	if len(base) == 0 {
-		return override
+		return maps.Clone(override)
 	}
-	for k, v := range override {
-		base[k] = v
-	}
+	base = maps.Clone(base)
+	maps.Copy(base, override)
 	return base
 }
 

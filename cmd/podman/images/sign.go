@@ -2,14 +2,14 @@ package images
 
 import (
 	"errors"
-	"os"
 
-	"github.com/containers/common/pkg/auth"
-	"github.com/containers/common/pkg/completion"
-	"github.com/containers/podman/v4/cmd/podman/common"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/pkg/domain/entities"
 	"github.com/spf13/cobra"
+	"go.podman.io/common/pkg/auth"
+	"go.podman.io/common/pkg/completion"
+	"go.podman.io/podman/v6/cmd/podman/common"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/pkg/domain/entities"
+	"go.podman.io/storage/pkg/fileutils"
 )
 
 var (
@@ -23,13 +23,11 @@ var (
 		Args:              cobra.MinimumNArgs(1),
 		ValidArgsFunction: common.AutocompleteImages,
 		Example: `podman image sign --sign-by mykey imageID
-  podman image sign --sign-by mykey --directory ./mykeydir imageID`,
+podman image sign --sign-by mykey --directory ./mykeydir imageID`,
 	}
 )
 
-var (
-	signOptions entities.SignOptions
-)
+var signOptions entities.SignOptions
 
 func init() {
 	registry.Commands = append(registry.Commands, registry.CliCommand{
@@ -68,10 +66,10 @@ func sign(cmd *cobra.Command, args []string) error {
 	var sigStoreDir string
 	if len(signOptions.Directory) > 0 {
 		sigStoreDir = signOptions.Directory
-		if _, err := os.Stat(sigStoreDir); err != nil {
+		if err := fileutils.Exists(sigStoreDir); err != nil {
 			return err
 		}
 	}
-	_, err := registry.ImageEngine().Sign(registry.Context(), args, signOptions)
+	_, err := registry.ImageEngine().Sign(cmd.Context(), args, signOptions)
 	return err
 }

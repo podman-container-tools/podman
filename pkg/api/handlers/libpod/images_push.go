@@ -1,3 +1,5 @@
+//go:build !remote && (linux || freebsd)
+
 package libpod
 
 import (
@@ -7,16 +9,16 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/containers/image/v5/types"
-	"github.com/containers/podman/v4/libpod"
-	"github.com/containers/podman/v4/pkg/api/handlers/utils"
-	api "github.com/containers/podman/v4/pkg/api/types"
-	"github.com/containers/podman/v4/pkg/auth"
-	"github.com/containers/podman/v4/pkg/channel"
-	"github.com/containers/podman/v4/pkg/domain/entities"
-	"github.com/containers/podman/v4/pkg/domain/infra/abi"
 	"github.com/gorilla/schema"
 	"github.com/sirupsen/logrus"
+	"go.podman.io/image/v5/types"
+	"go.podman.io/podman/v6/libpod"
+	"go.podman.io/podman/v6/pkg/api/handlers/utils"
+	api "go.podman.io/podman/v6/pkg/api/types"
+	"go.podman.io/podman/v6/pkg/auth"
+	"go.podman.io/podman/v6/pkg/channel"
+	"go.podman.io/podman/v6/pkg/domain/entities"
+	"go.podman.io/podman/v6/pkg/domain/infra/abi"
 )
 
 // PushImage is the handler for the compat http endpoint for pushing images.
@@ -32,8 +34,13 @@ func PushImage(w http.ResponseWriter, r *http.Request) {
 		Destination            string `schema:"destination"`
 		Format                 string `schema:"format"`
 		RemoveSignatures       bool   `schema:"removeSignatures"`
+		Retry                  uint   `schema:"retry"`
+		RetryDelay             string `schema:"retryDelay"`
 		TLSVerify              bool   `schema:"tlsVerify"`
 		Quiet                  bool   `schema:"quiet"`
+		OS                     string `schema:"os"`
+		Arch                   string `schema:"arch"`
+		Variant                string `schema:"variant"`
 	}{
 		TLSVerify: true,
 		// #14971: older versions did not sent *any* data, so we need
@@ -83,7 +90,15 @@ func PushImage(w http.ResponseWriter, r *http.Request) {
 		Password:               password,
 		Quiet:                  query.Quiet,
 		RemoveSignatures:       query.RemoveSignatures,
+		RetryDelay:             query.RetryDelay,
 		Username:               username,
+		OS:                     query.OS,
+		Arch:                   query.Arch,
+		Variant:                query.Variant,
+	}
+
+	if _, found := r.URL.Query()["retry"]; found {
+		options.Retry = &query.Retry
 	}
 
 	if _, found := r.URL.Query()["compressionFormat"]; found {
@@ -129,8 +144,8 @@ func PushImage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	w.WriteHeader(http.StatusOK)
 	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
 	flush()
 
 	enc := json.NewEncoder(w)

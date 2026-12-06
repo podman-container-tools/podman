@@ -42,9 +42,9 @@ Assuming a path separator of `/`, a first argument of **src_path** and second ar
 
 The command requires **src_path** and **dest_path** to exist according to the above rules.
 
-If **src_path** is local and is a symbolic link, the symbolic target, is copied by default.
+If **src_path** is local and is a symbolic link, the symbolic target is copied by default.
 
-A *colon* ( : ) is used as a delimiter between a container and its path, it can also be used when specifying paths to a **src_path** or **dest_path** on a local machine, for example, `file:name.txt`.
+A *colon* ( : ) is used as a delimiter between a container and its path. It can also be used when specifying paths to a **src_path** or **dest_path** on a local machine, for example, `file:name.txt`.
 
 *IMPORTANT: while using a *colon* ( : ) in a local machine path, one must be explicit with a relative or absolute path, for example: `/path/to/file:name.txt` or `./file:name.txt`*
 
@@ -71,9 +71,9 @@ Allow directories to be overwritten with non-directories and vice versa.  By def
 
 Podman has much stronger capabilities than just `podman cp` to achieve copying files between the host and containers.
 
-Using standard **[podman-mount(1)](podman-mount.1.md)** and **[podman-unmount(1)](podman-unmount.1.md)** takes advantage of the entire linux tool chain, rather than just cp.
+Using standard **[podman-mount(1)](podman-mount.1.md)** and **[podman-unmount(1)](podman-unmount.1.md)** takes advantage of the entire Linux tool chain, rather than just `cp`.
 
-copying contents out of a container or into a container, can be achieved with a few simple commands. For example:
+Copying contents out of a container or into a container can be achieved with a few simple commands. For example:
 
 To copy the `/etc/foobar` directory out of a container and onto `/tmp` on the host, the following commands can be executed:
 
@@ -96,40 +96,40 @@ does not have dnf installed, following commands can be executed:
 	podman umount CONTAINERID
 
 By using `podman mount` and `podman unmount`, one can use all of the
-standard linux tools for moving files into and out of containers, not just
-the cp command.
+standard Linux tools for moving files into and out of containers, not just
+the `cp` command.
 
 ## EXAMPLES
 
-- Copy a file from host to a container.
-  ```
-  podman cp /myapp/app.conf containerID:/myapp/app.conf
-  ```
+Copy a file from the host to a container:
+```
+$ podman cp /myapp/app.conf containerID:/myapp/app.conf
+```
 
-- Copy a file from a container to a directory on another container.
-  ```
-  podman cp containerID1:/myfile.txt containerID2:/tmp
-  ```
+Copy a file from a container to a directory on another container:
+```
+$ podman cp containerID1:/myfile.txt containerID2:/tmp
+```
 
-- Copy a directory on a container to a directory on the host.
-  ```
-  podman cp containerID:/myapp/ /myapp/
-  ```
+Copy a directory on a container to a directory on the host:
+```
+$ podman cp containerID:/myapp/ /myapp/
+```
 
-- Copy the contents of a directory on a container to a directory on the host.
-  ```
-  podman cp containerID:/home/myuser/. /home/myuser/
-  ```
+Copy the contents of a directory on a container to a directory on the host:
+```
+$ podman cp containerID:/home/myuser/. /home/myuser/
+```
 
-- Copy a directory on a container into a directory on another.
-  ```
-  podman cp containerA:/myapp containerB:/newapp
-  ```
+Copy a directory on a container into a directory on another:
+```
+$ podman cp containerA:/myapp containerB:/newapp
+```
 
-- Stream a tar archive from `STDIN` to a container.
-  ```
-  podman cp - containerID:/myfiles.tar.gz < myfiles.tar.gz
-  ```
+Stream a tar archive from `STDIN` to a container:
+```
+$ podman cp - containerID:/myfiles.tar.gz < myfiles.tar.gz
+```
 
 ## SEE ALSO
 **[podman(1)](podman.1.md)**, **[podman-mount(1)](podman-mount.1.md)**, **[podman-unmount(1)](podman-unmount.1.md)**

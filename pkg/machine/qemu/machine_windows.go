@@ -1,19 +1,16 @@
+//go:build windows
+
 package qemu
 
 import (
 	"bytes"
 	"fmt"
-	"regexp"
-	"strings"
 
-	"github.com/containers/podman/v4/pkg/machine"
+	"go.podman.io/podman/v6/pkg/machine"
 )
 
 func isProcessAlive(pid int) bool {
-	if checkProcessStatus("process", pid, nil) == nil {
-		return true
-	}
-	return false
+	return checkProcessStatus("process", pid, nil) == nil
 }
 
 func checkProcessStatus(processHint string, pid int, stderrBuf *bytes.Buffer) error {
@@ -28,33 +25,10 @@ func checkProcessStatus(processHint string, pid int, stderrBuf *bytes.Buffer) er
 	return nil
 }
 
-func pathsFromVolume(volume string) []string {
-	paths := strings.SplitN(volume, ":", 3)
-	driveLetterMatcher := regexp.MustCompile(`^(?:\\\\[.?]\\)?[a-zA-Z]$`)
-	if len(paths) > 1 && driveLetterMatcher.MatchString(paths[0]) {
-		paths = strings.SplitN(volume, ":", 4)
-		paths = append([]string{paths[0] + ":" + paths[1]}, paths[2:]...)
-	}
-	return paths
-}
-
-func extractTargetPath(paths []string) string {
-	if len(paths) > 1 {
-		return paths[1]
-	}
-	target := strings.ReplaceAll(paths[0], "\\", "/")
-	target = strings.ReplaceAll(target, ":", "/")
-	if strings.HasPrefix(target, "//./") || strings.HasPrefix(target, "//?/") {
-		target = target[4:]
-	}
-	dedup := regexp.MustCompile(`//+`)
-	return dedup.ReplaceAllLiteralString("/"+target, "/")
-}
-
-func sigKill(pid int) error {
+func sigKill(_ int) error {
 	return nil
 }
 
-func findProcess(pid int) (int, error) {
+func findProcess(_ int) (int, error) {
 	return -1, nil
 }

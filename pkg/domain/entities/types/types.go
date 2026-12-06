@@ -4,7 +4,7 @@ package types
 import (
 	"os"
 
-	buildahDefine "github.com/containers/buildah/define"
+	buildahDefine "go.podman.io/buildah/define"
 )
 
 // ComponentVersion describes the version information for a specific component.
@@ -17,8 +17,8 @@ type ComponentVersion struct {
 // Version contains response of Engine API:
 // GET "/version"
 type Version struct {
-	Platform   struct{ Name string } `json:",omitempty"`
-	Components []ComponentVersion    `json:",omitempty"`
+	Platform   struct{ Name string }
+	Components []ComponentVersion `json:",omitempty"`
 
 	// The following fields are deprecated, they relate to the Engine component and are kept for backwards compatibility
 
@@ -56,7 +56,7 @@ type FarmBuildOptions struct {
 	// Authfile is the path to the file holding registry credentials
 	Authfile string
 	// SkipTLSVerify skips tls verification when set to true
-	SkipTLSVerify bool
+	SkipTLSVerify *bool
 }
 
 // BuildOptions describe the options for building container images.
@@ -64,6 +64,9 @@ type BuildOptions struct {
 	buildahDefine.BuildOptions
 	ContainerFiles []string
 	FarmBuildOptions
+	// RemoteContextDirectory is ContextDirectory as the server sees it, set by localapi when the
+	// context directory is found on a running machine's mount; ContextDirectory keeps the client path.
+	RemoteContextDirectory string `json:"-"`
 	// Files that need to be closed after the build
 	// so need to pass this to the main build functions
 	LogFileToClose *os.File
@@ -76,4 +79,11 @@ type BuildReport struct {
 	ID string
 	// Format to save the image in
 	SaveFormat string
+}
+
+// swagger:model
+type IDResponse struct {
+	// The id of the newly created object.
+	// Required: true
+	ID string `json:"Id"`
 }

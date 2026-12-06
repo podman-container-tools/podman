@@ -4,14 +4,18 @@
 podman\-exec - Execute a command in a running container
 
 ## SYNOPSIS
-**podman exec** [*options*] *container* [*command* [*arg* ...]]
+**podman exec** [*options*] *container* *command* [*arg* ...]
 
-**podman container exec** [*options*] *container* [*command* [*arg* ...]]
+**podman container exec** [*options*] *container* *command* [*arg* ...]
 
 ## DESCRIPTION
 **podman exec** executes a command in a running container.
 
 ## OPTIONS
+
+#### **--cidfile**=*file*
+
+Read the ID of the target container from the specified *file*.
 
 #### **--detach**, **-d**
 
@@ -26,6 +30,8 @@ Start the exec session, but do not attach to it. The command runs in the backgro
 @@option interactive
 
 @@option latest
+
+@@option no-session
 
 @@option preserve-fd
 
@@ -69,14 +75,25 @@ non-zero code, the exit codes follow the `chroot` standard, see below:
 
 ## EXAMPLES
 
+Execute command in selected container with a stdin and a tty allocated:
 ```
 $ podman exec -it ctrID ls
+```
+
+Execute command with the overridden working directory in selected container with a stdin and a tty allocated:
+```
 $ podman exec -it -w /tmp myCtr pwd
+```
+
+Execute command as the specified user in selected container:
+```
 $ podman exec --user root ctrID ls
+```
+
+Execute command but do not attach to the exec session leaving the command running in the background:
+```
+$ podman exec -d ctrID find /path/to/search -name yourfile
 ```
 
 ## SEE ALSO
 **[podman(1)](podman.1.md)**, **[podman-run(1)](podman-run.1.md)**
-
-## HISTORY
-December 2017, Originally compiled by Brent Baude<bbaude@redhat.com>

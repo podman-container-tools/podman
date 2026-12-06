@@ -1,4 +1,4 @@
-//go:build !remote
+//go:build !remote && (linux || freebsd)
 
 package libpod
 
@@ -6,14 +6,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"sort"
+	"strings"
 
-	"github.com/containers/common/pkg/cgroups"
-	"github.com/containers/podman/v4/libpod/define"
-	"github.com/containers/podman/v4/libpod/events"
-	"github.com/containers/podman/v4/pkg/parallel"
-	"github.com/containers/podman/v4/pkg/rootless"
 	"github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/sirupsen/logrus"
+	"go.podman.io/podman/v6/libpod/define"
+	"go.podman.io/podman/v6/libpod/events"
+	"go.podman.io/podman/v6/pkg/parallel"
 )
 
 // startInitContainers starts a pod's init containers.
@@ -24,7 +25,7 @@ func (p *Pod) startInitContainers(ctx context.Context) error {
 	}
 	// Now iterate init containers
 	for _, initCon := range initCtrs {
-		if err := initCon.Start(ctx, true); err != nil {
+		if _, err := initCon.startNoPodLock(ctx, true); err != nil {
 			return err
 		}
 		// Check that the init container waited correctly and the exit
@@ -156,50 +157,43 @@ func (p *Pod) stopWithTimeout(ctx context.Context, cleanup bool, timeout int) (m
 		return nil, err
 	}
 
-	// Stopping pods is not ordered by dependency. We haven't seen any case
-	// where this would actually matter.
-
-	ctrErrChan := make(map[string]<-chan error)
-
-	// Enqueue a function for each container with the parallel executor.
-	for _, ctr := range allCtrs {
-		c := ctr
-		logrus.Debugf("Adding parallel job to stop container %s", c.ID())
-		retChan := parallel.Enqueue(ctx, func() error {
-			// Can't batch these without forcing Stop() to hold the
-			// lock for the full duration of the timeout.
-			// We probably don't want to do that.
-			if timeout > -1 {
-				if err := c.StopWithTimeout(uint(timeout)); err != nil {
-					return err
-				}
-			} else {
-				if err := c.Stop(); err != nil {
-					return err
-				}
-			}
-
-			if cleanup {
-				return c.Cleanup(ctx)
-			}
-
-			return nil
-		})
-
-		ctrErrChan[c.ID()] = retChan
-	}
-
 	p.newPodEvent(events.Stop)
 
-	ctrErrors := make(map[string]error)
+	var ctrErrors map[string]error
 
-	// Get returned error for every container we worked on
-	for id, channel := range ctrErrChan {
-		if err := <-channel; err != nil {
-			if errors.Is(err, define.ErrCtrStateInvalid) || errors.Is(err, define.ErrCtrStopped) {
-				continue
+	// Try and generate a graph of the pod for ordered stop.
+	graph, err := BuildContainerGraph(allCtrs)
+	if err != nil {
+		// Can't do an ordered stop, do it the old fashioned way.
+		logrus.Warnf("Unable to build graph for pod %s, switching to unordered stop: %v", p.ID(), err)
+
+		ctrErrors = make(map[string]error)
+		for _, ctr := range allCtrs {
+			var err error
+			if timeout > -1 {
+				err = ctr.StopWithTimeout(uint(timeout))
+			} else {
+				err = ctr.Stop()
 			}
-			ctrErrors[id] = err
+			if err != nil && !errors.Is(err, define.ErrCtrStateInvalid) && !errors.Is(err, define.ErrCtrStopped) {
+				ctrErrors[ctr.ID()] = err
+			} else if cleanup {
+				err := ctr.Cleanup(ctx, false)
+				if err != nil && !errors.Is(err, define.ErrCtrStateInvalid) && !errors.Is(err, define.ErrCtrStopped) {
+					ctrErrors[ctr.ID()] = err
+				}
+			}
+		}
+	} else {
+		var realTimeout *uint
+		if timeout > -1 {
+			innerTimeout := uint(timeout)
+			realTimeout = &innerTimeout
+		}
+
+		ctrErrors, err = stopContainerGraph(ctx, graph, p, realTimeout, cleanup)
+		if err != nil {
+			return nil, err
 		}
 	}
 
@@ -262,7 +256,10 @@ func (p *Pod) stopIfOnlyInfraRemains(ctx context.Context, ignoreID string) error
 		}
 	}
 
-	_, err = p.stopWithTimeout(ctx, true, -1)
+	errs, err := p.stopWithTimeout(ctx, true, -1)
+	for ctr, e := range errs {
+		logrus.Errorf("Failed to stop container %s: %v", ctr, e)
+	}
 	return err
 }
 
@@ -275,7 +272,7 @@ func (p *Pod) stopIfOnlyInfraRemains(ctx context.Context, ignoreID string) error
 // If map is not nil, an error was encountered when working on one or more
 // containers. The container ID is mapped to the error encountered. The error is
 // set to ErrPodPartialFail.
-// If both error and the map are nil, all containers were paused without error
+// If both error and the map are nil, all containers were cleaned up without error
 func (p *Pod) Cleanup(ctx context.Context) (map[string]error, error) {
 	p.lock.Lock()
 	defer p.lock.Unlock()
@@ -284,38 +281,11 @@ func (p *Pod) Cleanup(ctx context.Context) (map[string]error, error) {
 		return nil, define.ErrPodRemoved
 	}
 
-	allCtrs, err := p.runtime.state.PodContainers(p)
+	ctrErrs, err := p.runCtrOp(ctx, func(c *Container) error {
+		return c.Cleanup(ctx, false)
+	}, "clean up", "cleaning up", "")
 	if err != nil {
-		return nil, err
-	}
-
-	ctrErrChan := make(map[string]<-chan error)
-
-	// Enqueue a function for each container with the parallel executor.
-	for _, ctr := range allCtrs {
-		c := ctr
-		logrus.Debugf("Adding parallel job to clean up container %s", c.ID())
-		retChan := parallel.Enqueue(ctx, func() error {
-			return c.Cleanup(ctx)
-		})
-
-		ctrErrChan[c.ID()] = retChan
-	}
-
-	ctrErrors := make(map[string]error)
-
-	// Get returned error for every container we worked on
-	for id, channel := range ctrErrChan {
-		if err := <-channel; err != nil {
-			if errors.Is(err, define.ErrCtrStateInvalid) || errors.Is(err, define.ErrCtrStopped) {
-				continue
-			}
-			ctrErrors[id] = err
-		}
-	}
-
-	if len(ctrErrors) > 0 {
-		return ctrErrors, fmt.Errorf("cleaning up some containers: %w", define.ErrPodPartialFail)
+		return ctrErrs, err
 	}
 
 	if err := p.maybeStopServiceContainer(); err != nil {
@@ -345,50 +315,7 @@ func (p *Pod) Pause(ctx context.Context) (map[string]error, error) {
 		return nil, define.ErrPodRemoved
 	}
 
-	if rootless.IsRootless() {
-		cgroupv2, err := cgroups.IsCgroup2UnifiedMode()
-		if err != nil {
-			return nil, fmt.Errorf("failed to determine cgroupversion: %w", err)
-		}
-		if !cgroupv2 {
-			return nil, fmt.Errorf("can not pause pods containing rootless containers with cgroup V1: %w", define.ErrNoCgroups)
-		}
-	}
-
-	allCtrs, err := p.runtime.state.PodContainers(p)
-	if err != nil {
-		return nil, err
-	}
-
-	ctrErrChan := make(map[string]<-chan error)
-
-	// Enqueue a function for each container with the parallel executor.
-	for _, ctr := range allCtrs {
-		c := ctr
-		logrus.Debugf("Adding parallel job to pause container %s", c.ID())
-		retChan := parallel.Enqueue(ctx, c.Pause)
-
-		ctrErrChan[c.ID()] = retChan
-	}
-
-	p.newPodEvent(events.Pause)
-
-	ctrErrors := make(map[string]error)
-
-	// Get returned error for every container we worked on
-	for id, channel := range ctrErrChan {
-		if err := <-channel; err != nil {
-			if errors.Is(err, define.ErrCtrStateInvalid) || errors.Is(err, define.ErrCtrStopped) {
-				continue
-			}
-			ctrErrors[id] = err
-		}
-	}
-
-	if len(ctrErrors) > 0 {
-		return ctrErrors, fmt.Errorf("pausing some containers: %w", define.ErrPodPartialFail)
-	}
-	return nil, nil
+	return p.runCtrOp(ctx, (*Container).Pause, "pause", "pausing", events.Pause)
 }
 
 // Unpause unpauses all containers within a pod that are running.
@@ -411,40 +338,7 @@ func (p *Pod) Unpause(ctx context.Context) (map[string]error, error) {
 		return nil, define.ErrPodRemoved
 	}
 
-	allCtrs, err := p.runtime.state.PodContainers(p)
-	if err != nil {
-		return nil, err
-	}
-
-	ctrErrChan := make(map[string]<-chan error)
-
-	// Enqueue a function for each container with the parallel executor.
-	for _, ctr := range allCtrs {
-		c := ctr
-		logrus.Debugf("Adding parallel job to unpause container %s", c.ID())
-		retChan := parallel.Enqueue(ctx, c.Unpause)
-
-		ctrErrChan[c.ID()] = retChan
-	}
-
-	p.newPodEvent(events.Unpause)
-
-	ctrErrors := make(map[string]error)
-
-	// Get returned error for every container we worked on
-	for id, channel := range ctrErrChan {
-		if err := <-channel; err != nil {
-			if errors.Is(err, define.ErrCtrStateInvalid) || errors.Is(err, define.ErrCtrStopped) {
-				continue
-			}
-			ctrErrors[id] = err
-		}
-	}
-
-	if len(ctrErrors) > 0 {
-		return ctrErrors, fmt.Errorf("unpausing some containers: %w", define.ErrPodPartialFail)
-	}
-	return nil, nil
+	return p.runCtrOp(ctx, (*Container).Unpause, "unpause", "unpausing", events.Unpause)
 }
 
 // Restart restarts all containers within a pod that are not paused or in an error state.
@@ -498,7 +392,7 @@ func (p *Pod) Restart(ctx context.Context) (map[string]error, error) {
 	}
 
 	if len(ctrErrors) > 0 {
-		return ctrErrors, fmt.Errorf("stopping some containers: %w", define.ErrPodPartialFail)
+		return ctrErrors, fmt.Errorf("restarting some containers: %w", define.ErrPodPartialFail)
 	}
 	p.newPodEvent(events.Stop)
 	p.newPodEvent(events.Start)
@@ -524,6 +418,26 @@ func (p *Pod) Kill(ctx context.Context, signal uint) (map[string]error, error) {
 		return nil, define.ErrPodRemoved
 	}
 
+	ctrErrs, err := p.runCtrOp(ctx, func(c *Container) error {
+		return c.Kill(signal)
+	}, "kill", "killing", events.Kill)
+	if err != nil {
+		return ctrErrs, err
+	}
+
+	if err := p.maybeStopServiceContainer(); err != nil {
+		return nil, err
+	}
+
+	return nil, nil
+}
+
+// runCtrOp runs fn on every container in the pod using the parallel executor.
+// The caller must hold p.lock.
+// debugVerb and errVerb fill the verb in the debug log and partial-failure
+// messages. If event is not empty, it is emitted after all jobs are enqueued
+// and before their results are collected.
+func (p *Pod) runCtrOp(ctx context.Context, fn func(*Container) error, debugVerb, errVerb string, event events.Status) (map[string]error, error) {
 	allCtrs, err := p.runtime.state.PodContainers(p)
 	if err != nil {
 		return nil, err
@@ -534,15 +448,17 @@ func (p *Pod) Kill(ctx context.Context, signal uint) (map[string]error, error) {
 	// Enqueue a function for each container with the parallel executor.
 	for _, ctr := range allCtrs {
 		c := ctr
-		logrus.Debugf("Adding parallel job to kill container %s", c.ID())
+		logrus.Debugf("Adding parallel job to %s container %s", debugVerb, c.ID())
 		retChan := parallel.Enqueue(ctx, func() error {
-			return c.Kill(signal)
+			return fn(c)
 		})
 
 		ctrErrChan[c.ID()] = retChan
 	}
 
-	p.newPodEvent(events.Kill)
+	if event != "" {
+		p.newPodEvent(event)
+	}
 
 	ctrErrors := make(map[string]error)
 
@@ -557,13 +473,8 @@ func (p *Pod) Kill(ctx context.Context, signal uint) (map[string]error, error) {
 	}
 
 	if len(ctrErrors) > 0 {
-		return ctrErrors, fmt.Errorf("killing some containers: %w", define.ErrPodPartialFail)
+		return ctrErrors, fmt.Errorf("%s some containers: %w", errVerb, define.ErrPodPartialFail)
 	}
-
-	if err := p.maybeStopServiceContainer(); err != nil {
-		return nil, err
-	}
-
 	return nil, nil
 }
 
@@ -594,7 +505,6 @@ func containerStatusFromContainers(allCtrs []*Container) (map[string]define.Cont
 	status := make(map[string]define.ContainerStatus, len(allCtrs))
 	for _, ctr := range allCtrs {
 		state, err := ctr.State()
-
 		if err != nil {
 			return nil, err
 		}
@@ -637,10 +547,9 @@ func (p *Pod) Inspect() (*define.InspectPodData, error) {
 			ctrStatuses[c.ID()] = c.state.State
 		}
 	}
-	podState, err := createPodStatusResults(ctrStatuses)
-	if err != nil {
-		return nil, err
-	}
+	slices.SortFunc(ctrs, func(a, b define.InspectPodContainerInfo) int { return strings.Compare(a.ID, b.ID) })
+
+	podState := createPodStatusResults(ctrStatuses)
 
 	namespaces := map[string]bool{
 		"pid":    p.config.UsePodPID,
@@ -658,6 +567,7 @@ func (p *Pod) Inspect() (*define.InspectPodData, error) {
 			sharesNS = append(sharesNS, nsStr)
 		}
 	}
+	sort.Strings(sharesNS)
 
 	// Infra config contains detailed information on the pod's infra
 	// container.
@@ -672,8 +582,8 @@ func (p *Pod) Inspect() (*define.InspectPodData, error) {
 		}
 		infraConfig = new(define.InspectPodInfraConfig)
 		infraConfig.HostNetwork = p.NetworkMode() == "host"
-		infraConfig.StaticIP = infra.config.ContainerNetworkConfig.StaticIP
 		infraConfig.NoManageResolvConf = infra.config.UseImageResolvConf
+		infraConfig.NoManageHostname = infra.config.UseImageHostname
 		infraConfig.NoManageHosts = infra.config.UseImageHosts
 		infraConfig.CPUPeriod = p.CPUPeriod()
 		infraConfig.CPUQuota = p.CPUQuota()
@@ -683,9 +593,15 @@ func (p *Pod) Inspect() (*define.InspectPodData, error) {
 		infraConfig.UtsNS = p.NamespaceMode(specs.UTSNamespace)
 		namedVolumes, mounts := infra.SortUserVolumes(infra.config.Spec)
 		inspectMounts, err = infra.GetMounts(namedVolumes, infra.config.ImageVolumes, mounts)
-		infraSecurity = infra.GetSecurityOptions()
 		if err != nil {
 			return nil, err
+		}
+		infraSecurity = infra.GetSecurityOptions()
+		if infra.config.Spec != nil {
+			devices, err = infra.GetDevices(infra.Privileged(), *infra.config.Spec, nil)
+			if err != nil {
+				return nil, err
+			}
 		}
 
 		if len(infra.config.ContainerNetworkConfig.DNSServer) > 0 {
@@ -706,14 +622,17 @@ func (p *Pod) Inspect() (*define.InspectPodData, error) {
 			infraConfig.HostAdd = make([]string, 0, len(infra.config.HostAdd))
 			infraConfig.HostAdd = append(infraConfig.HostAdd, infra.config.HostAdd...)
 		}
+		if len(infra.config.BaseHostsFile) > 0 {
+			infraConfig.HostsFile = infra.config.BaseHostsFile
+		}
 
 		networks, err := infra.networks()
 		if err != nil {
 			return nil, err
 		}
 		netNames := make([]string, 0, len(networks))
-		for name := range networks {
-			netNames = append(netNames, name)
+		for _, network := range networks {
+			netNames = append(netNames, network.Name)
 		}
 		if len(netNames) > 0 {
 			infraConfig.Networks = netNames

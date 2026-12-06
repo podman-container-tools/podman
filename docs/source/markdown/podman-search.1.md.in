@@ -41,15 +41,7 @@ Podman does not show these descriptors by default since they are not supported b
 
 @@option creds
 
-#### **--filter**, **-f**=*filter*
-
-Filter output based on conditions provided (default [])
-
-Supported filters are:
-
-* stars (int - number of stars the image has)
-* is-automated (boolean - true | false) - is the image automated or not
-* is-official (boolean - true | false) - is the image official or not
+@@option filter.search
 
 #### **--format**=*format*
 
@@ -76,7 +68,7 @@ Print usage statement
 #### **--limit**=*limit*
 
 Limit the number of results (default 25).
-Note: The results from each registry is limited to this value.
+Note: The results from each registry are limited to this value.
 Example if limit is 10 and two registries are being searched, the total
 number of results is 20, 10 from each (if there are at least 10 matches in each).
 The order of the search results is the order in which the API endpoint returns the results.
@@ -98,7 +90,6 @@ Do not truncate the output (default *false*).
 Search for images containing the specified name, returning the first three images from each defined registry.
 ```
 $ podman search --limit 3 fedora
-NAME                                     DESCRIPTION
 NAME                                           DESCRIPTION
 registry.fedoraproject.org/f29/fedora-toolbox
 registry.fedoraproject.org/f30/fedora-toolbox
@@ -137,10 +128,7 @@ Note: This works only with registries that implement the v2 API. If tried with a
 
 **registries.conf** (`/etc/containers/registries.conf`)
 
-registries.conf is the configuration file which specifies which container registries is consulted when completing image names which do not include a registry or domain portion.
+registries.conf is the configuration file which specifies which container registries are consulted when completing image names which do not include a registry or domain portion.
 
 ## SEE ALSO
 **[podman(1)](podman.1.md)**, **[containers-registries(5)](https://github.com/containers/image/blob/main/docs/containers-registries.5.md)**
-
-## HISTORY
-January 2018, Originally compiled by Urvashi Mohnani <umohnani@redhat.com>

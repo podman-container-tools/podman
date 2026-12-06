@@ -1,12 +1,14 @@
+//go:build !remote
+
 package compat
 
 import (
 	"fmt"
 	"net/http"
 
-	"github.com/containers/podman/v4/pkg/api/handlers/utils"
-	"github.com/containers/podman/v4/pkg/errorhandling"
 	log "github.com/sirupsen/logrus"
+	"go.podman.io/podman/v6/pkg/api/handlers/utils"
+	"go.podman.io/podman/v6/pkg/errorhandling"
 )
 
 func UnsupportedHandler(w http.ResponseWriter, r *http.Request) {

@@ -6,10 +6,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/containers/common/pkg/parse"
-	"github.com/containers/podman/v4/libpod/define"
 	spec "github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/sirupsen/logrus"
+	"go.podman.io/common/pkg/parse"
+	"go.podman.io/podman/v6/libpod/define"
 )
 
 // NamedVolume holds information about a named volume that will be mounted into
@@ -19,6 +19,8 @@ type NamedVolume struct {
 	// If empty, a new named volume with a pseudorandomly generated name
 	// will be mounted at the given destination.
 	Name string
+	// Driver is the volume driver to use if the volume needs to be created.
+	Driver string
 	// Destination to mount the named volume within the container. Must be
 	// an absolute path. Path will be created if it does not exist.
 	Dest string
@@ -53,6 +55,36 @@ type ImageVolume struct {
 	Destination string
 	// ReadWrite sets the volume writable.
 	ReadWrite bool
+	// SubPath mounts a particular path within the image.
+	// If empty, the whole image is mounted.
+	SubPath string `json:"subPath,omitempty"`
+}
+
+// ArtifactVolume is a volume based on a artifact. The artifact blobs will
+// be bind mounted directly as files and must always be read only.
+type ArtifactVolume struct {
+	// Source is the name or digest of the artifact that should be mounted
+	Source string `json:"source"`
+	// Destination is the absolute path of the mount in the container.
+	// If path is a file in the container, then the artifact must consist of a single blob.
+	// Otherwise if it is a directory or does not exists all artifact blobs will be mounted
+	// into this path as files. As name the "org.opencontainers.image.title" will be used if
+	// available otherwise the digest is used as name.
+	Destination string `json:"destination"`
+	// Title can be used for multi blob artifacts to only mount the one specific blob that
+	// matches the "org.opencontainers.image.title" annotation.
+	// Optional. Conflicts with Digest.
+	Title string `json:"title,omitempty"`
+	// Digest can be used to filter a single blob from a multi blob artifact by the given digest.
+	// When this option is set the file name in the container defaults to the digest even when
+	// the title annotation exist.
+	// Optional. Conflicts with Title.
+	Digest string `json:"digest,omitempty"`
+	// Name is the name that should be used for the path inside the container. When a single blob
+	// is mounted the name is used as is. If multiple blobs are mounted then mount them as
+	// "<name>-x" where x is a 0 indexed integer based on the layer order.
+	// Optional.
+	Name string `json:"name,omitempty"`
 }
 
 // GenVolumeMounts parses user input into mounts, volumes and overlay volumes
@@ -112,31 +144,34 @@ func GenVolumeMounts(volumeFlag []string) (map[string]spec.Mount, map[string]*Na
 			}
 		}
 
-		if strings.HasPrefix(src, "/") || isHostWinPath(src) {
+		if strings.HasPrefix(src, "/") || IsHostWinPath(src) {
 			// This is not a named volume
 			overlayFlag := false
-			chownFlag := false
 			upperDirFlag := false
 			workDirFlag := false
 			for _, o := range options {
-				if o == "O" {
+				switch {
+				case o == "O":
 					overlayFlag = true
-
-					joinedOpts := strings.Join(options, "")
-					if strings.Contains(joinedOpts, "U") {
-						chownFlag = true
-					}
-					if strings.Contains(joinedOpts, "upperdir") {
-						upperDirFlag = true
-					}
-					if strings.Contains(joinedOpts, "workdir") {
-						workDirFlag = true
-					}
-					if (workDirFlag && !upperDirFlag) || (!workDirFlag && upperDirFlag) {
-						return nil, nil, nil, errors.New("must set both `upperdir` and `workdir`")
-					}
-					if len(options) > 2 && !(len(options) == 3 && upperDirFlag && workDirFlag) || (len(options) == 2 && !chownFlag) {
-						return nil, nil, nil, errors.New("can't use 'O' with other options")
+				case strings.HasPrefix(o, "upperdir"):
+					upperDirFlag = true
+				case strings.HasPrefix(o, "workdir"):
+					workDirFlag = true
+				}
+			}
+			if overlayFlag {
+				if (workDirFlag && !upperDirFlag) || (!workDirFlag && upperDirFlag) {
+					return nil, nil, nil, errors.New("must set both `upperdir` and `workdir`")
+				}
+				// Only 'U', 'upperdir', 'workdir' and 'idmap' may be combined with 'O'.
+				for _, o := range options {
+					switch {
+					case o == "O", o == "U",
+						strings.HasPrefix(o, "upperdir"),
+						strings.HasPrefix(o, "workdir"),
+						strings.HasPrefix(o, "idmap"):
+					default:
+						return nil, nil, nil, errors.New("can't use 'O' with options other than 'U', 'upperdir', 'workdir' and 'idmap'")
 					}
 				}
 			}
@@ -200,8 +235,9 @@ func GenVolumeMounts(volumeFlag []string) (map[string]spec.Mount, map[string]*Na
 	return mounts, volumes, overlayVolumes, nil
 }
 
-// Splits a volume string, accounting for Win drive paths
+// SplitVolumeString Splits a volume string, accounting for Win drive paths
 // when running as a WSL linux guest or Windows client
+// Format: [[SOURCE-VOLUME|HOST-DIR:]CONTAINER-DIR[:OPTIONS]]
 func SplitVolumeString(vol string) []string {
 	parts := strings.Split(vol, ":")
 	if !shouldResolveWinPaths() {
@@ -214,6 +250,20 @@ func SplitVolumeString(vol string) []string {
 		n = 4
 	}
 
+	// Determine if the last part is an absolute path (if true, it means we don't have any options such as ro, rw etc.)
+	lastPartIsPath := strings.HasPrefix(parts[len(parts)-1], "/")
+
+	// Case: Volume or relative host path (e.g., "vol-name:/container" or "./hello:/container")
+	if lastPartIsPath && len(parts) == 2 {
+		return parts
+	}
+
+	// Case: Volume or relative host path with options (e.g., "vol-name:/container:ro" or "./hello:/container:ro")
+	if !lastPartIsPath && len(parts) == 3 {
+		return parts
+	}
+
+	// Case: Windows absolute path (e.g., "C:/Users:/mnt:ro")
 	if hasWinDriveScheme(vol, n) {
 		first := parts[0] + ":" + parts[1]
 		parts = parts[1:]

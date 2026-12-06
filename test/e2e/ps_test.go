@@ -1,21 +1,25 @@
+//go:build linux || freebsd
+
 package integration
 
 import (
+	"cmp"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 
-	. "github.com/containers/podman/v4/test/utils"
-	"github.com/containers/storage/pkg/stringid"
 	"github.com/docker/go-units"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	. "github.com/onsi/gomega/gexec"
+	. "go.podman.io/podman/v6/test/utils"
+	"go.podman.io/storage/pkg/stringid"
 )
 
 var _ = Describe("Podman ps", func() {
-
 	It("podman ps no containers", func() {
 		session := podmanTest.Podman([]string{"ps"})
 		session.WaitWithDefaultTimeout()
@@ -210,6 +214,20 @@ var _ = Describe("Podman ps", func() {
 		Expect(actual).ToNot(ContainSubstring("table"))
 	})
 
+	It("podman ps --filter annotation=test=with,comma", func() {
+		ctrAlpha := "first"
+		podmanTest.PodmanExitCleanly("create", "--annotation", "test=with,comma", "--name", ctrAlpha, ALPINE, "top")
+
+		ctrBravo := "second"
+		podmanTest.PodmanExitCleanly("create", "--name", ctrBravo, ALPINE, "top")
+
+		result := podmanTest.PodmanExitCleanly("ps", "-a", "--format", "{{.Names}}", "--filter", "annotation=test=with,comma")
+		Expect(result.OutputToStringArray()).To(Equal([]string{ctrAlpha}))
+
+		result = podmanTest.PodmanExitCleanly("ps", "-a", "--format", "{{.Names}}", "--filter", "annotation!=test=with,comma")
+		Expect(result.OutputToStringArray()).To(Equal([]string{ctrBravo}))
+	})
+
 	It("podman ps namespace flag", func() {
 		_, ec, _ := podmanTest.RunLsContainer("")
 		Expect(ec).To(Equal(0))
@@ -224,8 +242,10 @@ var _ = Describe("Podman ps", func() {
 		session := podmanTest.RunTopContainer("test1")
 		session.WaitWithDefaultTimeout()
 
-		result := podmanTest.Podman([]string{"ps", "-a", "--ns", "--format",
-			"{{with .Namespaces}}{{.Cgroup}}:{{.IPC}}:{{.MNT}}:{{.NET}}:{{.PIDNS}}:{{.User}}:{{.UTS}}{{end}}"})
+		result := podmanTest.Podman([]string{
+			"ps", "-a", "--ns", "--format",
+			"{{with .Namespaces}}{{.Cgroup}}:{{.IPC}}:{{.MNT}}:{{.NET}}:{{.PIDNS}}:{{.User}}:{{.UTS}}{{end}}",
+		})
 		result.WaitWithDefaultTimeout()
 		Expect(result).Should(ExitCleanly())
 		// it must contains `::` when some ns is null. If it works normally, it should be "$num1:$num2:$num3"
@@ -275,18 +295,16 @@ var _ = Describe("Podman ps", func() {
 		result.WaitWithDefaultTimeout()
 		Expect(result).Should(ExitCleanly())
 		Expect(result.OutputToString()).To(BeValidJSON())
-		// must contain "Status"
-		match, StatusLine := result.GrepString(`Status`)
-		Expect(match).To(BeTrue(), "found 'Status'")
-		// we waited for container to exit, so this must contain `Exited`
-		Expect(StatusLine[0]).To(ContainSubstring("Exited"))
+		// we waited for container to exit, so the Status line must contain Exited
+		Expect(result.OutputToStringArray()).To(ContainElement(MatchRegexp(`Status.*Exited`)))
 	})
 
 	It("podman ps namespace flag with go template format", func() {
-		_, ec, _ := podmanTest.RunLsContainer("test1")
-		Expect(ec).To(Equal(0))
+		result := podmanTest.Podman([]string{"run", "--name", "test1", "--network=none", "--label", "app=my-app", ALPINE, "ls"})
+		result.WaitWithDefaultTimeout()
+		Expect(result).Should(Exit(0))
 
-		result := podmanTest.Podman([]string{"ps", "-a", "--format", "table {{.ID}} {{.Image}} {{.ImageID}} {{.Labels}}"})
+		result = podmanTest.Podman([]string{"ps", "-a", "--format", "table {{.ID}} {{.Image}} {{.ImageID}} {{.Labels}}"})
 		result.WaitWithDefaultTimeout()
 		Expect(result).Should(ExitCleanly())
 
@@ -296,6 +314,17 @@ var _ = Describe("Podman ps", func() {
 		Expect(actual[0]).To(ContainSubstring("CONTAINER ID"))
 		Expect(actual[0]).ToNot(ContainSubstring("ImageID"))
 		Expect(actual[1]).To(ContainSubstring("alpine:latest"))
+
+		podmanTest.PodmanExitCleanly("create", "--name", "test2", ALPINE, "ls")
+		format := `table {{.Names}}|{{.Label "app"}}|{{.Label "missing"}}`
+		result = podmanTest.PodmanExitCleanly("ps", "-a", "--format", format)
+		actual = result.OutputToStringArray()
+		Expect(actual).To(HaveLen(3))
+		Expect(actual[0]).To(Equal("NAMES|app|missing"))
+		Expect(actual[1:]).To(ConsistOf("test1|my-app|", "test2||"))
+
+		result = podmanTest.PodmanExitCleanly("ps", "-a", "--noheading", "--format", format)
+		Expect(result.OutputToStringArray()).To(ConsistOf("test1|my-app|", "test2||"))
 	})
 
 	It("podman ps ancestor filter flag", func() {
@@ -332,25 +361,38 @@ var _ = Describe("Podman ps", func() {
 		Expect(result.OutputToString()).To(Equal(""))
 	})
 
+	It("podman ps ancestor filter with substring matching (Docker compatibility)", func() {
+		// Create a container to test with
+		_, ec, cid := podmanTest.RunLsContainer("test1")
+		Expect(ec).To(Equal(0))
+
+		// Get the full image ID to test substring matching
+		inspect := podmanTest.PodmanExitCleanly("inspect", cid, "--format", "{{.Image}}")
+		fullImageID := inspect.OutputToString()
+
+		// Test with prefix substring of image ID (Docker compatibility, new functionality)
+		imageIDPrefix := fullImageID[:12]
+		result := podmanTest.PodmanExitCleanly("ps", "-q", "--no-trunc", "-a", "--filter", "ancestor="+imageIDPrefix)
+		Expect(result.OutputToString()).To(Equal(cid))
+
+		// Test with non-prefix substring of image ID (Docker compatibility)
+		imageIDSubstr := fullImageID[4:16]
+		result = podmanTest.PodmanExitCleanly("ps", "-q", "--no-trunc", "-a", "--filter", "ancestor="+imageIDSubstr)
+		Expect(result.OutputToString()).To(Equal(cid))
+
+		// Test with non-existent substring (should not match)
+		result = podmanTest.PodmanExitCleanly("ps", "-q", "--no-trunc", "-a", "--filter", "ancestor=nonexistent")
+		Expect(result.OutputToString()).To(Equal(""))
+	})
+
 	It("podman ps id filter flag", func() {
 		_, ec, fullCid := podmanTest.RunLsContainer("")
 		Expect(ec).To(Equal(0))
 
-		result := podmanTest.Podman([]string{"ps", "-a", "--filter", fmt.Sprintf("id=%s", fullCid)})
+		result := podmanTest.Podman([]string{"ps", "-aq", "--no-trunc", "--filter", fmt.Sprintf("id=%s", fullCid)})
 		result.WaitWithDefaultTimeout()
 		Expect(result).Should(ExitCleanly())
-	})
-
-	It("podman ps id filter flag", func() {
-		session := podmanTest.RunTopContainer("")
-		session.WaitWithDefaultTimeout()
-		Expect(session).Should(ExitCleanly())
-		fullCid := session.OutputToString()
-
-		result := podmanTest.Podman([]string{"ps", "-aq", "--no-trunc", "--filter", "status=running"})
-		result.WaitWithDefaultTimeout()
-		Expect(result).Should(ExitCleanly())
-		Expect(result.OutputToStringArray()[0]).To(Equal(fullCid))
+		Expect(result.OutputToString()).To(Equal(fullCid))
 	})
 
 	It("podman ps multiple filters", func() {
@@ -388,6 +430,42 @@ var _ = Describe("Podman ps", func() {
 		Expect(psAll.OutputToString()).To(Equal(psFilter.OutputToString()))
 	})
 
+	It("podman ps negated status filter does not need all", func() {
+		stoppedCtr := podmanTest.PodmanExitCleanly("create", "--name", "ps-negated-status-stopped", ALPINE, "ls", "/")
+
+		runningCtr := podmanTest.PodmanExitCleanly("run", "-d", "--name", "ps-negated-status-running", ALPINE, "sleep", "600")
+
+		psFilter := podmanTest.PodmanExitCleanly("ps", "--no-trunc", "--quiet", "--filter", "status!=running")
+
+		Expect(psFilter.OutputToStringArray()).To(HaveLen(1))
+		Expect(psFilter.OutputToString()).To(Equal(stoppedCtr.OutputToString()))
+		Expect(psFilter.OutputToString()).ToNot(ContainSubstring(runningCtr.OutputToString()))
+
+		psFilter = podmanTest.PodmanExitCleanly("ps", "--no-trunc", "--quiet", "--filter", "status!=stopped")
+		Expect(psFilter.OutputToStringArray()).To(ConsistOf(stoppedCtr.OutputToString(), runningCtr.OutputToString()))
+	})
+
+	It("podman ps multiple negated status filters", func() {
+		podmanTest.PodmanExitCleanly("create", "--name", "ps-negated-status-created", ALPINE, "ls", "/")
+
+		runningCtr := podmanTest.PodmanExitCleanly("run", "-d", "--name", "ps-negated-status-running", ALPINE, "sleep", "600")
+
+		// Excluding only "created" leaves the running container.
+		psFilter := podmanTest.PodmanExitCleanly("ps", "--no-trunc", "--quiet", "--filter", "status!=created")
+		Expect(psFilter.OutputToStringArray()).To(HaveLen(1))
+		Expect(psFilter.OutputToString()).To(Equal(runningCtr.OutputToString()))
+
+		// Excluding both states leaves nothing.
+		psFilter = podmanTest.PodmanExitCleanly("ps", "--no-trunc", "--quiet", "--filter", "status!=created", "--filter", "status!=running")
+		Expect(psFilter.OutputToString()).To(BeEmpty())
+	})
+
+	It("podman ps negated status filter with invalid value", func() {
+		session := podmanTest.Podman([]string{"ps", "--filter", "status!=bogus"})
+		session.WaitWithDefaultTimeout()
+		Expect(session).Should(ExitWithError(125, "bogus"))
+	})
+
 	It("podman filter without status does not find non-running", func() {
 		ctrName := "aContainerName"
 		ctr := podmanTest.Podman([]string{"create", "--name", ctrName, ALPINE, "ls", "/"})
@@ -403,14 +481,45 @@ var _ = Describe("Podman ps", func() {
 		Expect(actual).ToNot(ContainSubstring("NAMES"))
 	})
 
+	// This test checks a ps filtering by container command/entrypoint
+	// To improve the test reliability a container ID is also checked
+	It("podman ps filter by container command", func() {
+		matchedSession := podmanTest.Podman([]string{"run", "-d", "--name", "matched", ALPINE, "top"})
+		matchedSession.WaitWithDefaultTimeout()
+		containedID := matchedSession.OutputToString() // save container ID returned by the run command
+		Expect(containedID).ShouldNot(BeEmpty())
+		Expect(matchedSession).Should(ExitCleanly())
+
+		matchedSession = podmanTest.Podman([]string{"ps", "-a", "--no-trunc", "--noheading", "--filter", "command=top"})
+		matchedSession.WaitWithDefaultTimeout()
+		Expect(matchedSession).Should(ExitCleanly())
+
+		output := matchedSession.OutputToStringArray()
+		Expect(output).To(HaveLen(1))
+		Expect(output).Should(ContainElement(ContainSubstring(containedID)))
+
+		unmatchedSession := podmanTest.Podman([]string{"run", "-d", "--name", "unmatched", ALPINE, "sh"})
+		unmatchedSession.WaitWithDefaultTimeout()
+		containedID = unmatchedSession.OutputToString() // save container ID returned by the run command
+		Expect(containedID).ShouldNot(BeEmpty())
+		Expect(unmatchedSession).Should(ExitCleanly())
+
+		unmatchedSession = podmanTest.Podman([]string{"ps", "-a", "--no-trunc", "--noheading", "--filter", "command=fakecommand"})
+		unmatchedSession.WaitWithDefaultTimeout()
+		Expect(unmatchedSession).Should(ExitCleanly())
+
+		output = unmatchedSession.OutputToStringArray()
+		Expect(output).To(BeEmpty())
+	})
+
 	It("podman ps mutually exclusive flags", func() {
 		session := podmanTest.Podman([]string{"ps", "-aqs"})
 		session.WaitWithDefaultTimeout()
-		Expect(session).To(ExitWithError())
+		Expect(session).To(ExitWithError(125, "quiet conflicts with size and namespace"))
 
 		session = podmanTest.Podman([]string{"ps", "-a", "--ns", "-s"})
 		session.WaitWithDefaultTimeout()
-		Expect(session).To(ExitWithError())
+		Expect(session).To(ExitWithError(125, "size and namespace options conflict"))
 	})
 
 	It("podman --format by size", func() {
@@ -446,20 +555,32 @@ var _ = Describe("Podman ps", func() {
 		// TODO: This may be broken - the test was running without the
 		// ability to perform any sorting for months and succeeded
 		// without error.
-		Expect(sort.SliceIsSorted(sortedArr, func(i, j int) bool {
+		Expect(slices.IsSortedFunc(sortedArr, func(a, b string) int {
 			r := regexp.MustCompile(`^\S+\s+\(virtual (\S+)\)`)
-			matches1 := r.FindStringSubmatch(sortedArr[i])
-			matches2 := r.FindStringSubmatch(sortedArr[j])
+			matches1 := r.FindStringSubmatch(a)
+			matches2 := r.FindStringSubmatch(b)
 
 			// sanity check in case an oddly formatted size appears
 			if len(matches1) < 2 || len(matches2) < 2 {
-				return sortedArr[i] < sortedArr[j]
+				return cmp.Compare(a, b)
 			}
 			size1, _ := units.FromHumanSize(matches1[1])
 			size2, _ := units.FromHumanSize(matches2[1])
-			return size1 < size2
+			return cmp.Compare(size1, size2)
 		})).To(BeTrue(), "slice is sorted")
+	})
 
+	It("podman --sort by pod", func() {
+		// Create the pods in reverse-alphabetical order so a broken sort
+		// (falling back to creation order) would fail this test.
+		for _, name := range []string{"bpod", "apod"} {
+			podmanTest.PodmanExitCleanly("pod", "create", "--name", name)
+			podmanTest.PodmanExitCleanly("create", "--pod", name, ALPINE, "top")
+		}
+
+		session := podmanTest.PodmanExitCleanly("ps", "-a", "--pod", "--sort=pod", "--format", "{{.PodName}}")
+
+		Expect(slices.IsSorted(session.OutputToStringArray())).To(BeTrue(), "containers are sorted by pod name")
 	})
 
 	It("podman --sort by command", func() {
@@ -478,7 +599,7 @@ var _ = Describe("Podman ps", func() {
 		Expect(session.OutputToString()).ToNot(ContainSubstring("COMMAND"))
 
 		sortedArr := session.OutputToStringArray()
-		Expect(sort.SliceIsSorted(sortedArr, func(i, j int) bool { return sortedArr[i] < sortedArr[j] })).To(BeTrue(), "slice is sorted")
+		Expect(slices.IsSorted(sortedArr)).To(BeTrue(), "slice is sorted")
 	})
 
 	It("podman --pod", func() {
@@ -540,8 +661,7 @@ var _ = Describe("Podman ps", func() {
 			"run", "-p", "1000-2000:2000-3000", "-p", "1999-2999:3001-4001", ALPINE,
 		})
 		session.WaitWithDefaultTimeout()
-		Expect(session).Should(Exit(125))
-		Expect(session.ErrorToString()).To(ContainSubstring("conflicting port mappings for host port 1999"))
+		Expect(session).Should(ExitWithError(125, "conflicting port mappings for host port 1999 (protocol tcp)"))
 	})
 
 	It("podman ps test with multiple port range", func() {
@@ -552,7 +672,8 @@ var _ = Describe("Podman ps", func() {
 			"-p", "30080:30080",
 			"-p", "30443:30443",
 			"-p", "8000:8080",
-			ALPINE, "top"},
+			ALPINE, "top",
+		},
 		)
 		session.WaitWithDefaultTimeout()
 		Expect(session).Should(ExitCleanly())
@@ -657,23 +778,29 @@ var _ = Describe("Podman ps", func() {
 	})
 
 	It("podman ps filter test", func() {
-		session := podmanTest.Podman([]string{"run", "-d", "--name", "test1", "--label", "foo=1",
-			"--label", "bar=2", "--volume", "volume1:/test", ALPINE, "top"})
+		session := podmanTest.Podman([]string{
+			"run", "-d", "--name", "test1", "--label", "foo=1",
+			"--label", "bar=2", "--volume", "volume1:/test", ALPINE, "top",
+		})
 		session.WaitWithDefaultTimeout()
 		Expect(session).Should(ExitCleanly())
 		cid1 := session.OutputToString()
 
-		session = podmanTest.Podman([]string{"run", "--name", "test2", "--label", "foo=1",
-			ALPINE, "ls", "/fail"})
+		session = podmanTest.Podman([]string{
+			"run", "--name", "test2", "--label", "foo=1",
+			ALPINE, "ls", "/fail",
+		})
 		session.WaitWithDefaultTimeout()
-		Expect(session).Should(Exit(1))
+		Expect(session).Should(ExitWithError(1, "ls: /fail: No such file or directory"))
 
 		session = podmanTest.Podman([]string{"create", "--name", "test3", ALPINE, cid1})
 		session.WaitWithDefaultTimeout()
 		Expect(session).Should(ExitCleanly())
 
-		session = podmanTest.Podman([]string{"run", "--name", "test4", "--volume", "volume1:/test1",
-			"--volume", "/:/test2", ALPINE, "ls"})
+		session = podmanTest.Podman([]string{
+			"run", "--name", "test4", "--volume", "volume1:/test1",
+			"--volume", "/:/test2", ALPINE, "ls",
+		})
 		session.WaitWithDefaultTimeout()
 		Expect(session).Should(ExitCleanly())
 
@@ -825,7 +952,6 @@ var _ = Describe("Podman ps", func() {
 		Expect(session.OutputToStringArray()).To(HaveLen(4))
 		Expect(session.OutputToStringArray()).To(ContainElement(con1.OutputToString()))
 		Expect(session.OutputToStringArray()).To(ContainElement(con2.OutputToString()))
-
 	})
 
 	It("podman ps filter network", func() {
@@ -895,4 +1021,242 @@ var _ = Describe("Podman ps", func() {
 		Expect(session.OutputToString()).To(Or(Equal(net1+","+net2), Equal(net2+","+net1)))
 	})
 
+	// This test checks ps filtering of external container by container command/entrypoint
+	It("podman ps filter external by container command", func() {
+		create := podmanTest.Podman([]string{"create", "--name", "test", BB})
+		create.WaitWithDefaultTimeout()
+		Expect(create).Should(ExitCleanly())
+
+		// Container should exist
+		Expect(podmanTest.NumberOfContainers()).To(Equal(1))
+
+		session := podmanTest.Podman([]string{"ps", "-a", "--external", "--no-trunc", "--noheading", "--filter", "command=sh"})
+		session.WaitWithDefaultTimeout()
+		Expect(session).Should(ExitCleanly())
+
+		output := session.OutputToStringArray()
+		Expect(output).To(HaveLen(1))
+	})
+
+	It("podman container list filter external by negated status", func() {
+		containerFilePath := filepath.Join(podmanTest.TempDir, "Containerfile-ps-external-status")
+		err := os.WriteFile(containerFilePath, []byte(fmt.Sprintf("FROM %s\nRUN echo hello > /hello\nRUN false\n", ALPINE)), 0o755)
+		Expect(err).ToNot(HaveOccurred())
+
+		build := podmanTest.Podman([]string{"build", "--network=none", "--force-rm=false", "--rm=false", "-f", containerFilePath, "-t", "ps-external-status"})
+		build.WaitWithDefaultTimeout()
+		Expect(build).To(Exit(1))
+
+		external := podmanTest.PodmanExitCleanly("container", "list", "--external=1", "--filter=status!=running", "--no-trunc=1", "--quiet=1")
+		Expect(external.OutputToStringArray()).ToNot(BeEmpty())
+
+		running := podmanTest.PodmanExitCleanly("container", "list", "--external", "--noheading", "--quiet", "--filter", "status=running")
+		Expect(running.OutputToStringArray()).To(BeEmpty())
+	})
+
+	// This test checks ps filtering of external container by container name
+	It("podman ps filter external by container name", func() {
+		create := podmanTest.Podman([]string{"create", "--name", "test", BB})
+		create.WaitWithDefaultTimeout()
+		Expect(create).Should(ExitCleanly())
+
+		// Container should exist
+		Expect(podmanTest.NumberOfContainers()).To(Equal(1))
+
+		session := podmanTest.Podman([]string{"ps", "-a", "--external", "--no-trunc", "--noheading", "--filter", "name=test"})
+		session.WaitWithDefaultTimeout()
+		Expect(session).Should(ExitCleanly())
+
+		output := session.OutputToStringArray()
+		Expect(output).To(HaveLen(1))
+	})
+
+	// This test checks ps filtering of external container by container id
+	It("podman ps filter external by container id", func() {
+		create := podmanTest.Podman([]string{"create", "--name", "test", BB})
+		create.WaitWithDefaultTimeout()
+		Expect(create).Should(ExitCleanly())
+
+		// Container should exist
+		Expect(podmanTest.NumberOfContainers()).To(Equal(1))
+
+		session := podmanTest.Podman([]string{"ps", "-a", "--external", "--no-trunc", "--noheading", "--filter", "id=" + create.OutputToString()})
+		session.WaitWithDefaultTimeout()
+		Expect(session).Should(ExitCleanly())
+
+		output := session.OutputToStringArray()
+		Expect(output).To(HaveLen(1))
+	})
+
+	// This test checks ps filtering of external container by container label
+	It("podman ps filter external by container ancestor", func() {
+		create := podmanTest.Podman([]string{"create", "--name", "test", BB})
+		create.WaitWithDefaultTimeout()
+		Expect(create).Should(ExitCleanly())
+
+		// Container should exist
+		Expect(podmanTest.NumberOfContainers()).To(Equal(1))
+
+		session := podmanTest.Podman([]string{"ps", "-a", "--external", "--no-trunc", "--noheading", "--filter", "ancestor=" + BB})
+		session.WaitWithDefaultTimeout()
+		Expect(session).Should(ExitCleanly())
+
+		output := session.OutputToStringArray()
+		Expect(output).To(HaveLen(1))
+	})
+
+	It("podman ps rejects annotation filters for external containers", func() {
+		podmanTest.PodmanExitCleanly("create", "--name", "test", BB)
+
+		session := podmanTest.Podman([]string{"ps", "-a", "--external", "--filter", "annotation=test=value"})
+		session.WaitWithDefaultTimeout()
+		Expect(session).Should(ExitWithError(125, "filter annotation is not applicable for external containers"))
+
+		session = podmanTest.Podman([]string{"ps", "-a", "--external", "--filter", "annotation!=test=value"})
+		session.WaitWithDefaultTimeout()
+		Expect(session).Should(ExitWithError(125, "filter annotation! is not applicable for external containers"))
+	})
+
+	// This test checks ps filtering of external container created earlier than a given
+	It("podman ps filter external by container created earlier than a given", func() {
+		early := podmanTest.Podman([]string{"create", "--name", "early", BB})
+		early.WaitWithDefaultTimeout()
+		Expect(early).Should(ExitCleanly())
+
+		late := podmanTest.Podman([]string{"create", "--name", "late", BB})
+		late.WaitWithDefaultTimeout()
+		Expect(late).Should(ExitCleanly())
+
+		session := podmanTest.Podman([]string{"ps", "-a", "--external", "--no-trunc", "--noheading", "--filter", "before=late"})
+		session.WaitWithDefaultTimeout()
+		Expect(session).Should(ExitCleanly())
+
+		output := session.OutputToStringArray()
+		Expect(output).To(HaveLen(1))
+		Expect(output).Should(ContainElement(ContainSubstring("early")))
+	})
+
+	// This test checks ps filtering of external container created since a given
+	It("podman ps filter external by container created since a given", func() {
+		early := podmanTest.Podman([]string{"create", "--name", "early", BB})
+		early.WaitWithDefaultTimeout()
+		Expect(early).Should(ExitCleanly())
+
+		late := podmanTest.Podman([]string{"create", "--name", "late", BB})
+		late.WaitWithDefaultTimeout()
+		Expect(late).Should(ExitCleanly())
+
+		session := podmanTest.Podman([]string{"ps", "-a", "--external", "--no-trunc", "--noheading", "--filter", "since=early"})
+		session.WaitWithDefaultTimeout()
+		Expect(session).Should(ExitCleanly())
+
+		output := session.OutputToStringArray()
+		Expect(output).To(HaveLen(1))
+		Expect(output).Should(ContainElement(ContainSubstring("late")))
+	})
+
+	It("podman ps filter should-start-on-boot", func() {
+		commands := [][]string{
+			{"create", "--restart", "unless-stopped", "--name", "test-unless-stopped-user-stop", ALPINE, "top"},
+			{"create", "--restart", "always", "--name", "test-always-user-stop", ALPINE, "top"},
+			{"create", "--restart", "no", "--name", "test-no-restart-user-stop", ALPINE, "top"},
+			{"create", "--restart", "on-failure", "--name", "test-onfailure-user-stop", ALPINE, "top"},
+			{"create", "--restart", "unless-stopped", "--name", "test-unless-stopped-exit-not-started", ALPINE, "false"},
+			{"create", "--restart", "always", "--name", "test-always-exit-not-started", ALPINE, "false"},
+			{"create", "--restart", "on-failure", "--name", "test-onfailure-exit-not-started", ALPINE, "false"},
+			{"start", "test-unless-stopped-user-stop"},
+			{"stop", "test-unless-stopped-user-stop"},
+			{"start", "test-always-user-stop"},
+			{"stop", "test-always-user-stop"},
+			{"start", "test-no-restart-user-stop"},
+			{"stop", "test-no-restart-user-stop"},
+			{"start", "test-onfailure-user-stop"},
+			{"stop", "test-onfailure-user-stop"},
+		}
+
+		for _, cmd := range commands {
+			podmanTest.PodmanExitCleanly(cmd...)
+		}
+
+		commandsExit := [][]string{
+			{"run", "--name", "test-unless-stopped-exit-bad", "--restart", "unless-stopped", ALPINE, "false"},
+			{"run", "--name", "test-always-exit-bad", "--restart", "always", ALPINE, "false"},
+			{"run", "--name", "test-onfailure-exit-bad", "--restart", "on-failure", ALPINE, "false"},
+		}
+
+		for _, cmd := range commandsExit {
+			session := podmanTest.Podman(cmd)
+			session.WaitWithDefaultTimeout()
+			Expect(session).Should(Exit(1))
+		}
+
+		session := podmanTest.PodmanExitCleanly("ps", "-a", "--filter", "should-start-on-boot=true", "--format", "{{.Names}}")
+		output := session.OutputToString()
+
+		Expect(output).To(ContainSubstring("test-unless-stopped-exit-bad"))
+		Expect(output).To(ContainSubstring("test-always-exit-bad"))
+		Expect(output).To(ContainSubstring("test-always-user-stop"))
+
+		Expect(output).ToNot(ContainSubstring("test-unless-stopped-exit-not-started"))
+		Expect(output).ToNot(ContainSubstring("test-always-exit-not-started"))
+		Expect(output).ToNot(ContainSubstring("test-unless-stopped-user-stop"))
+		Expect(output).ToNot(ContainSubstring("test-no-restart-user-stop"))
+		Expect(output).ToNot(ContainSubstring("test-onfailure-user-stop"))
+		Expect(output).ToNot(ContainSubstring("test-onfailure-exit-not-started"))
+		Expect(output).ToNot(ContainSubstring("test-onfailure-exit-bad"))
+
+		session = podmanTest.PodmanExitCleanly("ps", "-a", "--filter", "should-start-on-boot=false", "--format", "{{.Names}}")
+		output = session.OutputToString()
+
+		Expect(output).To(ContainSubstring("test-unless-stopped-user-stop"))
+		Expect(output).To(ContainSubstring("test-no-restart-user-stop"))
+		Expect(output).To(ContainSubstring("test-unless-stopped-exit-not-started"))
+		Expect(output).To(ContainSubstring("test-always-exit-not-started"))
+		Expect(output).To(ContainSubstring("test-onfailure-user-stop"))
+		Expect(output).To(ContainSubstring("test-onfailure-exit-not-started"))
+		Expect(output).To(ContainSubstring("test-onfailure-exit-bad"))
+
+		Expect(output).ToNot(ContainSubstring("test-always-user-stop"))
+		Expect(output).ToNot(ContainSubstring("test-unless-stopped-exit-bad"))
+		Expect(output).ToNot(ContainSubstring("test-always-exit-bad"))
+	})
+
+	It("podman ps filter should-start-on-boot with --service", func() {
+		SkipIfRemote("--service flag is not supported on remote")
+
+		commands := [][]string{
+			{"create", "--restart", "unless-stopped", "--name", "test-unless-stopped-not-user-stop", ALPINE, "top"},
+			{"create", "--restart", "always", "--name", "test-always-not-user-stop", ALPINE, "top"},
+			{"create", "--restart", "no", "--name", "test-no-restart-not-user-stop", ALPINE, "top"},
+			{"create", "--restart", "on-failure", "--name", "test-onfailure-not-user-stop", ALPINE, "top"},
+			{"start", "test-unless-stopped-not-user-stop"},
+			{"start", "test-always-not-user-stop"},
+			{"start", "test-no-restart-not-user-stop"},
+			{"start", "test-onfailure-not-user-stop"},
+			{"stop", "--service", "test-unless-stopped-not-user-stop"},
+			{"stop", "--service", "test-always-not-user-stop"},
+			{"stop", "--service", "test-no-restart-not-user-stop"},
+			{"stop", "--service", "test-onfailure-not-user-stop"},
+		}
+
+		for _, cmd := range commands {
+			podmanTest.PodmanExitCleanly(cmd...)
+		}
+
+		session := podmanTest.PodmanExitCleanly("ps", "-a", "--filter", "should-start-on-boot=true", "--format", "{{.Names}}")
+		output := session.OutputToString()
+
+		Expect(output).To(ContainSubstring("test-unless-stopped-not-user-stop"))
+		Expect(output).To(ContainSubstring("test-always-not-user-stop"))
+		Expect(output).ToNot(ContainSubstring("test-no-restart-not-user-stop"))
+		Expect(output).ToNot(ContainSubstring("test-onfailure-not-user-stop"))
+
+		session = podmanTest.PodmanExitCleanly("ps", "-a", "--filter", "should-start-on-boot=false", "--format", "{{.Names}}")
+		output = session.OutputToString()
+
+		Expect(output).To(ContainSubstring("test-no-restart-not-user-stop"))
+		Expect(output).To(ContainSubstring("test-onfailure-not-user-stop"))
+		Expect(output).ToNot(ContainSubstring("test-unless-stopped-not-user-stop"))
+		Expect(output).ToNot(ContainSubstring("test-always-not-user-stop"))
+	})
 })

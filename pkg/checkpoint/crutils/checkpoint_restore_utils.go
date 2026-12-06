@@ -10,9 +10,11 @@ import (
 	"path/filepath"
 
 	metadata "github.com/checkpoint-restore/checkpointctl/lib"
-	"github.com/checkpoint-restore/go-criu/v7/stats"
-	"github.com/containers/storage/pkg/archive"
+	"github.com/checkpoint-restore/go-criu/v8/stats"
 	"github.com/opencontainers/selinux/go-selinux/label"
+	"go.podman.io/podman/v6/internal/protectedroot"
+	"go.podman.io/storage/pkg/archive"
+	"go.podman.io/storage/pkg/chrootarchive"
 )
 
 // This file mainly exists to make the checkpoint/restore functions
@@ -34,7 +36,7 @@ func CRImportCheckpointWithoutConfig(destination, input string) error {
 			metadata.SpecDumpFile,
 		},
 	}
-	if err = archive.Untar(archiveFile, destination, options); err != nil {
+	if err = chrootarchive.Untar(archiveFile, destination, options); err != nil {
 		return fmt.Errorf("unpacking of checkpoint archive %s failed: %w", input, err)
 	}
 
@@ -64,7 +66,7 @@ func CRImportCheckpointConfigOnly(destination, input string) error {
 			metadata.CheckpointVolumesDirectory,
 		},
 	}
-	if err = archive.Untar(archiveFile, destination, options); err != nil {
+	if err = chrootarchive.Untar(archiveFile, destination, options); err != nil {
 		return fmt.Errorf("unpacking of checkpoint archive %s failed: %w", input, err)
 	}
 
@@ -73,9 +75,9 @@ func CRImportCheckpointConfigOnly(destination, input string) error {
 
 // CRRemoveDeletedFiles loads the list of deleted files and if
 // it exists deletes all files listed.
-func CRRemoveDeletedFiles(id, baseDirectory, containerRootDirectory string) error {
+func CRRemoveDeletedFiles(id, baseDirectory string, containerRootDirectory protectedroot.PathRoot) error {
 	deletedFiles, _, err := metadata.ReadContainerCheckpointDeletedFiles(baseDirectory)
-	if os.IsNotExist(err) {
+	if errors.Is(err, os.ErrNotExist) {
 		// No files to delete. Just return
 		return nil
 	}
@@ -87,7 +89,11 @@ func CRRemoveDeletedFiles(id, baseDirectory, containerRootDirectory string) erro
 	for _, deleteFile := range deletedFiles {
 		// Using RemoveAll as deletedFiles, which is generated from 'podman diff'
 		// lists completely deleted directories as a single entry: 'D /root'.
-		if err := os.RemoveAll(filepath.Join(containerRootDirectory, deleteFile)); err != nil {
+		path, err := containerRootDirectory.Join(deleteFile)
+		if err != nil {
+			return fmt.Errorf("failed to resolve path %q in container %s: %w", deleteFile, id, err)
+		}
+		if err := os.RemoveAll(path); err != nil {
 			return fmt.Errorf("failed to delete files from container %s during restore: %w", id, err)
 		}
 	}
@@ -97,7 +103,7 @@ func CRRemoveDeletedFiles(id, baseDirectory, containerRootDirectory string) erro
 
 // CRApplyRootFsDiffTar applies the tar archive found in baseDirectory with the
 // root file system changes on top of containerRootDirectory
-func CRApplyRootFsDiffTar(baseDirectory, containerRootDirectory string) error {
+func CRApplyRootFsDiffTar(baseDirectory string, containerRootDirectory protectedroot.PathRoot) error {
 	rootfsDiffPath := filepath.Join(baseDirectory, metadata.RootFsDiffTar)
 	// Only do this if a rootfs-diff.tar actually exists
 	rootfsDiffFile, err := os.Open(rootfsDiffPath)
@@ -109,7 +115,7 @@ func CRApplyRootFsDiffTar(baseDirectory, containerRootDirectory string) error {
 	}
 	defer rootfsDiffFile.Close()
 
-	if err := archive.Untar(rootfsDiffFile, containerRootDirectory, nil); err != nil {
+	if err := chrootarchive.Untar(rootfsDiffFile, containerRootDirectory.PathWithoutProtectionDeferred(), nil); err != nil {
 		return fmt.Errorf("failed to apply root file-system diff file %s: %w", rootfsDiffPath, err)
 	}
 
@@ -122,7 +128,7 @@ func CRApplyRootFsDiffTar(baseDirectory, containerRootDirectory string) error {
 // With these two files it is possible to restore the container file system to the same
 // state it was during checkpointing.
 // Changes to directories (owner, mode) are not handled.
-func CRCreateRootFsDiffTar(changes *[]archive.Change, mountPoint, destination string) (includeFiles []string, err error) {
+func CRCreateRootFsDiffTar(changes *[]archive.Change, mountPoint protectedroot.PathRoot, destination string) (includeFiles []string, err error) {
 	if len(*changes) == 0 {
 		return includeFiles, nil
 	}
@@ -152,14 +158,15 @@ func CRCreateRootFsDiffTar(changes *[]archive.Change, mountPoint, destination st
 	}
 
 	if len(rootfsIncludeFiles) > 0 {
-		rootfsTar, err := archive.TarWithOptions(mountPoint, &archive.TarOptions{
+		rootfsTar, err := chrootarchive.Tar(mountPoint.PathWithoutProtectionDeferred(), &archive.TarOptions{
 			Compression:      archive.Uncompressed,
 			IncludeSourceDir: true,
 			IncludeFiles:     rootfsIncludeFiles,
-		})
+		}, mountPoint.PathWithoutProtectionDeferred())
 		if err != nil {
 			return includeFiles, fmt.Errorf("exporting root file-system diff to %q: %w", rootfsDiffPath, err)
 		}
+		defer rootfsTar.Close()
 		rootfsDiffFile, err := os.Create(rootfsDiffPath)
 		if err != nil {
 			return includeFiles, fmt.Errorf("creating root file-system diff file %q: %w", rootfsDiffPath, err)
@@ -210,6 +217,11 @@ func CRCreateFileWithLabel(directory, fileName, fileLabel string) error {
 // but crun implements all commands just as runc does. What runc does is the
 // official definition of the checkpoint/restore interface.
 func CRRuntimeSupportsCheckpointRestore(runtimePath string) bool {
+	// runsc exits with 128 on any failure, including "checkpoint --help",
+	// so the probe below cannot detect its checkpoint/restore support.
+	if CRRuntimeIsGVisor(runtimePath) {
+		return true
+	}
 	// Check if the runtime implements checkpointing. Currently only
 	// runc's and crun's checkpoint/restore implementation is supported.
 	cmd := exec.Command(runtimePath, "checkpoint", "--help")
@@ -222,14 +234,32 @@ func CRRuntimeSupportsCheckpointRestore(runtimePath string) bool {
 	return false
 }
 
-// CRRuntimeSupportsCheckpointRestore tests if the runtime at 'runtimePath'
+// CRRuntimeIsGVisor returns true if the runtime at 'runtimePath' is gVisor's
+// runsc. runsc implements checkpoint/restore without CRIU and does not
+// support CRIU specific options or statistics.
+func CRRuntimeIsGVisor(runtimePath string) bool {
+	return filepath.Base(runtimePath) == "runsc"
+}
+
+// CRRuntimeSupportsPodCheckpointRestore tests if the runtime at 'runtimePath'
 // supports restoring into existing Pods. The runtime needs to support
 // the CRIU option --lsm-mount-context and the existence of this is checked
 // by this function. In addition it is necessary to at least have CRIU 3.16.
 func CRRuntimeSupportsPodCheckpointRestore(runtimePath string) bool {
 	cmd := exec.Command(runtimePath, "restore", "--lsm-mount-context")
 	out, _ := cmd.CombinedOutput()
-	return bytes.Contains(out, []byte("flag needs an argument"))
+
+	// check for runc
+	if bytes.Contains(out, []byte("flag needs an argument")) {
+		return true
+	}
+
+	// check for crun
+	if bytes.Contains(out, []byte("requires an argument")) {
+		return true
+	}
+
+	return false
 }
 
 // CRGetRuntimeFromArchive extracts the checkpoint metadata from the

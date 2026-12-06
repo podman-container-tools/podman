@@ -1,4 +1,4 @@
-//go:build !remote
+//go:build !remote && (linux || freebsd)
 
 package libpod
 
@@ -9,16 +9,22 @@ import (
 	"testing"
 	"time"
 
-	"github.com/containers/common/libnetwork/types"
-	"github.com/containers/common/pkg/config"
-	"github.com/containers/podman/v4/libpod/define"
-	"github.com/containers/podman/v4/libpod/lock"
 	"github.com/opencontainers/runtime-tools/generate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.podman.io/common/libnetwork/types"
+	"go.podman.io/common/pkg/config"
+	"go.podman.io/podman/v6/internal/protectedroot"
+	"go.podman.io/podman/v6/libpod/define"
+	"go.podman.io/podman/v6/libpod/lock"
 )
 
 func getTestContainer(id, name string, manager lock.Manager) (*Container, error) {
+	mountpoint, err := protectedroot.NewPathRoot("/does/not/exist/tmp/" + id)
+	if err != nil {
+		return nil, err
+	}
+
 	ctr := &Container{
 		config: &ContainerConfig{
 			ID:   id,
@@ -66,7 +72,7 @@ func getTestContainer(id, name string, manager lock.Manager) (*Container, error)
 			ConfigPath: "/does/not/exist/specs/" + id,
 			RunDir:     "/does/not/exist/tmp/",
 			Mounted:    true,
-			Mountpoint: "/does/not/exist/tmp/" + id,
+			Mountpoint: &mountpoint,
 			PID:        1234,
 			ExecSessions: map[string]*ExecSession{
 				"abcd": {

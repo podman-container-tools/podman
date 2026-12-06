@@ -8,14 +8,14 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/containers/common/pkg/completion"
-	"github.com/containers/common/pkg/config"
-	"github.com/containers/common/pkg/ssh"
-	"github.com/containers/podman/v4/cmd/podman/common"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/cmd/podman/system"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
+	"go.podman.io/common/pkg/completion"
+	"go.podman.io/common/pkg/config"
+	"go.podman.io/common/pkg/ssh"
+	"go.podman.io/podman/v6/cmd/podman/common"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/cmd/podman/system"
 )
 
 var (
@@ -27,16 +27,16 @@ var (
   "destination" is one of the form:
     [user@]hostname (will default to ssh)
     ssh://[user@]hostname[:port][/path] (will obtain socket path from service, if not given.)
-    tcp://hostname:port (not secured)
+    tcp://hostname:port (not secured without TLS enabled)
     unix://path (absolute path required)
 `,
 		RunE:              add,
 		ValidArgsFunction: completion.AutocompleteNone,
 		Example: `podman system connection add laptop server.fubar.com
-  podman system connection add --identity ~/.ssh/dev_rsa testing ssh://root@server.fubar.com:2222
-  podman system connection add --identity ~/.ssh/dev_rsa --port 22 production root@server.fubar.com
-  podman system connection add debug tcp://localhost:8080
-  `,
+podman system connection add --identity ~/.ssh/dev_rsa testing ssh://root@server.fubar.com:2222
+podman system connection add --identity ~/.ssh/dev_rsa --port 22 production root@server.fubar.com
+podman system connection add debug tcp://localhost:8080
+podman system connection add production-tls --tls-ca=ca.crt --tls-cert=tls.crt --tls-key=tls.key tcp://localhost:8080`,
 	}
 
 	createCmd = &cobra.Command{
@@ -51,11 +51,14 @@ var (
 	dockerPath string
 
 	cOpts = struct {
-		Identity string
-		Port     int
-		UDSPath  string
-		Default  bool
-		Farm     string
+		Identity    string
+		Port        int
+		UDSPath     string
+		Default     bool
+		Farm        string
+		TLSCertFile string
+		TLSKeyFile  string
+		TLSCAFile   string
 	}{}
 )
 
@@ -73,6 +76,18 @@ func init() {
 	identityFlagName := "identity"
 	flags.StringVar(&cOpts.Identity, identityFlagName, "", "path to SSH identity file")
 	_ = addCmd.RegisterFlagCompletionFunc(identityFlagName, completion.AutocompleteDefault)
+
+	tlsCertFileFlagName := "tls-cert"
+	flags.StringVar(&cOpts.TLSCertFile, tlsCertFileFlagName, "", "path to TLS client certificate PEM file")
+	_ = addCmd.RegisterFlagCompletionFunc(tlsCertFileFlagName, completion.AutocompleteDefault)
+
+	tlsKeyFileFlagName := "tls-key"
+	flags.StringVar(&cOpts.TLSKeyFile, tlsKeyFileFlagName, "", "path to TLS client certificate private key PEM file")
+	_ = addCmd.RegisterFlagCompletionFunc(tlsKeyFileFlagName, completion.AutocompleteDefault)
+
+	tlsCAFileFlagName := "tls-ca"
+	flags.StringVar(&cOpts.TLSCAFile, tlsCAFileFlagName, "", "path to TLS certificate Authority PEM file")
+	_ = addCmd.RegisterFlagCompletionFunc(tlsCAFileFlagName, completion.AutocompleteDefault)
 
 	socketPathFlagName := "socket-path"
 	flags.StringVar(&cOpts.UDSPath, socketPathFlagName, "", "path to podman socket on remote host. (default '/run/podman/podman.sock' or '/run/user/{uid}/podman/podman.sock)")
@@ -139,6 +154,17 @@ func add(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("invalid ssh mode")
 	}
 
+	if uri.Scheme != "tcp" {
+		if cmd.Flags().Changed("tls-cert") {
+			return fmt.Errorf("--tls-cert option not supported for %s scheme", uri.Scheme)
+		}
+		if cmd.Flags().Changed("tls-key") {
+			return fmt.Errorf("--tls-key option not supported for %s scheme", uri.Scheme)
+		}
+		if cmd.Flags().Changed("tls-ca") {
+			return fmt.Errorf("--tls-ca option not supported for %s scheme", uri.Scheme)
+		}
+	}
 	switch uri.Scheme {
 	case "ssh":
 		return ssh.Create(entities, sshMode)
@@ -146,7 +172,6 @@ func add(cmd *cobra.Command, args []string) error {
 		if cmd.Flags().Changed("identity") {
 			return errors.New("--identity option not supported for unix scheme")
 		}
-
 		if cmd.Flags().Changed("socket-path") {
 			uri.Path = cmd.Flag("socket-path").Value.String()
 		}
@@ -169,6 +194,9 @@ func add(cmd *cobra.Command, args []string) error {
 		if cmd.Flags().Changed("identity") {
 			return errors.New("--identity option not supported for tcp scheme")
 		}
+		if cmd.Flags().Changed("tls-cert") != cmd.Flags().Changed("tls-key") {
+			return errors.New("--tls-cert and --tls-key options must be both provided if one is provided")
+		}
 		if uri.Port() == "" {
 			return errors.New("tcp scheme requires a port either via --port or in destination URL")
 		}
@@ -176,52 +204,45 @@ func add(cmd *cobra.Command, args []string) error {
 		logrus.Warnf("%q unknown scheme, no validation provided", uri.Scheme)
 	}
 
-	cfg, err := config.ReadCustomConfig()
-	if err != nil {
-		return err
-	}
-
-	if cmd.Flags().Changed("default") {
-		if cOpts.Default {
-			cfg.Engine.ActiveService = args[0]
-		}
-	}
-
 	dst := config.Destination{
-		URI: uri.String(),
+		URI:      uri.String(),
+		Identity: cOpts.Identity,
+		TLSCert:  cOpts.TLSCertFile,
+		TLSKey:   cOpts.TLSKeyFile,
+		TLSCA:    cOpts.TLSCAFile,
 	}
 
-	if cmd.Flags().Changed("identity") {
-		dst.Identity = cOpts.Identity
-	}
-
-	if cfg.Engine.ServiceDestinations == nil {
-		cfg.Engine.ServiceDestinations = map[string]config.Destination{
-			args[0]: dst,
+	connection := args[0]
+	return config.EditConnectionConfig(func(cfg *config.ConnectionsFile) error {
+		if cOpts.Default {
+			cfg.Connection.Default = connection
 		}
-		cfg.Engine.ActiveService = args[0]
-	} else {
-		cfg.Engine.ServiceDestinations[args[0]] = dst
-	}
 
-	if cOpts.Farm != "" {
-		if cfg.Farms.List == nil {
-			cfg.Farms.List = map[string][]string{
-				cOpts.Farm: {args[0]},
+		if cfg.Connection.Connections == nil {
+			cfg.Connection.Connections = map[string]config.Destination{
+				connection: dst,
 			}
-			cfg.Farms.Default = cOpts.Farm
+			cfg.Connection.Default = connection
 		} else {
-			if val, ok := cfg.Farms.List[cOpts.Farm]; ok {
-				cfg.Farms.List[cOpts.Farm] = append(val, args[0])
+			cfg.Connection.Connections[connection] = dst
+		}
+
+		// Create or update an existing farm with the connection being added
+		if cOpts.Farm != "" {
+			if len(cfg.Farm.List) == 0 {
+				cfg.Farm.Default = cOpts.Farm
+			}
+			if val, ok := cfg.Farm.List[cOpts.Farm]; ok {
+				cfg.Farm.List[cOpts.Farm] = append(val, connection)
 			} else {
-				cfg.Farms.List[cOpts.Farm] = []string{args[0]}
+				cfg.Farm.List[cOpts.Farm] = []string{connection}
 			}
 		}
-	}
-	return cfg.Write()
+		return nil
+	})
 }
 
-func create(cmd *cobra.Command, args []string) error {
+func create(_ *cobra.Command, args []string) error {
 	dest, err := translateDest(dockerPath)
 	if err != nil {
 		return err
@@ -237,24 +258,21 @@ func create(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	cfg, err := config.ReadCustomConfig()
-	if err != nil {
-		return err
-	}
-
 	dst := config.Destination{
 		URI: uri.String(),
 	}
 
-	if cfg.Engine.ServiceDestinations == nil {
-		cfg.Engine.ServiceDestinations = map[string]config.Destination{
-			args[0]: dst,
+	return config.EditConnectionConfig(func(cfg *config.ConnectionsFile) error {
+		if cfg.Connection.Connections == nil {
+			cfg.Connection.Connections = map[string]config.Destination{
+				args[0]: dst,
+			}
+			cfg.Connection.Default = args[0]
+		} else {
+			cfg.Connection.Connections[args[0]] = dst
 		}
-		cfg.Engine.ActiveService = args[0]
-	} else {
-		cfg.Engine.ServiceDestinations[args[0]] = dst
-	}
-	return cfg.Write()
+		return nil
+	})
 }
 
 func translateDest(path string) (string, error) {

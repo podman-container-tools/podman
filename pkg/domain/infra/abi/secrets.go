@@ -1,3 +1,5 @@
+//go:build !remote && (linux || freebsd)
+
 package abi
 
 import (
@@ -8,13 +10,22 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/containers/common/pkg/secrets"
-	"github.com/containers/podman/v4/pkg/domain/entities"
-	"github.com/containers/podman/v4/pkg/domain/utils"
+	"go.podman.io/common/pkg/secrets"
+	"go.podman.io/podman/v6/libpod/events"
+	"go.podman.io/podman/v6/pkg/domain/entities"
+	"go.podman.io/podman/v6/pkg/domain/utils"
 )
 
-func (ic *ContainerEngine) SecretCreate(ctx context.Context, name string, reader io.Reader, options entities.SecretCreateOptions) (*entities.SecretCreateReport, error) {
-	data, _ := io.ReadAll(reader)
+// maxSecretData is the size at which the secrets manager rejects secret data
+// (maxSecretSize in go.podman.io/common/pkg/secrets).
+const maxSecretData = 512000
+
+func (ic *ContainerEngine) SecretCreate(_ context.Context, name string, reader io.Reader, options entities.SecretCreateOptions) (*entities.SecretCreateReport, error) {
+	// Read at most maxSecretData bytes, because data of size >= maxSecretData fails in the secrets manager.
+	data, err := io.ReadAll(io.LimitReader(reader, maxSecretData))
+	if err != nil {
+		return nil, err
+	}
 	secretsPath := ic.Libpod.GetSecretsStorageDir()
 	manager, err := ic.Libpod.SecretsManager()
 	if err != nil {
@@ -30,7 +41,7 @@ func (ic *ContainerEngine) SecretCreate(ctx context.Context, name string, reader
 	if options.Driver == "" {
 		options.Driver = cfg.Secrets.Driver
 	}
-	if len(options.DriverOpts) == 0 {
+	if len(options.DriverOpts) == 0 && options.Driver == cfg.Secrets.Driver {
 		options.DriverOpts = cfg.Secrets.Opts
 	}
 	if options.DriverOpts == nil {
@@ -44,9 +55,10 @@ func (ic *ContainerEngine) SecretCreate(ctx context.Context, name string, reader
 	}
 
 	storeOpts := secrets.StoreOptions{
-		DriverOpts: options.DriverOpts,
-		Labels:     options.Labels,
-		Replace:    options.Replace,
+		DriverOpts:     options.DriverOpts,
+		Labels:         options.Labels,
+		Replace:        options.Replace,
+		IgnoreIfExists: options.Ignore,
 	}
 
 	secretID, err := manager.Store(name, data, options.Driver, storeOpts)
@@ -54,12 +66,14 @@ func (ic *ContainerEngine) SecretCreate(ctx context.Context, name string, reader
 		return nil, err
 	}
 
+	ic.Libpod.NewSecretEvent(events.Create, secretID)
+
 	return &entities.SecretCreateReport{
 		ID: secretID,
 	}, nil
 }
 
-func (ic *ContainerEngine) SecretInspect(ctx context.Context, nameOrIDs []string, options entities.SecretInspectOptions) ([]*entities.SecretInfoReport, []error, error) {
+func (ic *ContainerEngine) SecretInspect(_ context.Context, nameOrIDs []string, options entities.SecretInspectOptions) ([]*entities.SecretInfoReport, []error, error) {
 	var (
 		secret *secrets.Secret
 		data   []byte
@@ -90,27 +104,13 @@ func (ic *ContainerEngine) SecretInspect(ctx context.Context, nameOrIDs []string
 		if secret.UpdatedAt.IsZero() {
 			secret.UpdatedAt = secret.CreatedAt
 		}
-		report := &entities.SecretInfoReport{
-			ID:        secret.ID,
-			CreatedAt: secret.CreatedAt,
-			UpdatedAt: secret.UpdatedAt,
-			Spec: entities.SecretSpec{
-				Name: secret.Name,
-				Driver: entities.SecretDriverSpec{
-					Name:    secret.Driver,
-					Options: secret.DriverOptions,
-				},
-				Labels: secret.Labels,
-			},
-			SecretData: string(data),
-		}
-		reports = append(reports, report)
+		reports = append(reports, secretToReportWithData(*secret, string(data)))
 	}
 
 	return reports, errs, nil
 }
 
-func (ic *ContainerEngine) SecretList(ctx context.Context, opts entities.SecretListRequest) ([]*entities.SecretInfoReport, error) {
+func (ic *ContainerEngine) SecretList(_ context.Context, opts entities.SecretListRequest) ([]*entities.SecretInfoReport, error) {
 	manager, err := ic.Libpod.SecretsManager()
 	if err != nil {
 		return nil, err
@@ -126,25 +126,13 @@ func (ic *ContainerEngine) SecretList(ctx context.Context, opts entities.SecretL
 			return nil, err
 		}
 		if result {
-			reportItem := entities.SecretInfoReport{
-				ID:        secret.ID,
-				CreatedAt: secret.CreatedAt,
-				UpdatedAt: secret.CreatedAt,
-				Spec: entities.SecretSpec{
-					Name: secret.Name,
-					Driver: entities.SecretDriverSpec{
-						Name:    secret.Driver,
-						Options: secret.DriverOptions,
-					},
-				},
-			}
-			report = append(report, &reportItem)
+			report = append(report, secretToReport(secret))
 		}
 	}
 	return report, nil
 }
 
-func (ic *ContainerEngine) SecretRm(ctx context.Context, nameOrIDs []string, options entities.SecretRmOptions) ([]*entities.SecretRmReport, error) {
+func (ic *ContainerEngine) SecretRm(_ context.Context, nameOrIDs []string, options entities.SecretRmOptions) ([]*entities.SecretRmReport, error) {
 	var (
 		err      error
 		toRemove []string
@@ -170,12 +158,15 @@ func (ic *ContainerEngine) SecretRm(ctx context.Context, nameOrIDs []string, opt
 			continue
 		}
 		reports = append(reports, &entities.SecretRmReport{Err: err, ID: deletedID})
+		if err == nil {
+			ic.Libpod.NewSecretEvent(events.Remove, deletedID)
+		}
 	}
 
 	return reports, nil
 }
 
-func (ic *ContainerEngine) SecretExists(ctx context.Context, nameOrID string) (*entities.BoolReport, error) {
+func (ic *ContainerEngine) SecretExists(_ context.Context, nameOrID string) (*entities.BoolReport, error) {
 	manager, err := ic.Libpod.SecretsManager()
 	if err != nil {
 		return nil, err
@@ -187,4 +178,25 @@ func (ic *ContainerEngine) SecretExists(ctx context.Context, nameOrID string) (*
 	}
 
 	return &entities.BoolReport{Value: secret != nil}, nil
+}
+
+func secretToReport(secret secrets.Secret) *entities.SecretInfoReport {
+	return secretToReportWithData(secret, "")
+}
+
+func secretToReportWithData(secret secrets.Secret, data string) *entities.SecretInfoReport {
+	return &entities.SecretInfoReport{
+		ID:        secret.ID,
+		CreatedAt: secret.CreatedAt,
+		UpdatedAt: secret.UpdatedAt,
+		Spec: entities.SecretSpec{
+			Name: secret.Name,
+			Driver: entities.SecretDriverSpec{
+				Name:    secret.Driver,
+				Options: secret.DriverOptions,
+			},
+			Labels: secret.Labels,
+		},
+		SecretData: data,
+	}
 }

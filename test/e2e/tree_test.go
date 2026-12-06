@@ -1,13 +1,14 @@
+//go:build linux || freebsd
+
 package integration
 
 import (
-	. "github.com/containers/podman/v4/test/utils"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	. "go.podman.io/podman/v6/test/utils"
 )
 
 var _ = Describe("Podman image tree", func() {
-
 	BeforeEach(func() {
 		podmanTest.AddImageToRWStore(BB)
 	})

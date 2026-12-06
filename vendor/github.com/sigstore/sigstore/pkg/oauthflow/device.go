@@ -32,12 +32,14 @@ import (
 
 const (
 	// SigstoreDeviceURL specifies the Device Code endpoint for the public good Sigstore service
-	/* #nosec */
+	//
 	// Deprecated: this constant (while correct) should not be used
+	/* #nosec */
 	SigstoreDeviceURL = "https://oauth2.sigstore.dev/auth/device/code"
 	// SigstoreTokenURL specifies the Token endpoint for the public good Sigstore service
-	/* #nosec */
+	//
 	// Deprecated: this constant (while correct) should not be used
+	/* #nosec */
 	SigstoreTokenURL = "https://oauth2.sigstore.dev/auth/device/token"
 )
 
@@ -64,6 +66,7 @@ type DeviceFlowTokenGetter struct {
 }
 
 // NewDeviceFlowTokenGetter creates a new DeviceFlowTokenGetter that retrieves an OIDC Identity Token using a Device Code Grant
+//
 // Deprecated: NewDeviceFlowTokenGetter is deprecated; use NewDeviceFlowTokenGetterForIssuer() instead
 func NewDeviceFlowTokenGetter(issuer, codeURL, _ string) *DeviceFlowTokenGetter {
 	return &DeviceFlowTokenGetter{
@@ -124,6 +127,13 @@ func (d *DeviceFlowTokenGetter) deviceFlow(p *oidc.Provider, clientID, redirectU
 	if err := json.Unmarshal(b, &parsed); err != nil {
 		return "", err
 	}
+	// RFC 8628 section 3.2: interval is OPTIONAL and defaults to 5 seconds when
+	// the authorization server omits it. Without this default a missing interval
+	// leaves parsed.Interval at 0, so the authorization_pending case below sleeps
+	// for zero seconds and busy-loops the token endpoint.
+	if parsed.Interval <= 0 {
+		parsed.Interval = 5
+	}
 	uri := parsed.VerificationURIComplete
 	if uri == "" {
 		uri = parsed.VerificationURI
@@ -135,8 +145,9 @@ func (d *DeviceFlowTokenGetter) deviceFlow(p *oidc.Provider, clientID, redirectU
 		// Some providers use a secret here, we don't need for sigstore oauth one so leave it off.
 		data := url.Values{
 			"grant_type":    []string{"urn:ietf:params:oauth:grant-type:device_code"},
+			"client_id":     []string{clientID},
 			"device_code":   []string{parsed.DeviceCode},
-			"scope":         []string{"openid", "email"},
+			"scope":         []string{"openid email"},
 			"code_verifier": []string{pkce.Value},
 		}
 

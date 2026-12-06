@@ -6,11 +6,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/containers/podman/v4/pkg/bindings"
-	"github.com/containers/podman/v4/pkg/bindings/secrets"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/onsi/gomega/gexec"
+	"go.podman.io/podman/v6/pkg/bindings"
+	"go.podman.io/podman/v6/pkg/bindings/secrets"
 )
 
 var _ = Describe("Podman secrets", func() {
@@ -26,12 +26,11 @@ var _ = Describe("Podman secrets", func() {
 		bt.RestoreImagesFromCache()
 		s = bt.startAPIService()
 		time.Sleep(1 * time.Second)
-		connText, err = bindings.NewConnection(context.Background(), bt.sock)
+		connText, err = bindings.NewConnection(context.Background(), bt.sock) //nolint:fatcontext
 		Expect(err).ToNot(HaveOccurred())
 	})
 
 	AfterEach(func() {
-
 		s.Kill()
 		bt.cleanup()
 	})
@@ -129,5 +128,4 @@ var _ = Describe("Podman secrets", func() {
 		code, _ := bindings.CheckResponseCode(err)
 		Expect(code).To(BeNumerically("==", http.StatusNotFound))
 	})
-
 })

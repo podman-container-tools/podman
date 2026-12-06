@@ -3,7 +3,7 @@ package entities
 import (
 	"net"
 
-	entitiesTypes "github.com/containers/podman/v4/pkg/domain/entities/types"
+	entitiesTypes "go.podman.io/podman/v6/pkg/domain/entities/types"
 )
 
 // NetworkListOptions describes options for listing networks in cli
@@ -26,6 +26,7 @@ type NetworkReloadReport = entitiesTypes.NetworkReloadReport
 // NetworkRmOptions describes options for removing networks
 type NetworkRmOptions struct {
 	Force   bool
+	Ignore  bool
 	Timeout *uint
 }
 
@@ -39,7 +40,6 @@ type NetworkCreateOptions struct {
 	Gateways          []net.IP
 	Internal          bool
 	Labels            map[string]string
-	MacVLAN           string
 	NetworkDNSServers []string
 	Ranges            []string
 	Subnets           []string
@@ -75,10 +75,14 @@ type NetworkConnectOptions = entitiesTypes.NetworkConnectOptions
 
 // NetworkPruneReport containers the name of network and an error
 // associated in its pruning (removal)
-// swagger:model NetworkPruneReport
 type NetworkPruneReport = entitiesTypes.NetworkPruneReport
 
 // NetworkPruneOptions describes options for pruning unused networks
 type NetworkPruneOptions struct {
 	Filters map[string][]string
 }
+
+type (
+	NetworkInspectReport = entitiesTypes.NetworkInspectReport
+	NetworkContainerInfo = entitiesTypes.NetworkContainerInfo
+)

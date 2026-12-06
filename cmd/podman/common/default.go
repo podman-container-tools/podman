@@ -1,10 +1,8 @@
 package common
 
 import (
-	"github.com/containers/podman/v4/cmd/podman/registry"
+	"go.podman.io/podman/v6/cmd/podman/registry"
 )
 
-var (
-	// Pull in configured json library
-	json = registry.JSONLibrary()
-)
+// Pull in configured json library
+var json = registry.JSONLibrary()

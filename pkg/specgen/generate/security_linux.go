@@ -4,39 +4,39 @@ package generate
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
-	"github.com/containers/common/libimage"
-	"github.com/containers/common/pkg/apparmor"
-	"github.com/containers/common/pkg/capabilities"
-	"github.com/containers/common/pkg/config"
-	"github.com/containers/podman/v4/libpod"
-	"github.com/containers/podman/v4/libpod/define"
-	"github.com/containers/podman/v4/pkg/specgen"
-	"github.com/containers/podman/v4/pkg/util"
 	"github.com/opencontainers/runtime-tools/generate"
-	"github.com/opencontainers/selinux/go-selinux/label"
+	"github.com/opencontainers/selinux/go-selinux"
 	"github.com/sirupsen/logrus"
-	"golang.org/x/exp/slices"
+	"go.podman.io/common/libimage"
+	"go.podman.io/common/pkg/apparmor"
+	"go.podman.io/common/pkg/capabilities"
+	"go.podman.io/common/pkg/config"
+	"go.podman.io/podman/v6/libpod"
+	"go.podman.io/podman/v6/libpod/define"
+	"go.podman.io/podman/v6/pkg/specgen"
+	"go.podman.io/podman/v6/pkg/util"
 )
 
 // setLabelOpts sets the label options of the SecurityConfig according to the
 // input.
 func setLabelOpts(s *specgen.SpecGenerator, runtime *libpod.Runtime, pidConfig specgen.Namespace, ipcConfig specgen.Namespace) error {
-	if !runtime.EnableLabeling() || s.Privileged {
-		s.SelinuxOpts = label.DisableSecOpt()
+	if !runtime.EnableLabeling() || s.IsPrivileged() {
+		s.SelinuxOpts = selinux.DisableSecOpt()
 		return nil
 	}
 
 	var labelOpts []string
 	if pidConfig.IsHost() {
-		labelOpts = append(labelOpts, label.DisableSecOpt()...)
+		labelOpts = append(labelOpts, selinux.DisableSecOpt()...)
 	} else if pidConfig.IsContainer() {
 		ctr, err := runtime.LookupContainer(pidConfig.Value)
 		if err != nil {
 			return fmt.Errorf("container %q not found: %w", pidConfig.Value, err)
 		}
-		secopts, err := label.DupSecOpt(ctr.ProcessLabel())
+		secopts, err := selinux.DupSecOpt(ctr.ProcessLabel())
 		if err != nil {
 			return fmt.Errorf("failed to duplicate label %q : %w", ctr.ProcessLabel(), err)
 		}
@@ -44,13 +44,13 @@ func setLabelOpts(s *specgen.SpecGenerator, runtime *libpod.Runtime, pidConfig s
 	}
 
 	if ipcConfig.IsHost() {
-		labelOpts = append(labelOpts, label.DisableSecOpt()...)
+		labelOpts = append(labelOpts, selinux.DisableSecOpt()...)
 	} else if ipcConfig.IsContainer() {
 		ctr, err := runtime.LookupContainer(ipcConfig.Value)
 		if err != nil {
 			return fmt.Errorf("container %q not found: %w", ipcConfig.Value, err)
 		}
-		secopts, err := label.DupSecOpt(ctr.ProcessLabel())
+		secopts, err := selinux.DupSecOpt(ctr.ProcessLabel())
 		if err != nil {
 			return fmt.Errorf("failed to duplicate label %q : %w", ctr.ProcessLabel(), err)
 		}
@@ -70,7 +70,7 @@ func setupApparmor(s *specgen.SpecGenerator, rtc *config.Config, g *generate.Gen
 		return nil
 	}
 	// If privileged and caller did not specify apparmor profiles return
-	if s.Privileged && !hasProfile {
+	if s.IsPrivileged() && !hasProfile {
 		return nil
 	}
 	if !hasProfile {
@@ -90,7 +90,7 @@ func securityConfigureGenerator(s *specgen.SpecGenerator, g *generate.Generator,
 	)
 	// HANDLE CAPABILITIES
 	// NOTE: Must happen before SECCOMP
-	if s.Privileged {
+	if s.IsPrivileged() {
 		g.SetupPrivileged(true)
 		caplist, err = capabilities.BoundingSet()
 		if err != nil {
@@ -105,7 +105,7 @@ func securityConfigureGenerator(s *specgen.SpecGenerator, g *generate.Generator,
 		if err != nil {
 			return err
 		}
-		boundingCaps := make(map[string]interface{})
+		boundingCaps := make(map[string]any)
 		for _, b := range boundingSet {
 			boundingCaps[b] = b
 		}
@@ -127,9 +127,9 @@ func securityConfigureGenerator(s *specgen.SpecGenerator, g *generate.Generator,
 				capsRequiredRequested = strings.Split(val, ",")
 			}
 		}
-		if !s.Privileged && len(capsRequiredRequested) == 1 && capsRequiredRequested[0] == "" {
+		if !s.IsPrivileged() && len(capsRequiredRequested) == 1 && capsRequiredRequested[0] == "" {
 			caplist = []string{}
-		} else if !s.Privileged && len(capsRequiredRequested) > 0 {
+		} else if !s.IsPrivileged() && len(capsRequiredRequested) > 0 {
 			// Pass capRequiredRequested in CapAdd field to normalize capabilities names
 			capsRequired, err := capabilities.MergeCapabilities(nil, capsRequiredRequested, nil)
 			if err != nil {
@@ -157,7 +157,7 @@ func securityConfigureGenerator(s *specgen.SpecGenerator, g *generate.Generator,
 	configSpec.Process.Capabilities.Inheritable = []string{}
 	configSpec.Process.Capabilities.Bounding = caplist
 
-	user := strings.Split(s.User, ":")[0]
+	user, _, _ := strings.Cut(s.User, ":")
 
 	if (user == "" && s.UserNS.NSMode != specgen.KeepID) || user == "root" || user == "0" {
 		configSpec.Process.Capabilities.Effective = caplist
@@ -171,7 +171,7 @@ func securityConfigureGenerator(s *specgen.SpecGenerator, g *generate.Generator,
 		if err != nil {
 			return err
 		}
-		boundingCaps := make(map[string]interface{})
+		boundingCaps := make(map[string]any)
 		for _, b := range boundingSet {
 			boundingCaps[b] = b
 		}
@@ -192,7 +192,9 @@ func securityConfigureGenerator(s *specgen.SpecGenerator, g *generate.Generator,
 		}
 	}
 
-	g.SetProcessNoNewPrivileges(s.NoNewPrivileges)
+	if s.NoNewPrivileges != nil {
+		g.SetProcessNoNewPrivileges(*s.NoNewPrivileges)
+	}
 
 	if err := setupApparmor(s, rtc, g); err != nil {
 		return err
@@ -209,11 +211,13 @@ func securityConfigureGenerator(s *specgen.SpecGenerator, g *generate.Generator,
 
 	// Clear default Seccomp profile from Generator for unconfined containers
 	// and privileged containers which do not specify a seccomp profile.
-	if s.SeccompProfilePath == "unconfined" || (s.Privileged && (s.SeccompProfilePath == "" || s.SeccompProfilePath == config.SeccompOverridePath || s.SeccompProfilePath == config.SeccompDefaultPath)) {
+	if s.SeccompProfilePath == "unconfined" || (s.IsPrivileged() && s.SeccompProfile == "" && (s.SeccompProfilePath == "" || s.SeccompProfilePath == config.SeccompOverridePath || s.SeccompProfilePath == config.SeccompDefaultPath)) {
 		configSpec.Linux.Seccomp = nil
 	}
 
-	g.SetRootReadonly(s.ReadOnlyFilesystem)
+	if s.ReadOnlyFilesystem != nil {
+		g.SetRootReadonly(*s.ReadOnlyFilesystem)
+	}
 
 	noUseIPC := s.IpcNS.NSMode == specgen.FromContainer || s.IpcNS.NSMode == specgen.FromPod || s.IpcNS.NSMode == specgen.Host
 	noUseNet := s.NetNS.NSMode == specgen.FromContainer || s.NetNS.NSMode == specgen.FromPod || s.NetNS.NSMode == specgen.Host

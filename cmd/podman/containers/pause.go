@@ -1,18 +1,17 @@
 package containers
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"strings"
 
-	"github.com/containers/common/pkg/completion"
-	"github.com/containers/podman/v4/cmd/podman/common"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/cmd/podman/utils"
-	"github.com/containers/podman/v4/cmd/podman/validate"
-	"github.com/containers/podman/v4/pkg/domain/entities"
 	"github.com/spf13/cobra"
+	"go.podman.io/common/pkg/completion"
+	"go.podman.io/podman/v6/cmd/podman/common"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/cmd/podman/utils"
+	"go.podman.io/podman/v6/cmd/podman/validate"
+	"go.podman.io/podman/v6/pkg/domain/entities"
 )
 
 var (
@@ -27,8 +26,8 @@ var (
 		},
 		ValidArgsFunction: common.AutocompleteContainersRunning,
 		Example: `podman pause mywebserver
-  podman pause 860a4b23
-  podman pause --all`,
+podman pause 860a4b23
+podman pause --all`,
 	}
 
 	containerPauseCommand = &cobra.Command{
@@ -41,8 +40,8 @@ var (
 		},
 		ValidArgsFunction: pauseCommand.ValidArgsFunction,
 		Example: `podman container pause mywebserver
-  podman container pause 860a4b23
-  podman container pause --all`,
+podman container pause 860a4b23
+podman container pause --all`,
 	}
 )
 
@@ -65,10 +64,6 @@ func pauseFlags(cmd *cobra.Command) {
 	filterFlagName := "filter"
 	flags.StringArrayVarP(&filters, filterFlagName, "f", []string{}, "Filter output based on conditions given")
 	_ = cmd.RegisterFlagCompletionFunc(filterFlagName, common.AutocompletePsFilters)
-
-	if registry.IsRemote() {
-		_ = flags.MarkHidden("cidfile")
-	}
 }
 
 func init() {
@@ -87,9 +82,7 @@ func init() {
 }
 
 func pause(cmd *cobra.Command, args []string) error {
-	var (
-		errs utils.OutputErrors
-	)
+	var errs utils.OutputErrors
 	args = utils.RemoveSlash(args)
 
 	for _, cidFile := range pauseCidFiles {
@@ -97,7 +90,7 @@ func pause(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return fmt.Errorf("reading CIDFile: %w", err)
 		}
-		id := strings.Split(string(content), "\n")[0]
+		id, _, _ := strings.Cut(string(content), "\n")
 		args = append(args, id)
 	}
 
@@ -109,7 +102,7 @@ func pause(cmd *cobra.Command, args []string) error {
 		pauseOpts.Filters[fname] = append(pauseOpts.Filters[fname], filter)
 	}
 
-	responses, err := registry.ContainerEngine().ContainerPause(context.Background(), args, pauseOpts)
+	responses, err := registry.ContainerEngine().ContainerPause(cmd.Context(), args, pauseOpts)
 	if err != nil {
 		return err
 	}

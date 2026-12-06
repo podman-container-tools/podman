@@ -1,8 +1,8 @@
 package entities
 
 import (
-	"github.com/containers/podman/v4/pkg/domain/entities/types"
-	"github.com/containers/podman/v4/pkg/errorhandling"
+	"go.podman.io/podman/v6/pkg/domain/entities/types"
+	"go.podman.io/podman/v6/pkg/errorhandling"
 )
 
 type SecretCreateReport = types.SecretCreateReport
@@ -12,6 +12,7 @@ type SecretCreateOptions struct {
 	DriverOpts map[string]string
 	Labels     map[string]string
 	Replace    bool
+	Ignore     bool
 }
 
 type SecretInspectOptions struct {
@@ -45,7 +46,7 @@ type SecretDriverSpec = types.SecretDriverSpec
 type SecretCreateRequest struct {
 	// User-defined name of the secret.
 	Name string
-	// Base64-url-safe-encoded (RFC 4648) data to store as secret.
+	// Base64-encoded (RFC 4648 section 4) data to store as secret.
 	Data string
 	// Driver represents a driver (default "file")
 	Driver SecretDriverSpec

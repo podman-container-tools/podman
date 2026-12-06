@@ -1,15 +1,129 @@
+//go:build linux
+
 package main
 
 import (
+	"fmt"
+	"io"
 	"os"
-	"os/user"
-	"path"
 	"path/filepath"
 	"testing"
 
-	"github.com/containers/podman/v4/pkg/systemd/quadlet"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.podman.io/podman/v6/pkg/systemd/parser"
 )
+
+func TestLogfWritesToStderrWhenKmsgUnavailable(t *testing.T) {
+	restoreLogGlobals(t)
+	noKmsg = true
+	kmsgFile = nil
+	dryRunFlag = false
+
+	stderr := captureStderr(t, func() {
+		Logf("kmsg unavailable")
+	})
+
+	assert.Equal(t, expectedLogLine("kmsg unavailable")+"\n", stderr)
+}
+
+func TestLogfWritesToStderrWhenKmsgSucceeds(t *testing.T) {
+	restoreLogGlobals(t)
+	noKmsg = false
+	dryRunFlag = false
+
+	tmpFile, err := os.CreateTemp(t.TempDir(), "kmsg")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		tmpFile.Close()
+	})
+	kmsgFile = tmpFile
+
+	stderr := captureStderr(t, func() {
+		Logf("kmsg succeeds")
+	})
+
+	line := expectedLogLine("kmsg succeeds")
+	assert.Equal(t, line+"\n", stderr)
+
+	_, err = tmpFile.Seek(0, io.SeekStart)
+	require.NoError(t, err)
+	kmsg, err := io.ReadAll(tmpFile)
+	require.NoError(t, err)
+	assert.Equal(t, line, string(kmsg))
+}
+
+func TestLogfWritesToStderrInDryRun(t *testing.T) {
+	restoreLogGlobals(t)
+	noKmsg = true
+	kmsgFile = nil
+	dryRunFlag = true
+
+	stderr := captureStderr(t, func() {
+		Logf("dry run")
+	})
+
+	assert.Equal(t, expectedLogLine("dry run")+"\n", stderr)
+}
+
+func TestLogfWritesToStderrWhenKmsgWriteFails(t *testing.T) {
+	restoreLogGlobals(t)
+	noKmsg = false
+	dryRunFlag = false
+
+	tmpFile, err := os.CreateTemp(t.TempDir(), "kmsg")
+	require.NoError(t, err)
+	require.NoError(t, tmpFile.Close())
+	kmsgFile = tmpFile
+
+	stderr := captureStderr(t, func() {
+		Logf("kmsg write failure")
+	})
+
+	assert.Equal(t, expectedLogLine("kmsg write failure")+"\n", stderr)
+	assert.Nil(t, kmsgFile)
+}
+
+func restoreLogGlobals(t *testing.T) {
+	t.Helper()
+
+	oldNoKmsg := noKmsg
+	oldKmsgFile := kmsgFile
+	oldDryRunFlag := dryRunFlag
+
+	t.Cleanup(func() {
+		noKmsg = oldNoKmsg
+		kmsgFile = oldKmsgFile
+		dryRunFlag = oldDryRunFlag
+	})
+}
+
+func captureStderr(t *testing.T, f func()) string {
+	t.Helper()
+
+	oldStderr := os.Stderr
+	reader, writer, err := os.Pipe()
+	require.NoError(t, err)
+
+	os.Stderr = writer
+	defer func() {
+		os.Stderr = oldStderr
+	}()
+
+	f()
+	require.NoError(t, writer.Close())
+	os.Stderr = oldStderr
+
+	output, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	require.NoError(t, reader.Close())
+
+	return string(output)
+}
+
+func expectedLogLine(message string) string {
+	return fmt.Sprintf("quadlet-generator[%d]: %s", os.Getpid(), message)
+}
 
 func TestIsUnambiguousName(t *testing.T) {
 	tests := []struct {
@@ -46,55 +160,38 @@ func TestIsUnambiguousName(t *testing.T) {
 	}
 }
 
-func TestUnitDirs(t *testing.T) {
-	rootDirs := []string{}
-	rootDirs = appendSubPaths(rootDirs, quadlet.UnitDirAdmin, false, userLevelFilter)
-	rootDirs = appendSubPaths(rootDirs, quadlet.UnitDirDistro, false, userLevelFilter)
-	unitDirs := getUnitDirs(false)
-	assert.Equal(t, unitDirs, rootDirs, "rootful unit dirs should match")
+func TestLoadUnitDropinsSymlink(t *testing.T) {
+	// Create a target directory simulating /etc/containers/systemd
+	targetDir := t.TempDir()
+	targetUnitPath := filepath.Join(targetDir, "test@.container")
+	targetDropinDir := filepath.Join(targetDir, "test@.container.d")
+	require.NoError(t, os.MkdirAll(targetDropinDir, 0o755))
 
-	configDir, err := os.UserConfigDir()
-	assert.Nil(t, err)
-	u, err := user.Current()
-	assert.Nil(t, err)
+	// Base unit definition in target directory
+	baseUnitContent := "[Container]\nImage=alpine\n"
+	require.NoError(t, os.WriteFile(targetUnitPath, []byte(baseUnitContent), 0o644))
 
-	rootlessDirs := []string{}
+	// Drop-in file in target directory (test@.container.d)
+	targetDropinPath := filepath.Join(targetDropinDir, "10-override.conf")
+	dropinContent := "[Container]\nEnvironment=FOO=BAR\n"
+	require.NoError(t, os.WriteFile(targetDropinPath, []byte(dropinContent), 0o644))
 
-	rootlessDirs = appendSubPaths(rootlessDirs, path.Join(configDir, "containers/systemd"), false, nil)
-	rootlessDirs = appendSubPaths(rootlessDirs, filepath.Join(quadlet.UnitDirAdmin, "users"), true, nonNumericFilter)
-	rootlessDirs = appendSubPaths(rootlessDirs, filepath.Join(quadlet.UnitDirAdmin, "users", u.Uid), true, userLevelFilter)
-	rootlessDirs = append(rootlessDirs, filepath.Join(quadlet.UnitDirAdmin, "users"))
+	// Create a user directory simulating ~/.config/containers/systemd
+	userDir := t.TempDir()
+	userSymlinkPath := filepath.Join(userDir, "test@.container")
+	require.NoError(t, os.Symlink(targetUnitPath, userSymlinkPath))
 
-	unitDirs = getUnitDirs(true)
-	assert.Equal(t, unitDirs, rootlessDirs, "rootless unit dirs should match")
+	// Parse the unit via the symlink
+	unit, err := parser.ParseUnitFile(userSymlinkPath)
+	require.NoError(t, err)
 
-	name, err := os.MkdirTemp("", "dir")
-	assert.Nil(t, err)
-	// remove the temporary directory at the end of the program
-	defer os.RemoveAll(name)
+	// In rootless mode, sourcePaths only contains user directories (e.g. userDir)
+	sourcePaths := []string{userDir}
+	err = loadUnitDropins(unit, sourcePaths)
+	require.NoError(t, err)
 
-	t.Setenv("QUADLET_UNIT_DIRS", name)
-	unitDirs = getUnitDirs(false)
-	assert.Equal(t, unitDirs, []string{name}, "rootful should use environment variable")
-
-	unitDirs = getUnitDirs(true)
-	assert.Equal(t, unitDirs, []string{name}, "rootless should use environment variable")
-
-	symLinkTestBaseDir, err := os.MkdirTemp("", "podman-symlinktest")
-	assert.Nil(t, err)
-	// remove the temporary directory at the end of the program
-	defer os.RemoveAll(symLinkTestBaseDir)
-
-	actualDir := filepath.Join(symLinkTestBaseDir, "actual")
-	err = os.Mkdir(actualDir, 0755)
-	assert.Nil(t, err)
-	innerDir := filepath.Join(actualDir, "inner")
-	err = os.Mkdir(innerDir, 0755)
-	assert.Nil(t, err)
-	symlink := filepath.Join(symLinkTestBaseDir, "symlink")
-	err = os.Symlink(actualDir, symlink)
-	assert.Nil(t, err)
-	t.Setenv("QUADLET_UNIT_DIRS", actualDir)
-	unitDirs = getUnitDirs(true)
-	assert.Equal(t, unitDirs, []string{actualDir, innerDir}, "directory resolution should follow symlink")
+	// Verify that the drop-in from targetDir's test@.container.d was found and merged
+	envVal, ok := unit.Lookup("Container", "Environment")
+	assert.True(t, ok, "Expected Container.Environment key to be merged from symlink target's drop-in")
+	assert.Equal(t, "FOO=BAR", envVal)
 }

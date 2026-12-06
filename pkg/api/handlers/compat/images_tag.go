@@ -1,3 +1,5 @@
+//go:build !remote && (linux || freebsd)
+
 package compat
 
 import (
@@ -5,10 +7,10 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/containers/common/libimage"
-	"github.com/containers/podman/v4/libpod"
-	"github.com/containers/podman/v4/pkg/api/handlers/utils"
-	api "github.com/containers/podman/v4/pkg/api/types"
+	"go.podman.io/common/libimage"
+	"go.podman.io/podman/v6/libpod"
+	"go.podman.io/podman/v6/pkg/api/handlers/utils"
+	api "go.podman.io/podman/v6/pkg/api/types"
 )
 
 func TagImage(w http.ResponseWriter, r *http.Request) {

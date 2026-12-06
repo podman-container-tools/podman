@@ -20,12 +20,12 @@ Podman command.
 
 If the _image_ is not already loaded then **podman run** will pull the _image_, and
 all image dependencies, from the repository in the same way running **podman
-pull** _image_ , before it starts the container from that image.
+pull** _image_, before it starts the container from that image.
 
 Several files will be automatically created within the container. These include
 _/etc/hosts_, _/etc/hostname_, and _/etc/resolv.conf_ to manage networking.
 These will be based on the host's version of the files, though they can be
-customized with options (for example, **--dns** will override the host's DNS
+customized with options (for example, **--dns** may override the host's DNS
 servers in the created _resolv.conf_). Additionally, a container environment
 file is created in each container to indicate to programs they are running in a
 container. This file is located at _/run/.containerenv_ (or
@@ -38,7 +38,7 @@ When running from a user defined network namespace, the _/etc/netns/NSNAME/resol
 will be used if it exists, otherwise _/etc/resolv.conf_ will be used.
 
 Default settings are defined in `containers.conf`. Most settings for remote
-connections use the servers containers.conf, except when documented in man
+connections use the server's containers.conf, except when documented in man
 pages.
 
 ## IMAGE
@@ -69,12 +69,14 @@ file, and it must not contain a digest.
 
     $ podman save --format docker-archive fedora -o /tmp/fedora
     $ podman run docker-archive:/tmp/fedora echo hello
+  Note: On remote clients, including Mac and Windows (excluding WSL2) machines, this transport is not supported.
 
   **docker-daemon:**_docker-reference_
   An image in _docker-reference_ format stored in the docker daemon internal storage. The _docker-reference_ can also be an image ID (docker-daemon:algo:digest).
 
     $ sudo docker pull fedora
     $ sudo podman run docker-daemon:docker.io/library/fedora echo hello
+  Note: On remote clients, including Mac and Windows (excluding WSL2) machines, this transport is not supported.
 
   **oci-archive:**_path_**:**_tag_
   An image in a directory compliant with the "Open Container Image Layout Specification" at the specified _path_
@@ -82,6 +84,7 @@ and specified with a _tag_.
 
     $ podman save --format oci-archive fedora -o /tmp/fedora
     $ podman run oci-archive:/tmp/fedora echo hello
+  Note: On remote clients, including Mac and Windows (excluding WSL2) machines, this transport is not supported.
 
 ## OPTIONS
 @@option add-host
@@ -102,6 +105,8 @@ and specified with a _tag_.
 
 @@option cap-drop
 
+@@option cert-dir
+
 @@option cgroup-conf
 
 @@option cgroup-parent
@@ -120,10 +125,6 @@ and specified with a _tag_.
 
 @@option cpu-quota
 
-@@option cpu-rt-period
-
-@@option cpu-rt-runtime
-
 @@option cpu-shares
 
 @@option cpus.container
@@ -131,6 +132,8 @@ and specified with a _tag_.
 @@option cpuset-cpus
 
 @@option cpuset-mems
+
+@@option creds
 
 @@option decryption-key
 
@@ -193,6 +196,8 @@ See [**Environment**](#environment) note below for precedence and examples.
 
 @@option gidmap.container
 
+@@option gpus
+
 @@option group-add
 
 @@option group-entry
@@ -201,9 +206,17 @@ See [**Environment**](#environment) note below for precedence and examples.
 
 @@option health-interval
 
+@@option health-log-destination
+
+@@option health-max-log-count
+
+@@option health-max-log-size
+
 @@option health-on-failure
 
 @@option health-retries
+
+@@option health-start-interval
 
 @@option health-start-period
 
@@ -224,6 +237,8 @@ See [**Environment**](#environment) note below for precedence and examples.
 Print usage statement
 
 @@option hostname.container
+
+@@option hosts-file
 
 @@option hostuser
 
@@ -277,6 +292,8 @@ If used together with **--pod**, the container joins the pod's network namespace
 
 @@option no-healthcheck
 
+@@option no-hostname
+
 @@option no-hosts
 
 This option conflicts with **--add-host**.
@@ -287,10 +304,7 @@ This option conflicts with **--add-host**.
 
 @@option os.pull
 
-#### **--passwd**
-
-Allow Podman to add entries to /etc/passwd and /etc/group when used in conjunction with the --user option.
-This is used to override the Podman provided user setup in favor of entrypoint configurations such as libnss-extrausers.
+@@option passwd
 
 @@option passwd-entry
 
@@ -343,6 +357,10 @@ Suppress output information when pulling images
 @@option requires
 
 @@option restart
+
+@@option retry
+
+@@option retry-delay
 
 #### **--rm**
 
@@ -588,7 +606,7 @@ flag. For example, an httpd port 80 can be mapped to the host port 8080 using th
 following:
 
 ```
-$ podman run -p 8080:80 -d -i -t fedora/httpd
+$ podman run -p 8080:80 -d fedora/httpd
 ```
 
 ### Mounting External Volumes
@@ -607,7 +625,7 @@ $ podman run -v data:/data2 -i -t fedora bash
 $ podman run -v /var/cache/dnf:/var/cache/dnf:O -ti fedora dnf -y update
 ```
 
-If the container needs a writeable mounted volume by a non root user inside the container, use the **U** option. This option tells Podman to chown the source volume to match the default UID and GID used within the container.
+If the container needs a writable mounted volume by a non root user inside the container, use the **U** option. This option tells Podman to chown the source volume to match the default UID and GID used within the container.
 ```
 $ podman run -d -e MARIADB_ROOT_PASSWORD=root --user mysql --userns=keep-id -v ~/data:/var/lib/mysql:Z,U mariadb
 ```
@@ -624,11 +642,82 @@ Using **--mount** flags to mount a host directory as a container folder, specify
 the absolute path to the directory or the volume name, and the absolute path
 within the container directory:
 
+
 ````
 $ podman run --mount type=bind,src=/var/db,target=/data1 busybox sh
 
 $ podman run --mount type=bind,src=volume-name,target=/data1 busybox sh
 ````
+
+The **--mount** flag provides a structured, key-value style for defining mounts
+inside containers. It is similar in purpose to **-v** or **--volume**, but offers
+greater clarity for complex or multi-option configurations. The general syntax
+is:
+
+```
+--mount type=<TYPE>,src=<SOURCE>,dst=<TARGET>[,options...]
+```
+
+Supported mount types include **bind**, **volume**, **tmpfs**, **artifact**,
+**devpts**, **image**, **glob**, and **ramfs**. Each type serves a different
+purpose in how data is attached to the container.
+
+#### Bind mounts
+
+Bind mounts directly link a directory or file on the host into the container.
+Changes made in one are immediately visible in the other. Use bind mounts when
+both the host and container need access to the same files, such as configuration
+files or source code.
+
+Example:
+
+```
+$ podman run --mount type=bind,src=/etc/config,dst=/app/config alpine cat /app/config/file.conf
+```
+
+#### Volume mounts
+
+Volume mounts use Podman-managed named volumes that persist independently of
+containers. They are ideal for persistent data such as databases or logs and are
+isolated from direct host paths.
+
+Example:
+
+```
+$ podman volume create mydata
+$ podman run --mount type=volume,src=mydata,dst=/var/lib/data postgres
+```
+
+#### Tmpfs mounts
+
+A tmpfs mount creates an in-memory filesystem on the host that is mounted inside
+the container. Data stored here is temporary and removed when the container
+stops or the host reboots. tmpfs mounts are useful for temporary caches or
+sensitive data that should not persist to disk.
+
+Example:
+
+```
+$ podman run --mount type=tmpfs,dst=/cache,tmpfs-size=64m alpine
+```
+
+#### Artifact, devpts, image, glob, and ramfs mounts
+
+Other specialized mount types are available for advanced use cases:
+
+- **artifact** - Mounts read-only content from a container image or artifact.
+- **devpts** - Provides a pseudo-terminal device inside the container.
+- **image** - Mounts files directly from another container image.
+- **glob** - Mounts multiple host files matching a glob pattern.
+- **ramfs** - Similar to tmpfs but backed directly by system RAM without size limits.
+
+These mount types are less commonly used and often appear in internal or
+advanced Podman workflows.
+
+In summary, **--mount** provides a single consistent interface for connecting
+external storage to containers. Choose the mount type that best fits your use
+case: **bind** for direct host access, **volume** for persistent data managed by
+Podman, and **tmpfs** for ephemeral in-memory storage.
 
 When using SELinux, be aware that the host has no knowledge of container SELinux
 policy. Therefore, in the above example, if SELinux policy is enforced, the
@@ -654,7 +743,7 @@ requirement for MLS systems. Specifying the level in the following command
 allows the same content to be shared between containers.
 
 ```
-podman run --security-opt label=level:s0:c100,c200 -i -t fedora bash
+$ podman run --security-opt label=level:s0:c100,c200 -i -t fedora bash
 ```
 
 An MLS example might be:
@@ -760,11 +849,11 @@ $ podman run --uidmap 0:30000:7000 --gidmap 0:30000:7000 fedora echo hello
 
 Podman allows for the configuration of storage by changing the values
 in the _/etc/container/storage.conf_ or by using global options. This
-shows how to set up and use fuse-overlayfs for a one-time run of busybox
+shows how to use an additional image store for a one-time run of busybox
 using global options.
 
 ```
-podman --log-level=debug --storage-driver overlay --storage-opt "overlay.mount_program=/usr/bin/fuse-overlayfs" run busybox /bin/sh
+$ podman --log-level=debug --storage-opt "additionalimagestore=/tmp/readonly-images" run busybox /bin/sh
 ```
 
 ### Configure timezone in a container
@@ -811,11 +900,11 @@ $ podman run --name container1 --personality=LINUX32 fedora bash
 $ podman run --name container1 --rootfs /path/to/rootfs:O bash
 ```
 
-### Handling Timezones in java applications in a container.
+### Handling Timezones in Java applications in a container.
 
 In order to use a timezone other than UTC when running a
 Java application within a container, the `TZ` environment variable must be
-set within the container. Java applications ignores the value set with the
+set within the container. Java applications ignore the value set with the
 `--tz` option.
 
 ```
@@ -836,6 +925,17 @@ Fri Nov 19 23:10:55 UTC 2021
 $ podman run --network net1:ip=10.89.1.5 --network net2:ip=10.89.10.10 alpine ip addr
 ```
 
+### Define a healthcheck at run time and verify it
+
+```
+$ podman create -d --name healthcheck-example -p 8080:80 \
+  --health-cmd '["CMD-SHELL","wget -q --spider http://127.0.0.1:80 || exit 1"]' \
+  --health-interval 30s --health-timeout 5s --health-retries 3 \
+  docker.io/library/nginx:alpine
+
+$ podman inspect healthcheck-example | jq '.[0].State.Health'
+```
+
 ### Rootless Containers
 
 Podman runs as a non-root user on most systems. This feature requires that a new enough version of **shadow-utils**
@@ -843,13 +943,13 @@ be installed. The **shadow-utils** package must include the **newuidmap**(1) and
 
 In order for users to run rootless, there must be an entry for their username in _/etc/subuid_ and _/etc/subgid_ which lists the UIDs for their user namespace.
 
-Rootless Podman works better if the fuse-overlayfs and slirp4netns packages are installed.
+Rootless Podman works better if the fuse-overlayfs package is installed.
 The **fuse-overlayfs** package provides a userspace overlay storage driver, otherwise users need to use
 the **vfs** storage driver, which can be disk space expensive and less
 performant than other drivers.
 
-To enable VPN on the container, slirp4netns or pasta needs to be specified;
-without either, containers need to be run with the --network=host flag.
+To enable VPN on the container, pasta networking is used by default;
+otherwise, containers need to be run with the --network=host flag.
 
 ## ENVIRONMENT
 
@@ -881,7 +981,7 @@ program whose job is to watch the primary process of the container, and if the
 container dies, save the exit code.  It also holds open the tty of the
 container, so that it can be attached to later. This is what allows Podman to
 run in detached mode (backgrounded), so Podman can exit but conmon continues to
-run.  Each container has their own instance of conmon. Conmon waits for the
+run.  Each container has its own instance of conmon. Conmon waits for the
 container to exit, gathers and saves the exit code, and then launches a Podman
 process to complete the container cleanup, by shutting down the network and
 storage.   For more information about conmon, see the conmon(8) man
@@ -896,18 +996,15 @@ page.
 NOTE: Use the environment variable `TMPDIR` to change the temporary storage location of downloaded container images. Podman defaults to use `/var/tmp`.
 
 ## SEE ALSO
-**[podman(1)](podman.1.md)**, **[podman-save(1)](podman-save.1.md)**, **[podman-ps(1)](podman-ps.1.md)**, **[podman-attach(1)](podman-attach.1.md)**, **[podman-pod-create(1)](podman-pod-create.1.md)**, **[podman-port(1)](podman-port.1.md)**, **[podman-start(1)](podman-start.1.md)**, **[podman-kill(1)](podman-kill.1.md)**, **[podman-stop(1)](podman-stop.1.md)**, **[podman-generate-systemd(1)](podman-generate-systemd.1.md)**, **[podman-rm(1)](podman-rm.1.md)**, **[subgid(5)](https://www.unix.com/man-page/linux/5/subgid)**, **[subuid(5)](https://www.unix.com/man-page/linux/5/subuid)**, **[containers.conf(5)](https://github.com/containers/common/blob/main/docs/containers.conf.5.md)**, **[systemd.unit(5)](https://www.freedesktop.org/software/systemd/man/systemd.unit.html)**, **[setsebool(8)](https://man7.org/linux/man-pages/man8/setsebool.8.html)**, **[slirp4netns(1)](https://github.com/rootless-containers/slirp4netns/blob/master/slirp4netns.1.md)**, **[pasta(1)](https://passt.top/builds/latest/web/passt.1.html)**, **[fuse-overlayfs(1)](https://github.com/containers/fuse-overlayfs/blob/main/fuse-overlayfs.1.md)**, **proc(5)**, **[conmon(8)](https://github.com/containers/conmon/blob/main/docs/conmon.8.md)**, **personality(2)**
+**[podman(1)](podman.1.md)**, **[podman-save(1)](podman-save.1.md)**, **[podman-ps(1)](podman-ps.1.md)**, **[podman-attach(1)](podman-attach.1.md)**, **[podman-pod-create(1)](podman-pod-create.1.md)**, **[podman-port(1)](podman-port.1.md)**, **[podman-start(1)](podman-start.1.md)**, **[podman-kill(1)](podman-kill.1.md)**, **[podman-stop(1)](podman-stop.1.md)**, **[podman-generate-systemd(1)](podman-generate-systemd.1.md)**, **[podman-rm(1)](podman-rm.1.md)**, **[subgid(5)](https://www.unix.com/man-page/linux/5/subgid)**, **[subuid(5)](https://www.unix.com/man-page/linux/5/subuid)**, **[containers.conf(5)](https://github.com/containers/container-libs/blob/main/common/docs/containers.conf.5.md)**, **[podman-systemd.unit(5)](podman-systemd.unit.5.md)**, **[setsebool(8)](https://man7.org/linux/man-pages/man8/setsebool.8.html)**, **[pasta(1)](https://passt.top/builds/latest/web/passt.1.html)**, **[fuse-overlayfs(1)](https://github.com/containers/fuse-overlayfs/blob/main/fuse-overlayfs.1.md)**, **proc(5)**, **[conmon(8)](https://github.com/containers/conmon/blob/main/docs/conmon.8.md)**, **personality(2)**
 
-## HISTORY
-September 2018, updated by Kunal Kushwaha `<kushwaha_kunal_v7@lab.ntt.co.jp>`
+### Troubleshooting
 
-October 2017, converted from Docker documentation to Podman by Dan Walsh for Podman `<dwalsh@redhat.com>`
+See [podman-troubleshooting(7)](https://github.com/containers/podman/blob/main/troubleshooting.md)
+for solutions to common issues.
 
-November 2015, updated by Sally O'Malley `<somalley@redhat.com>`
-
-June 2014, updated by Sven Dowideit `<SvenDowideit@home.org.au>`
-
-April 2014, Originally compiled by William Henry `<whenry@redhat.com>` based on docker.com source material and internal work.
+See [podman-rootless(7)](https://github.com/containers/podman/blob/main/rootless.md)
+for rootless issues.
 
 ## FOOTNOTES
 <a name="Footnote1">1</a>: The Podman project is committed to inclusivity, a core value of open source. The `master` and `slave` mount propagation terminology used here is problematic and divisive, and needs to be changed. However, these terms are currently used within the Linux kernel and must be used as-is at this time. When the kernel maintainers rectify this usage, Podman will follow suit immediately.

@@ -7,15 +7,14 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/containers/common/libnetwork/types"
-	"github.com/containers/common/libnetwork/util"
-	"github.com/containers/common/pkg/completion"
-	"github.com/containers/podman/v4/cmd/podman/common"
-	"github.com/containers/podman/v4/cmd/podman/parse"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/pkg/domain/entities"
-	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
+	"go.podman.io/common/libnetwork/types"
+	"go.podman.io/common/libnetwork/util"
+	"go.podman.io/common/pkg/completion"
+	"go.podman.io/podman/v6/cmd/podman/common"
+	"go.podman.io/podman/v6/cmd/podman/parse"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/pkg/domain/entities"
 )
 
 var (
@@ -60,12 +59,6 @@ func networkCreateFlags(cmd *cobra.Command) {
 	flags.StringArrayVar(&networkCreateOptions.Ranges, ipRangeFlagName, nil, "allocate container IP from range")
 	_ = cmd.RegisterFlagCompletionFunc(ipRangeFlagName, completion.AutocompleteNone)
 
-	// TODO consider removing this for 4.0
-	macvlanFlagName := "macvlan"
-	flags.StringVar(&networkCreateOptions.MacVLAN, macvlanFlagName, "", "create a Macvlan connection based on this device")
-	// This option is deprecated
-	_ = flags.MarkHidden(macvlanFlagName)
-
 	labelFlagName := "label"
 	flags.StringArrayVar(&labels, labelFlagName, nil, "set metadata on a network")
 	_ = cmd.RegisterFlagCompletionFunc(labelFlagName, completion.AutocompleteNone)
@@ -80,12 +73,12 @@ func networkCreateFlags(cmd *cobra.Command) {
 	_ = cmd.RegisterFlagCompletionFunc(subnetFlagName, completion.AutocompleteNone)
 
 	routeFlagName := "route"
-	flags.StringArrayVar(&networkCreateOptions.Routes, routeFlagName, nil, "static routes")
+	flags.StringArrayVar(&networkCreateOptions.Routes, routeFlagName, nil, "Static routes for this network. Format: <destination>,<gateway>[,<metric>] or <destination>,<type>[,<metric>] where type is blackhole, unreachable, or prohibit")
 	_ = cmd.RegisterFlagCompletionFunc(routeFlagName, completion.AutocompleteNone)
 
 	interfaceFlagName := "interface-name"
 	flags.StringVar(&networkCreateOptions.InterfaceName, interfaceFlagName, "", "interface name which is used by the driver")
-	_ = cmd.RegisterFlagCompletionFunc(interfaceFlagName, completion.AutocompleteNone)
+	_ = cmd.RegisterFlagCompletionFunc(interfaceFlagName, common.AutocompleteNetworkInterfaceNames)
 
 	flags.BoolVar(&networkCreateOptions.DisableDNS, "disable-dns", false, "disable dns plugin")
 
@@ -94,6 +87,7 @@ func networkCreateFlags(cmd *cobra.Command) {
 	flags.StringSliceVar(&networkCreateOptions.NetworkDNSServers, dnsserverFlagName, nil, "DNS servers this network will use")
 	_ = cmd.RegisterFlagCompletionFunc(dnsserverFlagName, completion.AutocompleteNone)
 }
+
 func init() {
 	registry.Commands = append(registry.Commands, registry.CliCommand{
 		Command: networkCreateCommand,
@@ -103,9 +97,7 @@ func init() {
 }
 
 func networkCreate(cmd *cobra.Command, args []string) error {
-	var (
-		name string
-	)
+	var name string
 	if len(args) > 0 {
 		name = args[0]
 	}
@@ -137,12 +129,7 @@ func networkCreate(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// old --macvlan option
-	if networkCreateOptions.MacVLAN != "" {
-		logrus.Warn("The --macvlan option is deprecated, use `--driver macvlan --opt parent=<device>` instead")
-		network.Driver = types.MacVLANNetworkDriver
-		network.NetworkInterface = networkCreateOptions.MacVLAN
-	} else if networkCreateOptions.Driver == types.MacVLANNetworkDriver || networkCreateOptions.Driver == types.IPVLANNetworkDriver {
+	if networkCreateOptions.Driver == types.MacVLANNetworkDriver || networkCreateOptions.Driver == types.IPVLANNetworkDriver {
 		// new -d macvlan --opt parent=... syntax
 		if parent, ok := network.Options["parent"]; ok {
 			network.NetworkInterface = parent
@@ -184,7 +171,6 @@ func networkCreate(cmd *cobra.Command, args []string) error {
 
 	for i := range networkCreateOptions.Routes {
 		route, err := parseRoute(networkCreateOptions.Routes[i])
-
 		if err != nil {
 			return err
 		}
@@ -196,7 +182,7 @@ func networkCreate(cmd *cobra.Command, args []string) error {
 		IgnoreIfExists: networkCreateOptions.IgnoreIfExists,
 	}
 
-	response, err := registry.ContainerEngine().NetworkCreate(registry.Context(), network, &extraCreateOptions)
+	response, err := registry.ContainerEngine().NetworkCreate(cmd.Context(), network, &extraCreateOptions)
 	if err != nil {
 		return err
 	}
@@ -206,42 +192,57 @@ func networkCreate(cmd *cobra.Command, args []string) error {
 
 func parseRoute(routeStr string) (*types.Route, error) {
 	s := strings.Split(routeStr, ",")
-	var metric *uint32
 
-	if len(s) == 2 || len(s) == 3 {
-		dstStr := s[0]
-		gwStr := s[1]
+	if len(s) < 2 || len(s) > 3 {
+		return nil, fmt.Errorf("invalid route: %s\nFormat: --route <destination>,<gateway>[,<metric>] or --route <destination>,<type>[,<metric>] where type is blackhole, unreachable, or prohibit", routeStr)
+	}
 
-		destination, err := types.ParseCIDR(dstStr)
-		gateway := net.ParseIP(gwStr)
+	destination, err := types.ParseCIDR(s[0])
+	if err != nil {
+		return nil, fmt.Errorf("invalid route destination %s: %w", s[0], err)
+	}
 
-		if err != nil {
-			return nil, fmt.Errorf("invalid route destination %s", dstStr)
-		}
+	route := &types.Route{
+		Destination: destination,
+	}
 
-		if gateway == nil {
-			return nil, fmt.Errorf("invalid route gateway %s", gwStr)
-		}
-
-		if len(s) == 3 {
+	// Check if second field is a route type (blackhole, unreachable, prohibit)
+	secondField := strings.ToLower(s[1])
+	switch types.RouteType(secondField) {
+	case types.RouteTypeBlackhole, types.RouteTypeUnreachable, types.RouteTypeProhibit:
+		route.RouteType = types.RouteType(secondField)
+		// Parse optional metric from position 2
+		if len(s) >= 3 {
 			mtr, err := strconv.ParseUint(s[2], 10, 32)
-
 			if err != nil {
 				return nil, fmt.Errorf("invalid route metric %s", s[2])
 			}
 			x := uint32(mtr)
-			metric = &x
+			route.Metric = &x
 		}
-
-		r := types.Route{
-			Destination: destination,
-			Gateway:     gateway,
-			Metric:      metric,
-		}
-
-		return &r, nil
+		return route, nil
+	case types.RouteTypeUnicast:
+		return nil, fmt.Errorf("unicast route requires a gateway, format: --route <destination>,<gateway>[,<metric>]")
 	}
-	return nil, fmt.Errorf("invalid route: %s\nFormat: --route <destination in CIDR>,<gateway>,<metric (optional)>", routeStr)
+
+	// Regular unicast route with gateway
+	gateway := net.ParseIP(s[1])
+	if gateway == nil {
+		return nil, fmt.Errorf("invalid route gateway %s", s[1])
+	}
+	route.Gateway = gateway
+	route.RouteType = types.RouteTypeUnicast // Default
+
+	// Parse optional metric
+	if len(s) >= 3 {
+		mtr, err := strconv.ParseUint(s[2], 10, 32)
+		if err != nil {
+			return nil, fmt.Errorf("invalid route metric %s", s[2])
+		}
+		x := uint32(mtr)
+		route.Metric = &x
+	}
+	return route, nil
 }
 
 func parseRange(iprange string) (*types.LeaseRange, error) {

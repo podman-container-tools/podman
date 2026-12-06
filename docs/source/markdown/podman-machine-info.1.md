@@ -9,7 +9,18 @@ podman\-machine\-info - Display machine host info
 ## DESCRIPTION
 
 Display information pertaining to the machine host.
-Rootless only, as all `podman machine` commands can be only be used with rootless Podman.
+Rootless only, as all `podman machine` commands can only be used with rootless Podman.
+
+*Note*: The `DefaultMachine` field in the `Host` output does not suggest that
+one can set a default podman machine via system connections. This value represents
+the current active system connection associated with a podman machine. Regardless
+of the default system connection, the default podman machine will always be
+`podman-machine-default`.
+
+The `VMType`, `MachineConfigDir`, and `MachineImageDir` fields in the `Host` output
+reflect the provider of the current machine: the running or starting machine if there
+is one, otherwise the default machine. When no machine exists, they reflect the system
+default machine provider. `NumberOfMachines` counts machines across all providers.
 
 ## OPTIONS
 
@@ -91,6 +102,3 @@ amd64
 
 ## SEE ALSO
 **[podman(1)](podman.1.md)**, **[podman-machine(1)](podman-machine.1.md)**
-
-## HISTORY
-June 2022, Originally compiled by Ashley Cui <acui@redhat.com>

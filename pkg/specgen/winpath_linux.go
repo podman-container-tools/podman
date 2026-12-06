@@ -1,24 +1,23 @@
 package specgen
 
 import (
-	"os"
-
-	"github.com/containers/common/pkg/machine"
+	"go.podman.io/common/pkg/machine"
+	"go.podman.io/storage/pkg/fileutils"
 )
 
 func shouldResolveWinPaths() bool {
-	return machine.HostType() == "wsl"
+	hostType := machine.HostType()
+	return hostType == machine.Wsl || hostType == machine.HyperV
 }
 
 func shouldResolveUnixWinVariant(path string) bool {
-	_, err := os.Stat(path)
-	return err != nil
+	return fileutils.Exists(path) != nil
 }
 
 func resolveRelativeOnWindows(path string) string {
 	return path
 }
 
-func winPathExists(path string) bool {
+func winPathExists(_ string) bool {
 	return false
 }

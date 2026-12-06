@@ -1,14 +1,17 @@
+//go:build !remote && (linux || freebsd)
+
 package compat
 
 import (
+	"errors"
 	"net/http"
 
-	api "github.com/containers/podman/v4/pkg/api/types"
 	"github.com/sirupsen/logrus"
+	api "go.podman.io/podman/v6/pkg/api/types"
 
-	"github.com/containers/podman/v4/libpod"
-	"github.com/containers/podman/v4/libpod/define"
-	"github.com/containers/podman/v4/pkg/api/handlers/utils"
+	"go.podman.io/podman/v6/libpod"
+	"go.podman.io/podman/v6/libpod/define"
+	"go.podman.io/podman/v6/pkg/api/handlers/utils"
 )
 
 func StartContainer(w http.ResponseWriter, r *http.Request) {
@@ -33,16 +36,11 @@ func StartContainer(w http.ResponseWriter, r *http.Request) {
 		utils.ContainerNotFound(w, name, err)
 		return
 	}
-	state, err := con.State()
-	if err != nil {
-		utils.InternalServerError(w, err)
-		return
-	}
-	if state == define.ContainerStateRunning {
-		utils.WriteResponse(w, http.StatusNotModified, nil)
-		return
-	}
-	if err := con.Start(r.Context(), true); err != nil {
+	if _, err := con.Start(r.Context(), true); err != nil {
+		if errors.Is(err, define.ErrCtrStateRunning) {
+			utils.WriteResponse(w, http.StatusNotModified, nil)
+			return
+		}
 		utils.InternalServerError(w, err)
 		return
 	}

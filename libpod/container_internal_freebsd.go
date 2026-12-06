@@ -3,6 +3,8 @@
 package libpod
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,35 +13,36 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/containers/common/libnetwork/types"
-	"github.com/containers/podman/v4/pkg/rootless"
+	securejoin "github.com/cyphar/filepath-securejoin"
 	spec "github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/opencontainers/runtime-tools/generate"
 	"github.com/sirupsen/logrus"
+	"go.podman.io/common/libnetwork/types"
+	"go.podman.io/common/pkg/umask"
+	"go.podman.io/podman/v6/internal/protectedroot"
+	"go.podman.io/podman/v6/pkg/rootless"
 	"golang.org/x/sys/unix"
 )
 
-var (
-	bindOptions = []string{}
-)
+var bindOptions = []string{}
 
-func (c *Container) mountSHM(shmOptions string) error {
+func (c *Container) mountSHM(_ string) error {
 	return nil
 }
 
-func (c *Container) unmountSHM(path string) error {
+func (c *Container) unmountSHM(_ string) error {
 	return nil
 }
 
 // prepare mounts the container and sets up other required resources like net
 // namespaces
-func (c *Container) prepare() error {
+func (c *Container) prepare(ctx context.Context) error {
 	var (
 		wg                              sync.WaitGroup
 		ctrNS                           string
 		networkStatus                   map[string]types.StatusBlock
 		createNetNSErr, mountStorageErr error
-		mountPoint                      string
+		mountPoint                      protectedroot.PathRoot
 		tmpStateLock                    sync.Mutex
 	)
 
@@ -50,6 +53,10 @@ func (c *Container) prepare() error {
 		// Set up network namespace if not already set up
 		noNetNS := c.state.NetNS == ""
 		if c.config.CreateNetNS && noNetNS && !c.config.PostConfigureNetNS {
+			c.reservedPorts, createNetNSErr = c.bindPorts()
+			if createNetNSErr != nil {
+				return
+			}
 			ctrNS, networkStatus, createNetNSErr = c.runtime.createNetNS(c)
 			if createNetNSErr != nil {
 				return
@@ -66,7 +73,7 @@ func (c *Container) prepare() error {
 	// Mount storage if not mounted
 	go func() {
 		defer wg.Done()
-		mountPoint, mountStorageErr = c.mountStorage()
+		mountPoint, mountStorageErr = c.mountStorage(ctx)
 
 		if mountStorageErr != nil {
 			return
@@ -77,7 +84,7 @@ func (c *Container) prepare() error {
 
 		// Finish up mountStorage
 		c.state.Mounted = true
-		c.state.Mountpoint = mountPoint
+		c.state.Mountpoint = &mountPoint
 
 		logrus.Debugf("Created root filesystem for container %s at %s", c.ID(), c.state.Mountpoint)
 	}()
@@ -112,6 +119,11 @@ func (c *Container) prepare() error {
 			logrus.Errorf("Preparing container %s: %v", c.ID(), createErr)
 			createErr = fmt.Errorf("cleaning up container %s network after setup failure: %w", c.ID(), err)
 		}
+		for _, f := range c.reservedPorts {
+			// make sure to close all ports again on errors
+			f.Close()
+		}
+		c.reservedPorts = nil
 		return createErr
 	}
 
@@ -137,15 +149,18 @@ func (c *Container) cleanupNetwork() error {
 	}
 
 	// Stop the container's network namespace (if it has one)
-	if err := c.runtime.teardownNetNS(c); err != nil {
-		logrus.Errorf("Unable to cleanup network for container %s: %q", c.ID(), err)
+	neterr := c.runtime.teardownNetNS(c)
+
+	// always save even when there was an error
+	err = c.save()
+	if err != nil {
+		if neterr != nil {
+			logrus.Errorf("Unable to clean up network for container %s: %q", c.ID(), neterr)
+		}
+		return err
 	}
 
-	if c.valid {
-		return c.save()
-	}
-
-	return nil
+	return neterr
 }
 
 // reloadNetwork reloads the network for the given container, recreating
@@ -167,14 +182,16 @@ func (c *Container) addNetworkContainer(g *generate.Generator, ctr string) error
 	if err != nil {
 		return fmt.Errorf("retrieving dependency %s of container %s from state: %w", ctr, c.ID(), err)
 	}
-	c.runtime.state.UpdateContainer(nsCtr)
+	if err := c.runtime.state.UpdateContainer(nsCtr); err != nil {
+		return err
+	}
 	if nsCtr.state.NetNS != "" {
 		g.AddAnnotation("org.freebsd.parentJail", nsCtr.state.NetNS)
 	}
 	return nil
 }
 
-func isRootlessCgroupSet(cgroup string) bool {
+func isRootlessCgroupSet(_ string) bool {
 	return false
 }
 
@@ -209,7 +226,7 @@ func (c *Container) addNetworkNamespace(g *generate.Generator) error {
 	return nil
 }
 
-func (c *Container) addSystemdMounts(g *generate.Generator) error {
+func (c *Container) addSystemdMounts(_ *generate.Generator) error {
 	return nil
 }
 
@@ -222,7 +239,7 @@ func (c *Container) addSharedNamespaces(g *generate.Generator) error {
 
 	availableUIDs, availableGIDs, err := rootless.GetAvailableIDMaps()
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			// The kernel-provided files only exist if user namespaces are supported
 			logrus.Debugf("User or group ID mappings not available: %s", err)
 		} else {
@@ -239,10 +256,9 @@ func (c *Container) addSharedNamespaces(g *generate.Generator) error {
 	// the user (already present in OCI spec). If we don't have a UTS ns,
 	// set it to the host's hostname instead.
 	hostname := c.Hostname()
-	foundUTS := false
 
 	// TODO: make this optional, needs progress on adding FreeBSD section to the spec
-	foundUTS = true
+	foundUTS := true
 	g.SetHostname(hostname)
 
 	if !foundUTS {
@@ -265,26 +281,22 @@ func (c *Container) addSharedNamespaces(g *generate.Generator) error {
 	return nil
 }
 
-func (c *Container) addRootPropagation(g *generate.Generator, mounts []spec.Mount) error {
+func (c *Container) addRootPropagation(_ *generate.Generator, _ []spec.Mount) error {
 	return nil
 }
 
-func (c *Container) setProcessLabel(g *generate.Generator) {
+func (c *Container) setProcessLabel(_ *generate.Generator) {
 }
 
-func (c *Container) setMountLabel(g *generate.Generator) {
+func (c *Container) setMountLabel(_ *generate.Generator) {
 }
 
-func (c *Container) setCgroupsPath(g *generate.Generator) error {
+func (c *Container) setCgroupsPath(_ *generate.Generator) error {
 	return nil
 }
 
-func (c *Container) addSlirp4netnsDNS(nameservers []string) []string {
+func (c *Container) addSpecialDNS(nameservers []string) []string {
 	return nameservers
-}
-
-func (c *Container) isSlirp4netnsIPv6() bool {
-	return false
 }
 
 // check for net=none
@@ -301,7 +313,7 @@ func setVolumeAtime(mountPoint string, st os.FileInfo) error {
 	return nil
 }
 
-func (c *Container) makePlatformBindMounts() error {
+func (c *Container) makeHostnameBindMount() error {
 	return nil
 }
 
@@ -337,7 +349,7 @@ func (c *Container) jailName() (string, error) {
 		ic = c
 	}
 
-	if ic.state.NetNS != "" {
+	if ic.state.NetNS != "" && ic != c {
 		return ic.state.NetNS + "." + c.ID(), nil
 	} else {
 		return c.ID(), nil
@@ -360,10 +372,14 @@ func (s *safeMountInfo) Close() {
 // The caller is responsible for closing the file descriptor and unmounting the subpath
 // when it's no longer needed.
 func (c *Container) safeMountSubPath(mountPoint, subpath string) (s *safeMountInfo, err error) {
-	return &safeMountInfo{mountPoint: filepath.Join(mountPoint, subpath)}, nil
+	path, err := securejoin.SecureJoin(mountPoint, subpath)
+	if err != nil {
+		return nil, err
+	}
+	return &safeMountInfo{mountPoint: path}, nil
 }
 
-func (c *Container) makePlatformMtabLink(etcInTheContainerFd, rootUID, rootGID int) error {
+func (c *Container) makePlatformMtabLink(_, _, _ int) error {
 	// /etc/mtab does not exist on FreeBSD
 	return nil
 }
@@ -377,7 +393,7 @@ func (c *Container) getPlatformRunPath() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		inspectData, err := image.Inspect(nil, nil)
+		inspectData, err := image.Inspect(context.TODO(), nil)
 		if err != nil {
 			return "", err
 		}
@@ -388,13 +404,61 @@ func (c *Container) getPlatformRunPath() (string, error) {
 	return runPath, nil
 }
 
-func (c *Container) addMaskedPaths(g *generate.Generator) {
-	// There are currently no FreeBSD-specific masked paths
-}
-
 func (c *Container) hasPrivateUTS() bool {
 	// Currently we always use a private UTS namespace on FreeBSD. This
 	// should be optional but needs a FreeBSD section in the OCI runtime
 	// specification.
 	return true
+}
+
+// hasCapSysResource returns whether the current process has CAP_SYS_RESOURCE.
+func hasCapSysResource() (bool, error) {
+	return true, nil
+}
+
+// triggerAutofsMount is a no-op on FreeBSD (no autofs / Statx equivalent needed).
+func triggerAutofsMount(_ string) {}
+
+// triggerAutofsMountInRoot is a no-op on FreeBSD.
+func triggerAutofsMountInRoot(_, _ string) {}
+
+// containerPathIsFile returns true if the given containerPath is a file
+func containerPathIsFile(root protectedroot.PathRoot, containerPath string) (bool, error) {
+	// Note: FreeBSD has no TOCTOU-safe root-confined resolution available
+	// (unlike Linux's openat2 RESOLVE_IN_ROOT-based approach), so this uses
+	// root.Join() instead, which only protects against static path traversal.
+	// That is acceptable here because this is only called before the
+	// container is started, so it is not subject to race conditions with the
+	// container process.
+	path, err := root.Join(containerPath)
+	if err != nil {
+		return false, err
+	}
+
+	st, err := os.Lstat(path)
+	if err == nil && !st.IsDir() {
+		return true, nil
+	}
+	return false, err
+}
+
+// createSecretMountPoint creates the mount point of a secret in the directory
+// mounted on /run/secrets, as the OCI runtime cannot create it when that
+// directory is read-only.
+func (c *Container) createSecretMountPoint(srcDir, name string) error {
+	if srcDir == "" {
+		return nil
+	}
+	path, err := securejoin.SecureJoin(srcDir, name)
+	if err != nil {
+		return err
+	}
+	if err := umask.MkdirAllIgnoreUmask(filepath.Dir(path), os.FileMode(0o755)); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return err
+	}
+	return f.Close()
 }

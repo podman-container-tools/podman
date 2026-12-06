@@ -1,14 +1,13 @@
 package volumes
 
 import (
-	"context"
 	"fmt"
 
-	"github.com/containers/common/pkg/completion"
-	"github.com/containers/podman/v4/cmd/podman/parse"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/pkg/domain/entities"
 	"github.com/spf13/cobra"
+	"go.podman.io/common/pkg/completion"
+	"go.podman.io/podman/v6/cmd/podman/parse"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/pkg/domain/entities"
 )
 
 var (
@@ -22,8 +21,9 @@ var (
 		RunE:              create,
 		ValidArgsFunction: completion.AutocompleteNone,
 		Example: `podman volume create myvol
-  podman volume create
-  podman volume create --label foo=bar myvol`,
+podman volume create
+podman volume create --label foo=bar myvol
+podman volume create --uid 4321 --gid 1234 myvol`,
 	}
 )
 
@@ -33,6 +33,8 @@ var (
 		Label  []string
 		Opts   []string
 		Ignore bool
+		UID    int
+		GID    int
 	}{}
 )
 
@@ -57,12 +59,18 @@ func init() {
 
 	ignoreFlagName := "ignore"
 	flags.BoolVar(&opts.Ignore, ignoreFlagName, false, "Don't fail if volume already exists")
+
+	uidFlagName := "uid"
+	flags.IntVar(&opts.UID, uidFlagName, 0, "Set the UID of the volume owner")
+	_ = createCommand.RegisterFlagCompletionFunc(uidFlagName, completion.AutocompleteNone)
+
+	gidFlagName := "gid"
+	flags.IntVar(&opts.GID, gidFlagName, 0, "Set the GID of the volume owner")
+	_ = createCommand.RegisterFlagCompletionFunc(gidFlagName, completion.AutocompleteNone)
 }
 
 func create(cmd *cobra.Command, args []string) error {
-	var (
-		err error
-	)
+	var err error
 	if len(args) > 0 {
 		createOpts.Name = args[0]
 	}
@@ -77,7 +85,13 @@ func create(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("unable to process options: %w", err)
 	}
-	response, err := registry.ContainerEngine().VolumeCreate(context.Background(), createOpts)
+	if cmd.Flags().Changed("uid") {
+		createOpts.UID = &opts.UID
+	}
+	if cmd.Flags().Changed("gid") {
+		createOpts.GID = &opts.GID
+	}
+	response, err := registry.ContainerEngine().VolumeCreate(cmd.Context(), createOpts)
 	if err != nil {
 		return err
 	}

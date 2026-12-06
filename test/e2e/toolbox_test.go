@@ -1,3 +1,5 @@
+//go:build linux || freebsd
+
 package integration
 
 /*
@@ -34,26 +36,28 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/containers/podman/v4/libpod/define"
-	. "github.com/containers/podman/v4/test/utils"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	. "github.com/onsi/gomega/gexec"
+	"go.podman.io/podman/v6/libpod/define"
+	. "go.podman.io/podman/v6/test/utils"
 )
 
 var _ = Describe("Toolbox-specific testing", func() {
-
 	It("podman run --dns=none - allows self-management of /etc/resolv.conf", func() {
-		session := podmanTest.Podman([]string{"run", "--dns", "none", ALPINE, "sh", "-c",
-			"rm -f /etc/resolv.conf; touch -d '1970-01-01 00:02:03' /etc/resolv.conf; stat -c %s:%Y /etc/resolv.conf"})
+		session := podmanTest.Podman([]string{
+			"run", "--dns", "none", ALPINE, "sh", "-c",
+			"rm -f /etc/resolv.conf; touch -d '1970-01-01 00:02:03' /etc/resolv.conf; stat -c %s:%Y /etc/resolv.conf",
+		})
 		session.WaitWithDefaultTimeout()
 		Expect(session).Should(ExitCleanly())
 		Expect(session.OutputToString()).To(ContainSubstring("0:123"))
 	})
 
 	It("podman run --no-hosts - allows self-management of /etc/hosts", func() {
-		session := podmanTest.Podman([]string{"run", "--no-hosts", ALPINE, "sh", "-c",
-			"rm -f /etc/hosts; touch -d '1970-01-01 00:02:03' /etc/hosts; stat -c %s:%Y /etc/hosts"})
+		session := podmanTest.Podman([]string{
+			"run", "--no-hosts", ALPINE, "sh", "-c",
+			"rm -f /etc/hosts; touch -d '1970-01-01 00:02:03' /etc/hosts; stat -c %s:%Y /etc/hosts",
+		})
 		session.WaitWithDefaultTimeout()
 		Expect(session).Should(ExitCleanly())
 		Expect(session.OutputToString()).To(ContainSubstring("0:123"))
@@ -62,6 +66,11 @@ var _ = Describe("Toolbox-specific testing", func() {
 	It("podman create --ulimit host + podman exec - correctly mirrors hosts ulimits", func() {
 		if podmanTest.RemoteTest {
 			Skip("Ulimit check does not work with a remote client")
+		}
+		info := GetHostDistributionInfo()
+		if info.Distribution == "debian" {
+			// "expected 1048576 to be >= 1073741816"
+			Skip("FIXME 2024-05-28 fails on debian, maybe because of systemd 256?")
 		}
 		var session *PodmanSessionIntegration
 		var containerHardLimit int
@@ -72,8 +81,10 @@ var _ = Describe("Toolbox-specific testing", func() {
 		Expect(err).ToNot(HaveOccurred())
 		GinkgoWriter.Printf("Expected value: %d", rlimit.Max)
 
-		session = podmanTest.Podman([]string{"create", "--name", "test", "--ulimit", "host", ALPINE,
-			"sleep", "1000"})
+		session = podmanTest.Podman([]string{
+			"create", "--name", "test", "--ulimit", "host", ALPINE,
+			"sleep", "1000",
+		})
 		session.WaitWithDefaultTimeout()
 		Expect(session).Should(ExitCleanly())
 
@@ -81,8 +92,10 @@ var _ = Describe("Toolbox-specific testing", func() {
 		session.WaitWithDefaultTimeout()
 		Expect(session).Should(ExitCleanly())
 
-		session = podmanTest.Podman([]string{"exec", "test", "sh", "-c",
-			"ulimit -H -n"})
+		session = podmanTest.Podman([]string{
+			"exec", "test", "sh", "-c",
+			"ulimit -H -n",
+		})
 		session.WaitWithDefaultTimeout()
 		Expect(session).Should(ExitCleanly())
 		containerHardLimit, err = strconv.Atoi(strings.Trim(session.OutputToString(), "\n"))
@@ -96,7 +109,6 @@ var _ = Describe("Toolbox-specific testing", func() {
 		if podmanTest.RemoteTest {
 			Skip("Shm size check does not work with a remote client")
 		}
-		SkipIfRootlessCgroupsV1("Not supported for rootless + CgroupsV1")
 		var session *PodmanSessionIntegration
 		var cmd *exec.Cmd
 		var hostShmSize, containerShmSize int
@@ -113,8 +125,10 @@ var _ = Describe("Toolbox-specific testing", func() {
 		hostShmSize, err = strconv.Atoi(fields[1])
 		Expect(err).ToNot(HaveOccurred())
 
-		session = podmanTest.Podman([]string{"create", "--name", "test", "--ipc=host", "--pid=host", ALPINE,
-			"sleep", "1000"})
+		session = podmanTest.Podman([]string{
+			"create", "--name", "test", "--ipc=host", "--pid=host", ALPINE,
+			"sleep", "1000",
+		})
 		session.WaitWithDefaultTimeout()
 		Expect(session).Should(ExitCleanly())
 
@@ -122,8 +136,10 @@ var _ = Describe("Toolbox-specific testing", func() {
 		session.WaitWithDefaultTimeout()
 		Expect(session).Should(ExitCleanly())
 
-		session = podmanTest.Podman([]string{"exec", "test",
-			"df", "/dev/shm"})
+		session = podmanTest.Podman([]string{
+			"exec", "test",
+			"df", "/dev/shm",
+		})
 		session.WaitWithDefaultTimeout()
 		Expect(session).Should(ExitCleanly())
 		lines = session.OutputToStringArray()
@@ -139,8 +155,10 @@ var _ = Describe("Toolbox-specific testing", func() {
 
 	It("podman create --userns=keep-id --user root:root - entrypoint - entrypoint is executed as root", func() {
 		SkipIfNotRootless("only meaningful when run rootless")
-		session := podmanTest.Podman([]string{"run", "--userns=keep-id", "--user", "root:root", ALPINE,
-			"id"})
+		session := podmanTest.Podman([]string{
+			"run", "--userns=keep-id", "--user", "root:root", ALPINE,
+			"id",
+		})
 		session.WaitWithDefaultTimeout()
 		Expect(session).Should(ExitCleanly())
 		Expect(session.OutputToString()).To(ContainSubstring("uid=0(root) gid=0(root)"))
@@ -157,8 +175,10 @@ var _ = Describe("Toolbox-specific testing", func() {
 		currentGroup, err := user.LookupGroupId(currentUser.Gid)
 		Expect(err).ToNot(HaveOccurred())
 
-		session = podmanTest.Podman([]string{"create", "--name", "test", "--userns=keep-id", ALPINE,
-			"sleep", "1000"})
+		session = podmanTest.Podman([]string{
+			"create", "--name", "test", "--userns=keep-id", ALPINE,
+			"sleep", "1000",
+		})
 		session.WaitWithDefaultTimeout()
 		Expect(session).Should(ExitCleanly())
 		Expect(err).ToNot(HaveOccurred())
@@ -171,154 +191,57 @@ var _ = Describe("Toolbox-specific testing", func() {
 			currentUser.Uid, currentUser.Username,
 			currentGroup.Gid, currentGroup.Name)
 
-		session = podmanTest.Podman([]string{"exec", "test",
-			"id"})
+		session = podmanTest.Podman([]string{
+			"exec", "test",
+			"id",
+		})
 		session.WaitWithDefaultTimeout()
 		Expect(session).Should(ExitCleanly())
 		Expect(session.OutputToString()).To(ContainSubstring(expectedOutput))
 	})
 
-	It("podman create --userns=keep-id - entrypoint - adding user with useradd and then removing their password", func() {
-		SkipIfNotRootless("only meaningful when run rootless")
-		var session *PodmanSessionIntegration
+	It("podman run --userns=keep-id - modify /etc/passwd and /etc/group", func() {
+		passwdLine := "testuser:x:1001:1001::/home/testuser:/bin/sh"
+		groupLine := "testuser:x:1001:"
 
-		var username = "testuser"
-		var homeDir = "/home/testuser"
-		var shell = "/bin/sh"
-		var uid = "1001"
-		var gid = "1001"
-
-		useradd := fmt.Sprintf("useradd --home-dir %s --shell %s --uid %s %s",
-			homeDir, shell, uid, username)
-		passwd := fmt.Sprintf("passwd --delete %s", username)
-		session = podmanTest.Podman([]string{"create", "--log-driver", "k8s-file", "--name", "test", "--userns=keep-id", "--user", "root:root", fedoraToolbox, "sh", "-c",
-			fmt.Sprintf("%s; %s; echo READY; sleep 1000", useradd, passwd)})
+		// ensure that the container can edit passwd and group files
+		session := podmanTest.Podman([]string{
+			"run", "--log-driver", "k8s-file", "--name", "test", "--userns=keep-id",
+			"--user", "root:root", ALPINE, "sh", "-c",
+			fmt.Sprintf("echo %s > /etc/passwd && echo %s > /etc/group && cat /etc/passwd && cat /etc/group", passwdLine, groupLine),
+		})
 		session.WaitWithDefaultTimeout()
 		Expect(session).Should(ExitCleanly())
-
-		session = podmanTest.Podman([]string{"start", "test"})
-		session.WaitWithDefaultTimeout()
-		Expect(session).Should(ExitCleanly())
-
-		Expect(WaitContainerReady(podmanTest, "test", "READY", 5, 1)).To(BeTrue())
-
-		expectedOutput := fmt.Sprintf("%s:x:%s:%s::%s:%s",
-			username, uid, gid, homeDir, shell)
-
-		session = podmanTest.Podman([]string{"exec", "test", "cat", "/etc/passwd"})
-		session.WaitWithDefaultTimeout()
-		Expect(session).Should(ExitCleanly())
-		Expect(session.OutputToString()).To(ContainSubstring(expectedOutput))
-
-		expectedOutput = "passwd: Note: deleting a password also unlocks the password."
-
-		session = podmanTest.Podman([]string{"logs", "test"})
-		session.WaitWithDefaultTimeout()
-		Expect(session).Should(Exit(0))
-		Expect(session.ErrorToString()).To(ContainSubstring(expectedOutput))
-	})
-
-	It("podman create --userns=keep-id + podman exec - adding group with groupadd", func() {
-		SkipIfNotRootless("only meaningful when run rootless")
-		var session *PodmanSessionIntegration
-
-		var groupName = "testgroup"
-		var gid = "1001"
-
-		groupadd := fmt.Sprintf("groupadd --gid %s %s", gid, groupName)
-
-		session = podmanTest.Podman([]string{"create", "--log-driver", "k8s-file", "--name", "test", "--userns=keep-id", "--user", "root:root", fedoraToolbox, "sh", "-c",
-			fmt.Sprintf("%s; echo READY; sleep 1000", groupadd)})
-		session.WaitWithDefaultTimeout()
-		Expect(session).Should(ExitCleanly())
-
-		session = podmanTest.Podman([]string{"start", "test"})
-		session.WaitWithDefaultTimeout()
-		Expect(session).Should(ExitCleanly())
-
-		Expect(WaitContainerReady(podmanTest, "test", "READY", 5, 1)).To(BeTrue())
-
-		session = podmanTest.Podman([]string{"exec", "test", "cat", "/etc/group"})
-		session.WaitWithDefaultTimeout()
-		Expect(session).Should(ExitCleanly())
-		Expect(session.OutputToString()).To(ContainSubstring(groupName))
-
-		session = podmanTest.Podman([]string{"logs", "test"})
-		session.WaitWithDefaultTimeout()
-		Expect(session).Should(ExitCleanly())
-		Expect(session.OutputToString()).To(ContainSubstring("READY"))
-	})
-
-	It("podman create --userns=keep-id - entrypoint - modifying existing user with usermod - add to new group, change home/shell/uid", func() {
-		SkipIfNotRootless("only meaningful when run rootless")
-		var session *PodmanSessionIntegration
-		var badHomeDir = "/home/badtestuser"
-		var badShell = "/bin/sh"
-		var badUID = "1001"
-		var username = "testuser"
-		var homeDir = "/home/testuser"
-		var shell = "/bin/bash"
-		var uid = "1411"
-		var groupName = "testgroup"
-		var gid = "1422"
-
-		// The use of bad* in the name of variables does not imply the invocation
-		// of useradd should fail The user is supposed to be created successfully
-		// but later his information (uid, home, shell,..) is changed via usermod.
-		useradd := fmt.Sprintf("useradd --home-dir %s --shell %s --uid %s %s",
-			badHomeDir, badShell, badUID, username)
-		groupadd := fmt.Sprintf("groupadd --gid %s %s",
-			gid, groupName)
-		usermod := fmt.Sprintf("usermod --append --groups wheel --home %s --shell %s --uid %s --gid %s %s",
-			homeDir, shell, uid, gid, username)
-
-		session = podmanTest.Podman([]string{"create", "--log-driver", "k8s-file", "--name", "test", "--userns=keep-id", "--user", "root:root", fedoraToolbox, "sh", "-c",
-			fmt.Sprintf("%s; %s; %s; echo READY; sleep 1000", useradd, groupadd, usermod)})
-		session.WaitWithDefaultTimeout()
-		Expect(session).Should(ExitCleanly())
-
-		session = podmanTest.Podman([]string{"start", "test"})
-		session.WaitWithDefaultTimeout()
-		Expect(session).Should(ExitCleanly())
-
-		Expect(WaitContainerReady(podmanTest, "test", "READY", 5, 1)).To(BeTrue())
-
-		expectedUser := fmt.Sprintf("%s:x:%s:%s::%s:%s",
-			username, uid, gid, homeDir, shell)
-
-		session = podmanTest.Podman([]string{"exec", "test", "cat", "/etc/passwd"})
-		session.WaitWithDefaultTimeout()
-		Expect(session).Should(ExitCleanly())
-		Expect(session.OutputToString()).To(ContainSubstring(expectedUser))
-
-		session = podmanTest.Podman([]string{"logs", "test"})
-		session.WaitWithDefaultTimeout()
-		Expect(session).Should(ExitCleanly())
-		Expect(session.OutputToString()).To(ContainSubstring("READY"))
+		Expect(session.OutputToString()).Should(ContainSubstring(passwdLine))
+		Expect(session.OutputToString()).Should(ContainSubstring(groupLine))
 	})
 
 	It("podman run --privileged --userns=keep-id --user root:root - entrypoint - (bind)mounting", func() {
 		SkipIfNotRootless("only meaningful when run rootless")
 		var session *PodmanSessionIntegration
 
-		session = podmanTest.Podman([]string{"run", "--privileged", "--userns=keep-id", "--user", "root:root", ALPINE,
-			"mount", "-t", define.TypeTmpfs, define.TypeTmpfs, "/tmp"})
+		session = podmanTest.Podman([]string{
+			"run", "--privileged", "--userns=keep-id", "--user", "root:root", ALPINE,
+			"mount", "-t", define.TypeTmpfs, define.TypeTmpfs, "/tmp",
+		})
 		session.WaitWithDefaultTimeout()
 		Expect(session).Should(ExitCleanly())
 
-		session = podmanTest.Podman([]string{"run", "--privileged", "--userns=keep-id", "--user", "root:root", ALPINE,
-			"mount", "--rbind", "/tmp", "/var/tmp"})
+		session = podmanTest.Podman([]string{
+			"run", "--privileged", "--userns=keep-id", "--user", "root:root", ALPINE,
+			"mount", "--rbind", "/tmp", "/var/tmp",
+		})
 		session.WaitWithDefaultTimeout()
 		Expect(session).Should(ExitCleanly())
 	})
 
-	It("podman create + start - with all needed switches for create - sleep as entry-point", func() {
+	It("podman create + start - with all needed switches for create", func() {
 		SkipIfNotRootless("only meaningful when run rootless")
-		var session *PodmanSessionIntegration
 
 		// These should be most of the switches that Toolbox uses to create a "toolbox" container
 		// https://github.com/containers/toolbox/blob/main/src/cmd/create.go
-		session = podmanTest.Podman([]string{"create",
+		session := podmanTest.Podman([]string{
+			"create",
 			"--log-driver", "k8s-file",
 			"--dns", "none",
 			"--hostname", "toolbox",
@@ -333,20 +256,15 @@ var _ = Describe("Toolbox-specific testing", func() {
 			"--ulimit", "host",
 			"--userns=keep-id",
 			"--user", "root:root",
-			fedoraToolbox, "sh", "-c", "echo READY; sleep 1000"})
+			ALPINE, "sh", "-c", "echo READY",
+		})
 		session.WaitWithDefaultTimeout()
 		Expect(session).Should(ExitCleanly())
 
-		session = podmanTest.Podman([]string{"start", "test"})
+		session = podmanTest.Podman([]string{"start", "-a", "test"})
 		session.WaitWithDefaultTimeout()
 		Expect(session).Should(ExitCleanly())
-
-		Expect(WaitContainerReady(podmanTest, "test", "READY", 5, 1)).To(BeTrue())
-
-		session = podmanTest.Podman([]string{"logs", "test"})
-		session.WaitWithDefaultTimeout()
-		Expect(session).Should(ExitCleanly())
-		Expect(session.OutputToString()).To(ContainSubstring("READY"))
+		Expect(session.OutputToString()).Should(ContainSubstring("READY"))
 	})
 
 	It("podman run --userns=keep-id check $HOME", func() {
@@ -355,22 +273,21 @@ var _ = Describe("Toolbox-specific testing", func() {
 		currentUser, err := user.Current()
 		Expect(err).ToNot(HaveOccurred())
 
-		session = podmanTest.Podman([]string{"run", "-v", fmt.Sprintf("%s:%s", currentUser.HomeDir, currentUser.HomeDir), "--userns=keep-id", fedoraToolbox, "sh", "-c", "echo $HOME"})
+		session = podmanTest.Podman([]string{"run", "-v", fmt.Sprintf("%s:%s", currentUser.HomeDir, currentUser.HomeDir), "--userns=keep-id", ALPINE, "sh", "-c", "echo $HOME"})
 		session.WaitWithDefaultTimeout()
 		Expect(session).Should(ExitCleanly())
 		Expect(session.OutputToString()).To(ContainSubstring(currentUser.HomeDir))
 
-		if isRootless() {
-			location := path.Dir(currentUser.HomeDir)
-			volumeArg := fmt.Sprintf("%s:%s", location, location)
-			session = podmanTest.Podman([]string{"run",
-				"--userns=keep-id",
-				"--volume", volumeArg,
-				fedoraToolbox, "sh", "-c", "echo $HOME"})
-			session.WaitWithDefaultTimeout()
-			Expect(session).Should(ExitCleanly())
-			Expect(session.OutputToString()).To(ContainSubstring(currentUser.HomeDir))
-		}
+		location := path.Dir(currentUser.HomeDir)
+		volumeArg := fmt.Sprintf("%s:%s", location, location)
+		session = podmanTest.Podman([]string{
+			"run",
+			"--userns=keep-id",
+			"--volume", volumeArg,
+			ALPINE, "sh", "-c", "echo $HOME",
+		})
+		session.WaitWithDefaultTimeout()
+		Expect(session).Should(ExitCleanly())
+		Expect(session.OutputToString()).To(ContainSubstring(currentUser.HomeDir))
 	})
-
 })

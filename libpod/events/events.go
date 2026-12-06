@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/containers/storage/pkg/stringid"
+	"go.podman.io/storage/pkg/stringid"
 )
 
 // ErrNoJournaldLogging indicates that there is no journald logging
@@ -15,30 +15,13 @@ var ErrNoJournaldLogging = errors.New("no support for journald logging")
 
 // String returns a string representation of EventerType
 func (et EventerType) String() string {
-	switch et {
-	case LogFile:
-		return "file"
-	case Journald:
-		return "journald"
-	case Memory:
-		return "memory"
-	case Null:
-		return "none"
-	default:
-		return "invalid"
-	}
+	return string(et)
 }
 
 // IsValidEventer checks if the given string is a valid eventer type.
 func IsValidEventer(eventer string) bool {
-	switch eventer {
-	case LogFile.String():
-		return true
-	case Journald.String():
-		return true
-	case Memory.String():
-		return true
-	case Null.String():
+	switch EventerType(eventer) {
+	case LogFile, Journald, Null:
 		return true
 	default:
 		return false
@@ -60,8 +43,7 @@ func (e *Event) ToJSONString() (string, error) {
 	return string(b), err
 }
 
-// ToHumanReadable returns human-readable event as a formatted string
-func (e *Event) ToHumanReadable(truncate bool) string {
+func (e *Event) toHumanReadable(truncate bool, omitTime bool) string {
 	if e == nil {
 		return ""
 	}
@@ -70,14 +52,24 @@ func (e *Event) ToHumanReadable(truncate bool) string {
 	if truncate {
 		id = stringid.TruncateID(id)
 	}
+
+	var prefix string
+	if omitTime {
+		prefix = fmt.Sprintf("%s %s", e.Type, e.Status)
+	} else {
+		prefix = fmt.Sprintf("%s %s %s", e.Time, e.Type, e.Status)
+	}
+
 	switch e.Type {
 	case Container, Pod:
-		humanFormat = fmt.Sprintf("%s %s %s %s (image=%s, name=%s", e.Time, e.Type, e.Status, id, e.Image, e.Name)
+		humanFormat = fmt.Sprintf("%s %s (image=%s, name=%s", prefix, id, e.Image, e.Name)
 		if e.PodID != "" {
 			humanFormat += fmt.Sprintf(", pod_id=%s", e.PodID)
 		}
-		if e.HealthStatus != "" {
+		if e.Status == HealthStatus {
 			humanFormat += fmt.Sprintf(", health_status=%s", e.HealthStatus)
+			humanFormat += fmt.Sprintf(", health_failing_streak=%d", e.HealthFailingStreak)
+			humanFormat += fmt.Sprintf(", health_log=%s", e.HealthLog)
 		}
 		// check if the container has labels and add it to the output
 		if len(e.Attributes) > 0 {
@@ -87,29 +79,40 @@ func (e *Event) ToHumanReadable(truncate bool) string {
 		}
 		humanFormat += ")"
 	case Network:
-		humanFormat = fmt.Sprintf("%s %s %s %s (container=%s, name=%s)", e.Time, e.Type, e.Status, id, id, e.Network)
-	case Image:
-		humanFormat = fmt.Sprintf("%s %s %s %s %s", e.Time, e.Type, e.Status, id, e.Name)
+		if e.Status == Create || e.Status == Remove {
+			if netdriver, exists := e.Attributes["driver"]; exists {
+				humanFormat = fmt.Sprintf("%s %s (name=%s, type=%s)", prefix, e.ID, e.Network, netdriver)
+			}
+		} else {
+			humanFormat = fmt.Sprintf("%s %s (container=%s, name=%s)", prefix, id, id, e.Network)
+		}
+	case Image, Artifact:
+		humanFormat = fmt.Sprintf("%s %s %s", prefix, id, e.Name)
+		if e.Error != "" {
+			humanFormat += " " + e.Error
+		}
 	case System:
 		if e.Name != "" {
-			humanFormat = fmt.Sprintf("%s %s %s %s", e.Time, e.Type, e.Status, e.Name)
+			humanFormat = fmt.Sprintf("%s %s", prefix, e.Name)
 		} else {
-			humanFormat = fmt.Sprintf("%s %s %s", e.Time, e.Type, e.Status)
+			humanFormat = prefix
 		}
-	case Volume, Machine:
-		humanFormat = fmt.Sprintf("%s %s %s %s", e.Time, e.Type, e.Status, e.Name)
+	case Machine, Volume:
+		humanFormat = fmt.Sprintf("%s %s", prefix, e.Name)
+	case Secret:
+		humanFormat = fmt.Sprintf("%s %s", prefix, id)
 	}
 	return humanFormat
 }
 
-// NewEventFromString takes stringified json and converts
-// it to an event
-func newEventFromJSONString(event string) (*Event, error) {
-	e := new(Event)
-	if err := json.Unmarshal([]byte(event), e); err != nil {
-		return nil, err
-	}
-	return e, nil
+// ToHumanReadable returns human-readable event as a formatted string
+func (e *Event) ToHumanReadable(truncate bool) string {
+	return e.toHumanReadable(truncate, false)
+}
+
+// ToHumanReadableWithoutTime returns human-readable event as a formatted string without timestamp prefix
+func (e *Event) ToHumanReadableWithoutTime(truncate bool) string {
+	return e.toHumanReadable(truncate, true)
 }
 
 // String converts a Type to a string
@@ -125,6 +128,8 @@ func (s Status) String() string {
 // StringToType converts string to an EventType
 func StringToType(name string) (Type, error) {
 	switch name {
+	case Artifact.String():
+		return Artifact, nil
 	case Container.String():
 		return Container, nil
 	case Image.String():
@@ -139,6 +144,8 @@ func StringToType(name string) (Type, error) {
 		return System, nil
 	case Volume.String():
 		return Volume, nil
+	case Secret.String():
+		return Secret, nil
 	case "":
 		return "", ErrEventTypeBlank
 	}
@@ -160,6 +167,8 @@ func StringToStatus(name string) (Status, error) {
 		return Cleanup, nil
 	case Commit.String():
 		return Commit, nil
+	case Copy.String():
+		return Copy, nil
 	case Create.String():
 		return Create, nil
 	case Exec.String():
@@ -194,6 +203,8 @@ func StringToStatus(name string) (Status, error) {
 		return Prune, nil
 	case Pull.String():
 		return Pull, nil
+	case PullError.String():
+		return PullError, nil
 	case Push.String():
 		return Push, nil
 	case Refresh.String():
@@ -226,6 +237,8 @@ func StringToStatus(name string) (Status, error) {
 		return Unpause, nil
 	case Untag.String():
 		return Untag, nil
+	case Update.String():
+		return Update, nil
 	}
 	return "", fmt.Errorf("unknown event status %q", name)
 }

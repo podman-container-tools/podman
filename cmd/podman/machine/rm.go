@@ -3,33 +3,28 @@
 package machine
 
 import (
-	"bufio"
-	"fmt"
-	"os"
-	"strings"
+	"errors"
 
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/libpod/events"
-	"github.com/containers/podman/v4/pkg/machine"
 	"github.com/spf13/cobra"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/libpod/events"
+	"go.podman.io/podman/v6/pkg/machine"
+	"go.podman.io/podman/v6/pkg/machine/define"
+	"go.podman.io/podman/v6/pkg/machine/shim"
 )
 
-var (
-	rmCmd = &cobra.Command{
-		Use:               "rm [options] [MACHINE]",
-		Short:             "Remove an existing machine",
-		Long:              "Remove a managed virtual machine ",
-		PersistentPreRunE: machinePreRunE,
-		RunE:              rm,
-		Args:              cobra.MaximumNArgs(1),
-		Example:           `podman machine rm podman-machine-default`,
-		ValidArgsFunction: autocompleteMachine,
-	}
-)
+var rmCmd = &cobra.Command{
+	Use:               "rm [options] [MACHINE]",
+	Short:             "Remove an existing machine",
+	Long:              "Remove a managed virtual machine ",
+	PersistentPreRunE: machinePreRunE,
+	RunE:              rm,
+	Args:              cobra.MaximumNArgs(1),
+	Example:           `podman machine rm podman-machine-default`,
+	ValidArgsFunction: AutocompleteMachine,
+}
 
-var (
-	destroyOptions machine.RemoveOptions
-)
+var destroyOptions machine.RemoveOptions
 
 func init() {
 	registry.Commands = append(registry.Commands, registry.CliCommand{
@@ -46,44 +41,36 @@ func init() {
 
 	imageFlagName := "save-image"
 	flags.BoolVar(&destroyOptions.SaveImage, imageFlagName, false, "Do not delete the image file")
+
+	flags.BoolVar(
+		&destroyOptions.ReExec,
+		"reexec", false,
+		"process was rexeced",
+	)
+	_ = flags.MarkHidden("reexec")
 }
 
-func rm(_ *cobra.Command, args []string) error {
-	var (
-		err error
-		vm  machine.VM
-	)
+func rm(cmd *cobra.Command, args []string) error {
+	var err error
 	vmName := defaultMachineName
 	if len(args) > 0 && len(args[0]) > 0 {
 		vmName = args[0]
 	}
 
-	vm, err = provider.LoadVMByName(vmName)
-	if err != nil {
-		return err
-	}
-	confirmationMessage, remove, err := vm.Remove(vmName, destroyOptions)
+	mc, vmProvider, err := shim.VMExists(vmName)
 	if err != nil {
 		return err
 	}
 
-	if !destroyOptions.Force {
-		// Warn user
-		fmt.Println(confirmationMessage)
-		reader := bufio.NewReader(os.Stdin)
-		fmt.Print("Are you sure you want to continue? [y/N] ")
-		answer, err := reader.ReadString('\n')
-		if err != nil {
-			return err
-		}
-		if strings.ToLower(answer)[0] != 'y' {
+	if err := shim.Remove(mc, vmProvider, destroyOptions); err != nil {
+		// ErrRelaunchSucceeded is not a real error: it signals that
+		// an elevated child process completed the removal successfully.
+		// Exit gracefully.
+		if errors.Is(err, define.ErrRelaunchSucceeded) {
 			return nil
 		}
-	}
-	err = remove()
-	if err != nil {
 		return err
 	}
-	newMachineEvent(events.Remove, events.Event{Name: vmName})
+	newMachineEvent(cmd.Context(), events.Remove, events.Event{Name: vmName})
 	return nil
 }

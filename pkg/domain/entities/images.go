@@ -4,68 +4,28 @@ import (
 	"io"
 	"net/url"
 
-	"github.com/containers/common/pkg/config"
-	"github.com/containers/image/v5/manifest"
-	"github.com/containers/image/v5/signature/signer"
-	"github.com/containers/image/v5/types"
 	encconfig "github.com/containers/ocicrypt/config"
-	entitiesTypes "github.com/containers/podman/v4/pkg/domain/entities/types"
-	"github.com/docker/docker/api/types/container"
-	"github.com/opencontainers/go-digest"
-	v1 "github.com/opencontainers/image-spec/specs-go/v1"
+	"go.podman.io/common/pkg/config"
+	"go.podman.io/image/v5/signature/signer"
+	"go.podman.io/image/v5/types"
+	entitiesTypes "go.podman.io/podman/v6/pkg/domain/entities/types"
 )
 
-type Image struct {
-	ID              string            `json:"Id"`
-	RepoTags        []string          `json:",omitempty"`
-	RepoDigests     []string          `json:",omitempty"`
-	Parent          string            `json:",omitempty"`
-	Comment         string            `json:",omitempty"`
-	Created         string            `json:",omitempty"`
-	Container       string            `json:",omitempty"`
-	ContainerConfig *container.Config `json:",omitempty"`
-	DockerVersion   string            `json:",omitempty"`
-	Author          string            `json:",omitempty"`
-	Config          *container.Config `json:",omitempty"`
-	Architecture    string            `json:",omitempty"`
-	Variant         string            `json:",omitempty"`
-	Os              string            `json:",omitempty"`
-	OsVersion       string            `json:",omitempty"`
-	Size            int64             `json:",omitempty"`
-	VirtualSize     int64             `json:",omitempty"`
-	GraphDriver     string            `json:",omitempty"`
-	RootFS          string            `json:",omitempty"`
-	Metadata        string            `json:",omitempty"`
-
-	// Podman extensions
-	Digest        digest.Digest                 `json:",omitempty"`
-	PodmanVersion string                        `json:",omitempty"`
-	ManifestType  string                        `json:",omitempty"`
-	User          string                        `json:",omitempty"`
-	History       []v1.History                  `json:",omitempty"`
-	NamesHistory  []string                      `json:",omitempty"`
-	HealthCheck   *manifest.Schema2HealthConfig `json:",omitempty"`
-}
-
-func (i *Image) Id() string { //nolint:revive,stylecheck
-	return i.ID
-}
-
-// swagger:model LibpodImageSummary
 type ImageSummary = entitiesTypes.ImageSummary
 
 // ImageRemoveOptions can be used to alter image removal.
 type ImageRemoveOptions struct {
 	// All will remove all images.
 	All bool
-	// Foce will force image removal including containers using the images.
+	// Force will force image removal including containers using the images.
 	Force bool
 	// Ignore if a specified image does not exist and do not throw an error.
 	Ignore bool
 	// Confirms if given name is a manifest list and removes it, otherwise returns error.
 	LookupManifest bool
 	// NoPrune will not remove dangling images
-	NoPrune bool
+	NoPrune                      bool
+	DisableForceRemoveContainers bool
 }
 
 // ImageRemoveReport is the response for removing one or more image(s) from storage
@@ -74,8 +34,10 @@ type ImageRemoveReport = entitiesTypes.ImageRemoveReport
 
 type ImageHistoryOptions struct{}
 
-type ImageHistoryLayer = entitiesTypes.ImageHistoryLayer
-type ImageHistoryReport = entitiesTypes.ImageHistoryReport
+type (
+	ImageHistoryLayer  = entitiesTypes.ImageHistoryLayer
+	ImageHistoryReport = entitiesTypes.ImageHistoryReport
+)
 
 // ImagePullOptions are the arguments for pulling images.
 type ImagePullOptions struct {
@@ -102,6 +64,10 @@ type ImagePullOptions struct {
 	// Quiet can be specified to suppress pull progress when pulling.  Ignored
 	// for remote calls.
 	Quiet bool
+	// Retry number of times to retry pull in case of failure
+	Retry *uint
+	// RetryDelay between retries in case of pull failures
+	RetryDelay string
 	// SignaturePolicy to use when pulling.  Ignored for remote calls.
 	SignaturePolicy string
 	// SkipTLSVerify to skip HTTPS and certificate verification.
@@ -115,8 +81,29 @@ type ImagePullOptions struct {
 	OciDecryptConfig *encconfig.DecryptConfig
 }
 
+// ImagePullStatus contains the status of the image pull
+type ImagePullStatus = entitiesTypes.ImagePullStatus
+
+const (
+	ImagePullStatusPulling = entitiesTypes.ImagePullStatusPulling
+	ImagePullStatusSuccess = entitiesTypes.ImagePullStatusSuccess
+	ImagePullStatusError   = entitiesTypes.ImagePullStatusError
+)
+
 // ImagePullReport is the response from pulling one or more images.
 type ImagePullReport = entitiesTypes.ImagePullReport
+
+// ArtifactPullStatus contains the status of the artifact pull
+type ArtifactPullStatus = entitiesTypes.ArtifactPullStatus
+
+const (
+	ArtifactPullStatusPulling = entitiesTypes.ArtifactPullStatusPulling
+	ArtifactPullStatusSuccess = entitiesTypes.ArtifactPullStatusSuccess
+	ArtifactPullStatusSkipped = entitiesTypes.ArtifactPullStatusSkipped
+)
+
+// ArtifactPullProgress contains the information about the progress of the artifact pull
+type ArtifactPullProgress = entitiesTypes.ArtifactPullProgress
 
 // ImagePushOptions are the arguments for pushing images.
 type ImagePushOptions struct {
@@ -147,6 +134,10 @@ type ImagePushOptions struct {
 	// RemoveSignatures, discard any pre-existing signatures in the image.
 	// Ignored for remote calls.
 	RemoveSignatures bool
+	// Retry number of times to retry push in case of failure
+	Retry *uint
+	// RetryDelay between retries in case of push failures
+	RetryDelay string
 	// SignaturePolicy to use when pulling.  Ignored for remote calls.
 	SignaturePolicy string
 	// Signers, if non-empty, asks for signatures to be added during the copy
@@ -192,6 +183,12 @@ type ImagePushOptions struct {
 	// CompressionFormat is used exclusively, and blobs of other compression
 	// algorithms are not reused.
 	ForceCompressionFormat bool
+	// OS to use for platform selection when pushing a manifest list.
+	OS string
+	// Arch to use for platform selection when pushing a manifest list.
+	Arch string
+	// Variant to use for platform selection when pushing a manifest list.
+	Variant string
 }
 
 // ImagePushReport is the response from pushing an image.
@@ -229,23 +226,33 @@ type ImageSearchOptions struct {
 	ListTags bool
 }
 
+// ImageSearchTrue is the string representation of true for
+// the Official and Automated fields in ImageSearchReport.
+const ImageSearchTrue = entitiesTypes.ImageSearchTrue
+
 // ImageSearchReport is the response from searching images.
 type ImageSearchReport = entitiesTypes.ImageSearchReport
 
 // Image List Options
 type ImageListOptions struct {
-	All    bool     `json:"all" schema:"all"`
-	Filter []string `json:"Filter,omitempty"`
+	All bool
+	// ExtendedAttributes is used by the libpod endpoint only to deliver extra information
+	// that the compat endpoint does not
+	ExtendedAttributes bool
+	Filter             []string
 }
 
 type ImagePruneOptions struct {
-	All      bool     `json:"all" schema:"all"`
-	External bool     `json:"external" schema:"external"`
-	Filter   []string `json:"filter" schema:"filter"`
+	All        bool     `json:"all" schema:"all"`
+	External   bool     `json:"external" schema:"external"`
+	BuildCache bool     `json:"buildcache" schema:"buildcache"`
+	Filter     []string `json:"filter" schema:"filter"`
 }
 
-type ImageTagOptions struct{}
-type ImageUntagOptions struct{}
+type (
+	ImageTagOptions   struct{}
+	ImageUntagOptions struct{}
+)
 
 // ImageInspectReport is the data when inspecting an image.
 type ImageInspectReport = entitiesTypes.ImageInspectReport
@@ -294,21 +301,13 @@ type ImageSaveOptions struct {
 	SignaturePolicy string
 }
 
-// ImageScpOptions provide options for securely copying images to and from a remote host
+// ImageScpOptions provides options for ImageEngine.Scp()
 type ImageScpOptions struct {
-	// Remote determines if this entity is operating on a remote machine
-	Remote bool `json:"remote,omitempty"`
-	// File is the input/output file for the save and load Operation
-	File string `json:"file,omitempty"`
-	// Quiet Determines if the save and load operation will be done quietly
-	Quiet bool `json:"quiet,omitempty"`
-	// Image is the image the user is providing to save and load
-	Image string `json:"image,omitempty"`
-	// User is used in conjunction with Transfer to determine if a valid user was given to save from/load into
-	User string `json:"user,omitempty"`
-	// Tag is the name to be used for the image on the destination
-	Tag string `json:"tag,omitempty"`
+	ScpExecuteTransferOptions
 }
+
+// ImageScpReport provides results from ImageEngine.Scp()
+type ImageScpReport struct{}
 
 // ImageScpConnections provides the ssh related information used in remote image transfer
 type ImageScpConnections struct {

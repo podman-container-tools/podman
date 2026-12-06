@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/containers/buildah/pkg/jail"
-	"github.com/containers/podman/v4/libpod"
-	"github.com/containers/podman/v4/pkg/specgen"
 	"github.com/opencontainers/runtime-tools/generate"
 	"github.com/sirupsen/logrus"
+	"go.podman.io/buildah/pkg/jail"
+	"go.podman.io/podman/v6/libpod"
+	"go.podman.io/podman/v6/pkg/specgen"
 )
 
 func specConfigureNamespaces(s *specgen.SpecGenerator, g *generate.Generator, rt *libpod.Runtime, pod *libpod.Pod) error {
@@ -56,6 +56,6 @@ func specConfigureNamespaces(s *specgen.SpecGenerator, g *generate.Generator, rt
 // On FreeBSD 13.3 and later, we can avoid creating a separate vnet jail but
 // only if we can initialise the network after the OCI container is created -
 // the OCI container will own the vnet in this case.
-func needPostConfigureNetNS(s *specgen.SpecGenerator) bool {
-	return jail.NeedVnetJail() == false
+func needPostConfigureNetNS(_ *specgen.SpecGenerator) bool {
+	return !jail.NeedVnetJail()
 }

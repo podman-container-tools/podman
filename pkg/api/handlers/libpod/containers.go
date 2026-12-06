@@ -1,3 +1,5 @@
+//go:build !remote && (linux || freebsd)
+
 package libpod
 
 import (
@@ -6,20 +8,22 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 
-	"github.com/containers/podman/v4/libpod"
-	"github.com/containers/podman/v4/libpod/define"
-	"github.com/containers/podman/v4/pkg/api/handlers"
-	"github.com/containers/podman/v4/pkg/api/handlers/compat"
-	"github.com/containers/podman/v4/pkg/api/handlers/utils"
-	api "github.com/containers/podman/v4/pkg/api/types"
-	"github.com/containers/podman/v4/pkg/domain/entities"
-	"github.com/containers/podman/v4/pkg/domain/infra/abi"
-	"github.com/containers/podman/v4/pkg/util"
 	"github.com/gorilla/schema"
 	"github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/sirupsen/logrus"
+	"go.podman.io/podman/v6/libpod"
+	"go.podman.io/podman/v6/libpod/define"
+	"go.podman.io/podman/v6/pkg/api/handlers"
+	"go.podman.io/podman/v6/pkg/api/handlers/compat"
+	"go.podman.io/podman/v6/pkg/api/handlers/utils"
+	api "go.podman.io/podman/v6/pkg/api/types"
+	"go.podman.io/podman/v6/pkg/domain/entities"
+	"go.podman.io/podman/v6/pkg/domain/infra/abi"
+	"go.podman.io/podman/v6/pkg/specgenutil"
+	"go.podman.io/podman/v6/pkg/util"
 )
 
 func ContainerExists(w http.ResponseWriter, r *http.Request) {
@@ -144,6 +148,11 @@ func GetContainer(w http.ResponseWriter, r *http.Request) {
 		utils.InternalServerError(w, err)
 		return
 	}
+	// if client request old v4 payload we should return v4 compatible json
+	if _, err := utils.SupportedVersion(r, ">=5.0.0"); err != nil {
+		data.Config.V4PodmanCompatMarshal = true
+	}
+
 	utils.WriteResponse(w, http.StatusOK, data)
 }
 
@@ -181,7 +190,7 @@ func MountContainer(w http.ResponseWriter, r *http.Request) {
 		utils.InternalServerError(w, err)
 		return
 	}
-	utils.WriteResponse(w, http.StatusOK, m)
+	utils.WriteResponse(w, http.StatusOK, m.PathWithoutProtection())
 }
 
 func ShowMountedContainers(w http.ResponseWriter, r *http.Request) {
@@ -300,6 +309,7 @@ func Restore(w http.ResponseWriter, r *http.Request) {
 	query := struct {
 		Keep            bool   `schema:"keep"`
 		TCPEstablished  bool   `schema:"tcpEstablished"`
+		TCPClose        bool   `schema:"tcpClose"`
 		Import          bool   `schema:"import"`
 		Name            string `schema:"name"`
 		IgnoreRootFS    bool   `schema:"ignoreRootFS"`
@@ -322,6 +332,7 @@ func Restore(w http.ResponseWriter, r *http.Request) {
 		Name:            query.Name,
 		Keep:            query.Keep,
 		TCPEstablished:  query.TCPEstablished,
+		TCPClose:        query.TCPClose,
 		IgnoreRootFS:    query.IgnoreRootFS,
 		IgnoreVolumes:   query.IgnoreVolumes,
 		IgnoreStaticIP:  query.IgnoreStaticIP,
@@ -399,21 +410,121 @@ func InitContainer(w http.ResponseWriter, r *http.Request) {
 	utils.WriteResponse(w, http.StatusNoContent, "")
 }
 
+// UInt64OrMinusOne is a small helper that unmarshals JSON numbers and allows negative numbers,
+// mapping them to uint64 max to represent "unlimited" for rlimits.
+type UInt64OrMinusOne uint64
+
+func (x *UInt64OrMinusOne) UnmarshalJSON(b []byte) error {
+	var n json.Number
+
+	dec := json.NewDecoder(strings.NewReader(string(b)))
+	dec.UseNumber()
+	if err := dec.Decode(&n); err != nil {
+		return err
+	}
+
+	// Handle signed numbers for the unlimited/maximum case
+	if i, err := n.Int64(); err == nil {
+		if i < 0 {
+			*x = UInt64OrMinusOne(^uint64(0))
+			return nil
+		}
+		*x = UInt64OrMinusOne(uint64(i))
+		return nil
+	}
+
+	// Handle large unsigned values
+	u, err := strconv.ParseUint(n.String(), 10, 64)
+	if err != nil {
+		return fmt.Errorf("failed to parse UInt64OrMinusOne: %w", err)
+	}
+	*x = UInt64OrMinusOne(u)
+	return nil
+}
+
+type WirePOSIXRlimit struct {
+	// Type of the rlimit to set
+	Type string `json:"type"`
+	// Hard is the hard limit for the specified type
+	Hard UInt64OrMinusOne `json:"hard"`
+	// Soft is the soft limit for the specified type
+	Soft UInt64OrMinusOne `json:"soft"`
+}
+
+// updateEntitiesWire mirrors handlers.UpdateEntities but allows -1 for rlimits
+// via the WirePOSIXRlimit numbers.
+type updateEntitiesWire struct {
+	handlers.UpdateEntities
+	Rlimits []WirePOSIXRlimit `json:"r_limits,omitempty"`
+}
+
 func UpdateContainer(w http.ResponseWriter, r *http.Request) {
 	name := utils.GetName(r)
 	runtime := r.Context().Value(api.RuntimeKey).(*libpod.Runtime)
+	decoder := utils.GetDecoder(r)
+	query := struct {
+		RestartPolicy  string `schema:"restartPolicy"`
+		RestartRetries uint   `schema:"restartRetries"`
+	}{
+		// override any golang type defaults
+	}
+
+	if err := decoder.Decode(&query, r.URL.Query()); err != nil {
+		utils.Error(w, http.StatusBadRequest, fmt.Errorf("failed to parse parameters for %s: %w", r.URL.String(), err))
+		return
+	}
+
 	ctr, err := runtime.LookupContainer(name)
 	if err != nil {
 		utils.ContainerNotFound(w, name, err)
 		return
 	}
 
-	options := &handlers.UpdateEntities{Resources: &specs.LinuxResources{}}
-	if err := json.NewDecoder(r.Body).Decode(&options.Resources); err != nil {
-		utils.Error(w, http.StatusInternalServerError, fmt.Errorf("decode(): %w", err))
+	var restartPolicy *string
+	var restartRetries *uint
+	if query.RestartPolicy != "" {
+		restartPolicy = &query.RestartPolicy
+		if query.RestartPolicy == define.RestartPolicyOnFailure {
+			restartRetries = &query.RestartRetries
+		} else if query.RestartRetries != 0 {
+			utils.Error(w, http.StatusBadRequest, errors.New("cannot set restart retries unless restart policy is on-failure"))
+			return
+		}
+	} else if query.RestartRetries != 0 {
+		utils.Error(w, http.StatusBadRequest, errors.New("cannot set restart retries unless restart policy is set"))
 		return
 	}
-	err = ctr.Update(options.Resources)
+
+	wire := updateEntitiesWire{}
+	if err := utils.ReadJSONFromBody(r, &wire); err != nil {
+		utils.Error(w, http.StatusBadRequest, err)
+		return
+	}
+
+	options := wire.UpdateEntities
+	resourceLimits, err := specgenutil.UpdateMajorAndMinorNumbers(&options.LinuxResources, &options.UpdateContainerDevicesLimits)
+	if err != nil {
+		utils.InternalServerError(w, err)
+		return
+	}
+
+	rlimits, err := parseRLimits(wire.Rlimits)
+	if err != nil {
+		utils.Error(w, http.StatusBadRequest, fmt.Errorf("invalid rlimit: %w", err))
+		return
+	}
+
+	updateOptions := &entities.ContainerUpdateOptions{
+		Resources:                       resourceLimits,
+		ChangedHealthCheckConfiguration: &options.UpdateHealthCheckConfig,
+		RestartPolicy:                   restartPolicy,
+		RestartRetries:                  restartRetries,
+		Env:                             options.Env,
+		UnsetEnv:                        options.UnsetEnv,
+		Rlimits:                         rlimits,
+	}
+
+	err = ctr.Update(updateOptions)
 	if err != nil {
 		utils.InternalServerError(w, err)
 		return
@@ -421,25 +532,105 @@ func UpdateContainer(w http.ResponseWriter, r *http.Request) {
 	utils.WriteResponse(w, http.StatusCreated, ctr.ID())
 }
 
-func ShouldRestart(w http.ResponseWriter, r *http.Request) {
-	runtime := r.Context().Value(api.RuntimeKey).(*libpod.Runtime)
-	// Now use the ABI implementation to prevent us from having duplicate
-	// code.
-	containerEngine := abi.ContainerEngine{Libpod: runtime}
+// parseRLimits parses slice of WirePOSIXRlimit to slice of specs.POSIXRlimit.
+// Returns nil when rLimits is empty so that the caller can distinguish if
+// limits are set. Otherwise rlimits will be wiped on every run.
+func parseRLimits(rLimits []WirePOSIXRlimit) ([]specs.POSIXRlimit, error) {
+	if len(rLimits) == 0 {
+		return nil, nil
+	}
+	rl := make([]specs.POSIXRlimit, 0, len(rLimits))
+	for _, rLimit := range rLimits {
+		if rLimit.Type == "" {
+			return nil, fmt.Errorf("invalid value for POSIXRlimit.type: empty")
+		}
+		rl = append(rl, specs.POSIXRlimit{
+			Type: rLimit.Type,
+			Soft: uint64(rLimit.Soft),
+			Hard: uint64(rLimit.Hard),
+		})
+	}
+	return rl, nil
+}
 
-	name := utils.GetName(r)
-	report, err := containerEngine.ShouldRestart(r.Context(), name)
+func CloneContainer(w http.ResponseWriter, r *http.Request) {
+	runtime := r.Context().Value(api.RuntimeKey).(*libpod.Runtime)
+	var body handlers.ContainerCloneEntities
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		utils.Error(w, http.StatusBadRequest, fmt.Errorf("decode(): %w", err))
+		return
+	}
+
+	createOpts, err := newCloneCreateOptions(runtime)
+	if err != nil {
+		utils.InternalServerError(w, err)
+		return
+	}
+	options := entities.ContainerCloneOptions{
+		ID:         utils.GetName(r),
+		CreateOpts: createOpts,
+	}
+	setIfNotNil(&options.Image, body.Image)
+	setIfNotNil(&options.Destroy, body.Destroy)
+	setIfNotNil(&options.Force, body.Force)
+	setIfNotNil(&options.Run, body.Run)
+
+	c := &options.CreateOpts
+	setIfNotNil(&c.Name, body.Name)
+	setIfNotNil(&c.Pod, body.Pod)
+	setIfNotNil(&c.BlkIOWeight, body.BlkIOWeight)
+	c.BlkIOWeightDevice = body.BlkIOWeightDevice
+	setIfNotNil(&c.CPUPeriod, body.CPUPeriod)
+	setIfNotNil(&c.CPUQuota, body.CPUQuota)
+	setIfNotNil(&c.CPUShares, body.CPUShares)
+	setIfNotNil(&c.CPUS, body.CPUs)
+	setIfNotNil(&c.CPUSetCPUs, body.CPUSetCPUs)
+	setIfNotNil(&c.CPUSetMems, body.CPUSetMems)
+	c.DeviceReadBPs = body.DeviceReadBPs
+	c.DeviceWriteBPs = body.DeviceWriteBPs
+	setIfNotNil(&c.Memory, body.Memory)
+	setIfNotNil(&c.MemoryReservation, body.MemoryReservation)
+	setIfNotNil(&c.MemorySwap, body.MemorySwap)
+	setIfNotNil(&c.MemorySwappiness, body.MemorySwappiness)
+
+	if options.Force && !options.Destroy {
+		utils.Error(w, http.StatusBadRequest, fmt.Errorf("cannot set force without destroy: %w", define.ErrInvalidArg))
+		return
+	}
+
+	containerEngine := abi.ContainerEngine{Libpod: runtime}
+	report, err := containerEngine.ContainerClone(r.Context(), options)
 	if err != nil {
 		if errors.Is(err, define.ErrNoSuchCtr) {
-			utils.ContainerNotFound(w, name, err)
+			utils.ContainerNotFound(w, options.ID, err)
 			return
 		}
 		utils.InternalServerError(w, err)
 		return
 	}
-	if report.Value {
-		utils.WriteResponse(w, http.StatusNoContent, "")
-	} else {
-		utils.ContainerNotFound(w, name, define.ErrNoSuchCtr)
+	utils.WriteResponse(w, http.StatusCreated, entities.ContainerCreateResponse{ID: report.Id})
+}
+
+// newCloneCreateOptions returns the create options a clone starts from.
+// Empty values keep the configuration of the original container.
+func newCloneCreateOptions(runtime *libpod.Runtime) (entities.ContainerCreateOptions, error) {
+	rtc, err := runtime.GetConfigNoCopy()
+	if err != nil {
+		return entities.ContainerCreateOptions{}, err
+	}
+	return entities.ContainerCreateOptions{
+		IsClone:              true,
+		MemorySwappiness:     -1,
+		StopTimeout:          rtc.Engine.StopTimeout,
+		HealthLogDestination: define.DefaultHealthCheckLocalDestination,
+		HealthMaxLogCount:    define.DefaultHealthMaxLogCount,
+		HealthMaxLogSize:     define.DefaultHealthMaxLogSize,
+	}, nil
+}
+
+// setIfNotNil sets dst to the value of src when src is set.
+func setIfNotNil[T any](dst *T, src *T) {
+	if src != nil {
+		*dst = *src
 	}
 }

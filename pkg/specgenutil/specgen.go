@@ -9,19 +9,19 @@ import (
 	"strings"
 	"time"
 
-	"github.com/containers/common/pkg/config"
-	"github.com/containers/image/v5/manifest"
-	"github.com/containers/podman/v4/cmd/podman/parse"
-	"github.com/containers/podman/v4/libpod/define"
-	"github.com/containers/podman/v4/pkg/domain/entities"
-	envLib "github.com/containers/podman/v4/pkg/env"
-	"github.com/containers/podman/v4/pkg/namespaces"
-	"github.com/containers/podman/v4/pkg/specgen"
-	systemdDefine "github.com/containers/podman/v4/pkg/systemd/define"
-	"github.com/containers/podman/v4/pkg/util"
 	"github.com/docker/go-units"
 	"github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/opencontainers/selinux/go-selinux"
+	"go.podman.io/common/pkg/config"
+	"go.podman.io/image/v5/manifest"
+	"go.podman.io/podman/v6/cmd/podman/parse"
+	"go.podman.io/podman/v6/libpod/define"
+	"go.podman.io/podman/v6/pkg/domain/entities"
+	envLib "go.podman.io/podman/v6/pkg/env"
+	"go.podman.io/podman/v6/pkg/namespaces"
+	"go.podman.io/podman/v6/pkg/specgen"
+	systemdDefine "go.podman.io/podman/v6/pkg/systemd/define"
+	"go.podman.io/podman/v6/pkg/util"
 )
 
 const (
@@ -141,7 +141,7 @@ func LimitToSwap(memory *specs.LinuxMemory, swap string, ml int64) {
 		memory.Limit = &ml
 		if swap == "" {
 			limit := 2 * ml
-			memory.Swap = &(limit)
+			memory.Swap = &limit
 		}
 	}
 }
@@ -222,10 +222,12 @@ func setNamespaces(rtc *config.Config, s *specgen.SpecGenerator, c *entities.Con
 		}
 	}
 	userns := c.UserNS
-	if userns == "" && c.Pod == "" {
+	// caller must make sure s.Pod is set before calling this function.
+	if userns == "" && s.Pod == "" {
 		if ns, ok := os.LookupEnv("PODMAN_USERNS"); ok {
 			userns = ns
 		} else {
+			// TODO: This should be moved into pkg/specgen/generate so we don't use the client's containers.conf
 			userns = rtc.Containers.UserNS
 		}
 	}
@@ -281,8 +283,7 @@ func GenRlimits(ulimits []string) ([]specs.POSIXRlimit, error) {
 	// Rlimits/Ulimits
 	for _, ulimit := range ulimits {
 		if ulimit == "host" {
-			rlimits = nil
-			break
+			return []specs.POSIXRlimit{}, nil
 		}
 		// `ulimitNameMapping` from go-units uses lowercase and names
 		// without prefixes, e.g. `RLIMIT_NOFILE` should be converted to `nofile`.
@@ -320,12 +321,23 @@ func currentLabelOpts() ([]string, error) {
 	}, nil
 }
 
+// CutSecurityOpt splits a security option into key and value.
+// Docker deprecated the ":" separator but still supports it, so we
+// need to as well.
+func CutSecurityOpt(opt string) (key, val string, hasVal bool) {
+	if strings.Contains(opt, "=") {
+		return strings.Cut(opt, "=")
+	}
+	return strings.Cut(opt, ":")
+}
+
 func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions, args []string) error {
 	rtc, err := config.Default()
 	if err != nil {
 		return err
 	}
 
+	// TODO: This needs to move into pkg/specgen/generate so we aren't using containers.conf on the client.
 	if rtc.Containers.EnableLabeledUsers {
 		defSecurityOpts, err := currentLabelOpts()
 		if err != nil {
@@ -334,6 +346,7 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 
 		c.SecurityOpt = append(defSecurityOpts, c.SecurityOpt...)
 	}
+
 	// validate flags as needed
 	if err := validate(c); err != nil {
 		return err
@@ -350,7 +363,7 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 		if c.NoHealthCheck {
 			return errors.New("cannot specify both --no-healthcheck and --health-cmd")
 		}
-		s.HealthConfig, err = makeHealthCheckFromCli(c.HealthCmd, c.HealthInterval, c.HealthRetries, c.HealthTimeout, c.HealthStartPeriod, false)
+		s.HealthConfig, err = MakeHealthCheckFromCli(c.HealthCmd, c.HealthInterval, c.HealthRetries, c.HealthTimeout, c.HealthStartPeriod, false)
 		if err != nil {
 			return err
 		}
@@ -366,6 +379,12 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 	}
 	s.HealthCheckOnFailureAction = onFailureAction
 
+	s.HealthLogDestination = c.HealthLogDestination
+
+	s.HealthMaxLogCount = c.HealthMaxLogCount
+
+	s.HealthMaxLogSize = c.HealthMaxLogSize
+
 	if c.StartupHCCmd != "" {
 		if c.NoHealthCheck {
 			return errors.New("cannot specify both --no-healthcheck and --health-startup-cmd")
@@ -373,7 +392,7 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 		// The hardcoded "1s" will be discarded, as the startup
 		// healthcheck does not have a period. So just hardcode
 		// something that parses correctly.
-		tmpHcConfig, err := makeHealthCheckFromCli(c.StartupHCCmd, c.StartupHCInterval, c.StartupHCRetries, c.StartupHCTimeout, "1s", true)
+		tmpHcConfig, err := MakeHealthCheckFromCli(c.StartupHCCmd, c.StartupHCInterval, c.StartupHCRetries, c.StartupHCTimeout, "1s", true)
 		if err != nil {
 			return err
 		}
@@ -385,24 +404,35 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 		s.StartupHealthConfig.Successes = int(c.StartupHCSuccesses)
 	}
 
-	if err := setNamespaces(rtc, s, c); err != nil {
-		return err
-	}
+	// It is necessary to parse time values, as user can
+	// set either "0" or "0s" arguments
+	startupHCInterval, _ := time.ParseDuration(c.StartupHCInterval)
+	healthInterval, _ := time.ParseDuration(c.HealthInterval)
 
-	if !s.Terminal {
-		s.Terminal = c.TTY
+	// To keep Docker compatibility, it is necessary
+	// to set health startup interval value to health interval one
+	if startupHCInterval == time.Duration(0) {
+		startupHCInterval = healthInterval
 	}
+	healthStartPeriod, _ := time.ParseDuration(c.HealthStartPeriod)
 
-	if err := verifyExpose(c.Expose); err != nil {
-		return err
-	}
-	// We are not handling the Expose flag yet.
-	// s.PortsExpose = c.Expose
-	if c.Net != nil {
-		s.PortMappings = c.Net.PublishPorts
-	}
-	if !s.PublishExposedPorts {
-		s.PublishExposedPorts = c.PublishAll
+	// This part of code has been created on response to the issue #27724:
+	if c.StartupHCCmd == "" &&
+		startupHCInterval != healthInterval &&
+		healthStartPeriod != time.Duration(0) &&
+		c.HealthCmd != "" {
+		tmpHcConfig, err := MakeHealthCheckFromCli(c.HealthCmd, startupHCInterval.String(), c.StartupHCRetries, c.HealthTimeout, healthStartPeriod.String(), true)
+		if err != nil {
+			return err
+		}
+
+		s.StartupHealthConfig = new(define.StartupHealthCheck)
+		s.StartupHealthConfig.Test = tmpHcConfig.Test
+		s.StartupHealthConfig.Interval = tmpHcConfig.Interval
+		s.StartupHealthConfig.StartPeriod = tmpHcConfig.StartPeriod
+		s.StartupHealthConfig.Timeout = tmpHcConfig.Timeout
+		s.StartupHealthConfig.Retries = tmpHcConfig.Retries
+		s.StartupHealthConfig.Successes = int(c.StartupHCSuccesses)
 	}
 
 	if len(s.Pod) == 0 || len(c.Pod) > 0 {
@@ -418,6 +448,27 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 			return err
 		}
 		s.Pod = podID
+	}
+
+	// Important s.Pod must be set above here.
+	if err := setNamespaces(rtc, s, c); err != nil {
+		return err
+	}
+
+	if s.Terminal == nil {
+		s.Terminal = &c.TTY
+	}
+
+	if err := verifyExpose(c.Expose); err != nil {
+		return err
+	}
+	// We are not handling the Expose flag yet.
+	// s.PortsExpose = c.Expose
+	if c.Net != nil {
+		s.PortMappings = c.Net.PublishPorts
+	}
+	if s.PublishExposedPorts == nil {
+		s.PublishExposedPorts = &c.PublishAll
 	}
 
 	expose, err := CreateExpose(c.Expose)
@@ -450,12 +501,12 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 	// any case.
 	osEnv := envLib.Map(os.Environ())
 
-	if !s.EnvHost {
-		s.EnvHost = c.EnvHost
+	if s.EnvHost == nil {
+		s.EnvHost = &c.EnvHost
 	}
 
-	if !s.HTTPProxy {
-		s.HTTPProxy = c.HTTPProxy
+	if s.HTTPProxy == nil {
+		s.HTTPProxy = &c.HTTPProxy
 	}
 
 	// env-file overrides any previous variables
@@ -511,6 +562,22 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 	if len(s.Annotations) == 0 {
 		s.Annotations = annotations
 	}
+	// Add the user namespace configuration to the annotations
+	if c.UserNS != "" {
+		s.Annotations[define.UserNsAnnotation] = c.UserNS
+	}
+
+	if c.PIDsLimit != nil {
+		s.Annotations[define.PIDsLimitAnnotation] = strconv.FormatInt(*c.PIDsLimit, 10)
+	}
+
+	if c.CPUSetCPUs != "" {
+		s.Annotations[define.CpusetAnnotation] = c.CPUSetCPUs
+	}
+
+	if c.CPUSetMems != "" {
+		s.Annotations[define.MemoryNodesAnnotation] = c.CPUSetMems
+	}
 
 	if len(c.StorageOpts) > 0 {
 		opts := make(map[string]string, len(c.StorageOpts))
@@ -535,12 +602,6 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 		s.Entrypoint = entrypoint
 	}
 
-	// Include the command used to create the container.
-
-	if len(s.ContainerCreateCommand) == 0 {
-		s.ContainerCreateCommand = os.Args
-	}
-
 	if len(inputCommand) > 0 {
 		s.Command = inputCommand
 	}
@@ -548,7 +609,6 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 	// SHM Size
 	if c.ShmSize != "" {
 		val, err := units.RAMInBytes(c.ShmSize)
-
 		if err != nil {
 			return fmt.Errorf("unable to translate --shm-size: %w", err)
 		}
@@ -568,16 +628,19 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 
 	if c.Net != nil {
 		s.Networks = c.Net.Networks
+		s.NetworkOrder = c.Net.NetworkOrder
 	}
 
 	if c.Net != nil {
 		s.HostAdd = c.Net.AddHosts
-		s.UseImageResolvConf = c.Net.UseImageResolvConf
+		s.BaseHostsFile = c.Net.HostsFile
+		s.UseImageResolvConf = &c.Net.UseImageResolvConf
 		s.DNSServers = c.Net.DNSServers
 		s.DNSSearch = c.Net.DNSSearch
 		s.DNSOptions = c.Net.DNSOptions
 		s.NetworkOptions = c.Net.NetworkOptions
-		s.UseImageHosts = c.Net.NoHosts
+		s.UseImageHostname = &c.Net.NoHostname
+		s.UseImageHosts = &c.Net.NoHosts
 	}
 	if len(s.HostUsers) == 0 || len(c.HostUsers) != 0 {
 		s.HostUsers = c.HostUsers
@@ -586,9 +649,6 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 		if len(s.ImageVolumeMode) == 0 {
 			s.ImageVolumeMode = c.ImageVolume
 		}
-	}
-	if len(s.ImageVolumeMode) == 0 {
-		s.ImageVolumeMode = rtc.Engine.ImageVolumeMode
 	}
 	if s.ImageVolumeMode == define.TypeBind {
 		s.ImageVolumeMode = "anonymous"
@@ -622,9 +682,6 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 	if len(s.CgroupsMode) == 0 {
 		s.CgroupsMode = c.CgroupsMode
 	}
-	if s.CgroupsMode == "" {
-		s.CgroupsMode = rtc.Cgroups()
-	}
 
 	if len(s.Groups) == 0 || len(c.GroupAdd) != 0 {
 		s.Groups = c.GroupAdd
@@ -650,11 +707,11 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 	if len(s.CapDrop) == 0 || len(c.CapDrop) != 0 {
 		s.CapDrop = c.CapDrop
 	}
-	if !s.Privileged {
-		s.Privileged = c.Privileged
+	if s.Privileged == nil {
+		s.Privileged = &c.Privileged
 	}
-	if !s.ReadOnlyFilesystem {
-		s.ReadOnlyFilesystem = c.ReadOnly
+	if s.ReadOnlyFilesystem == nil {
+		s.ReadOnlyFilesystem = &c.ReadOnly
 	}
 	if len(s.ConmonPidFile) == 0 || len(c.ConmonPIDFile) != 0 {
 		s.ConmonPidFile = c.ConmonPIDFile
@@ -667,7 +724,8 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 	// Only add ReadWrite tmpfs mounts iff the container is
 	// being run ReadOnly and ReadWriteTmpFS is not disabled,
 	// (user specifying --read-only-tmpfs=false.)
-	s.ReadWriteTmpfs = c.ReadOnly && c.ReadWriteTmpFS
+	localRWTmpfs := c.ReadOnly && c.ReadWriteTmpFS
+	s.ReadWriteTmpfs = &localRWTmpfs
 
 	//  TODO convert to map?
 	// check if key=value and convert
@@ -688,15 +746,7 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 	}
 
 	for _, opt := range c.SecurityOpt {
-		// Docker deprecated the ":" syntax but still supports it,
-		// so we need to as well
-		var key, val string
-		var hasVal bool
-		if strings.Contains(opt, "=") {
-			key, val, hasVal = strings.Cut(opt, "=")
-		} else {
-			key, val, hasVal = strings.Cut(opt, ":")
-		}
+		key, val, hasVal := CutSecurityOpt(opt)
 		if !hasVal &&
 			key != "no-new-privileges" {
 			return fmt.Errorf("invalid --security-opt 1: %q", opt)
@@ -707,7 +757,8 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 			s.Annotations[define.InspectAnnotationApparmor] = val
 		case "label":
 			if val == "nested" {
-				s.ContainerSecurityConfig.LabelNested = true
+				localTrue := true
+				s.ContainerSecurityConfig.LabelNested = &localTrue
 				continue
 			}
 			// TODO selinux opts and label opts are the same thing
@@ -718,8 +769,18 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 		case "proc-opts":
 			s.ProcOpts = strings.Split(val, ",")
 		case "seccomp":
-			s.SeccompProfilePath = val
-			s.Annotations[define.InspectAnnotationSeccomp] = val
+			convertedPath := val
+			// Do not try to convert special value "unconfined",
+			// https://github.com/containers/podman/issues/26855
+			if val != "unconfined" {
+				convertedPath, err = specgen.ConvertWinMountPath(val)
+				if err != nil {
+					// If the conversion fails, use the original path
+					convertedPath = val
+				}
+			}
+			s.SeccompProfilePath = convertedPath
+			s.Annotations[define.InspectAnnotationSeccomp] = convertedPath
 			// this option is for docker compatibility, it is the same as unmask=ALL
 		case "systempaths":
 			if val == "unconfined" {
@@ -728,9 +789,7 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 				return fmt.Errorf("invalid systempaths option %q, only `unconfined` is supported", val)
 			}
 		case "unmask":
-			if hasVal {
-				s.ContainerSecurityConfig.Unmask = append(s.ContainerSecurityConfig.Unmask, val)
-			}
+			s.ContainerSecurityConfig.Unmask = append(s.ContainerSecurityConfig.Unmask, strings.Split(val, ":")...)
 		case "no-new-privileges":
 			noNewPrivileges := true
 			if hasVal {
@@ -739,7 +798,7 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 					return fmt.Errorf("invalid --security-opt 2: %q", opt)
 				}
 			}
-			s.ContainerSecurityConfig.NoNewPrivileges = noNewPrivileges
+			s.ContainerSecurityConfig.NoNewPrivileges = &noNewPrivileges
 		default:
 			return fmt.Errorf("invalid --security-opt 2: %q", opt)
 		}
@@ -755,18 +814,18 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 
 	// Only add read-only tmpfs mounts in case that we are read-only and the
 	// read-only tmpfs flag has been set.
-	mounts, volumes, overlayVolumes, imageVolumes, err := parseVolumes(rtc, c.Volume, c.Mount, c.TmpFS)
+	containerMounts, err := parseVolumes(rtc, c.Volume, c.Mount, c.TmpFS)
 	if err != nil {
 		return err
 	}
 	if len(s.Mounts) == 0 || len(c.Mount) != 0 {
-		s.Mounts = mounts
+		s.Mounts = containerMounts.mounts
 	}
 	if len(s.Volumes) == 0 || len(c.Volume) != 0 {
-		s.Volumes = volumes
+		s.Volumes = containerMounts.volumes
 	}
 
-	if s.ContainerSecurityConfig.LabelNested {
+	if s.LabelNested != nil && *s.LabelNested {
 		// Need to unmask the SELinux file system
 		s.Unmask = append(s.Unmask, "/sys/fs/selinux", "/proc")
 		s.Mounts = append(s.Mounts, specs.Mount{
@@ -778,11 +837,16 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 	}
 	// TODO make sure these work in clone
 	if len(s.OverlayVolumes) == 0 {
-		s.OverlayVolumes = overlayVolumes
+		s.OverlayVolumes = containerMounts.overlayVolumes
 	}
 	if len(s.ImageVolumes) == 0 {
-		s.ImageVolumes = imageVolumes
+		s.ImageVolumes = containerMounts.imageVolumes
 	}
+	if len(s.ArtifactVolumes) == 0 {
+		s.ArtifactVolumes = containerMounts.artifactVolumes
+	}
+
+	s.GPUs = c.GPUs
 
 	for _, dev := range c.Devices {
 		s.Devices = append(s.Devices, specs.LinuxDevice{Path: dev})
@@ -796,14 +860,14 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 		s.DeviceCgroupRule = append(s.DeviceCgroupRule, dev)
 	}
 
-	if !s.Init {
+	if s.Init == nil {
 		s.Init = c.Init
 	}
 	if len(s.InitPath) == 0 || len(c.InitPath) != 0 {
 		s.InitPath = c.InitPath
 	}
-	if !s.Stdin {
-		s.Stdin = c.Interactive
+	if s.Stdin == nil {
+		s.Stdin = &c.Interactive
 	}
 	// quiet
 	// DeviceCgroupRules: c.StringSlice("device-cgroup-rule"),
@@ -815,6 +879,7 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 	}
 
 	logOpts := make(map[string]string)
+	logLabels := make(map[string]string)
 	for _, o := range c.LogOptions {
 		key, val, hasVal := strings.Cut(o, "=")
 		if !hasVal {
@@ -831,12 +896,45 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 				return err
 			}
 			s.LogConfiguration.Size = logSize
+		case "max-file":
+			// Validate that the value is a positive integer greater than 0,
+			// then store it under the canonical key so container_create.go can consume it.
+			maxFiles, err := strconv.ParseUint(val, 10, 64)
+			if err != nil {
+				return fmt.Errorf("invalid value for log option %q: must be a positive integer: %w", key, err)
+			}
+			if maxFiles == 0 {
+				return fmt.Errorf("invalid value for log option %q: must be greater than 0", key)
+			}
+			logOpts["max-file"] = val
+		case "log-rotate":
+			// Validate that the value is a boolean, then store it under the
+			// canonical key so container_create.go can consume it.
+			if _, err := strconv.ParseBool(val); err != nil {
+				return fmt.Errorf("invalid value for log option %q: must be true or false: %w", key, err)
+			}
+			logOpts["log-rotate"] = val
+		case "label":
+			labelKey, labelVal, hasVal := strings.Cut(val, "=")
+			if !hasVal {
+				return fmt.Errorf("invalid log label %q", o)
+			}
+			logLabels[labelKey] = labelVal
 		default:
 			logOpts[key] = val
 		}
 	}
+
 	if len(s.LogConfiguration.Options) == 0 || len(c.LogOptions) != 0 {
+		if mf, ok := logOpts["max-file"]; ok && mf != "" {
+			if lr, ok := logOpts["log-rotate"]; ok && lr == "false" {
+				return fmt.Errorf("conflicting log options: max-file cannot be set when log-rotate is false")
+			}
+		}
 		s.LogConfiguration.Options = logOpts
+	}
+	if len(s.LogConfiguration.Labels) == 0 || len(c.LogOptions) != 0 {
+		s.LogConfiguration.Labels = logLabels
 	}
 	if len(s.Name) == 0 || len(c.Name) != 0 {
 		s.Name = c.Name
@@ -865,7 +963,7 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 		s.RestartRetries = &retries
 	}
 
-	if len(s.Secrets) == 0 || len(c.Secrets) != 0 {
+	if (len(s.Secrets) == 0 && len(s.EnvSecrets) == 0) || len(c.Secrets) != 0 {
 		s.Secrets, s.EnvSecrets, err = parseSecrets(c.Secrets)
 		if err != nil {
 			return err
@@ -877,8 +975,8 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 		s.Personality.Domain = specs.LinuxPersonalityDomain(c.Personality)
 	}
 
-	if !s.Remove {
-		s.Remove = c.Rm
+	if s.Remove == nil {
+		s.Remove = &c.Rm
 	}
 	if s.StopTimeout == nil || c.StopTimeout != 0 {
 		s.StopTimeout = &c.StopTimeout
@@ -895,8 +993,8 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 	if len(s.PidFile) == 0 || len(c.PidFile) != 0 {
 		s.PidFile = c.PidFile
 	}
-	if !s.Volatile {
-		s.Volatile = c.Rm
+	if s.Volatile == nil {
+		s.Volatile = &c.Rm
 	}
 	if len(s.EnvMerge) == 0 || len(c.EnvMerge) != 0 {
 		s.EnvMerge = c.EnvMerge
@@ -904,8 +1002,8 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 	if len(s.UnsetEnv) == 0 || len(c.UnsetEnv) != 0 {
 		s.UnsetEnv = c.UnsetEnv
 	}
-	if !s.UnsetEnvAll {
-		s.UnsetEnvAll = c.UnsetEnvAll
+	if s.UnsetEnvAll == nil {
+		s.UnsetEnvAll = &c.UnsetEnvAll
 	}
 	if len(s.ChrootDirs) == 0 || len(c.ChrootDirs) != 0 {
 		s.ChrootDirs = c.ChrootDirs
@@ -932,7 +1030,7 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 	return nil
 }
 
-func makeHealthCheckFromCli(inCmd, interval string, retries uint, timeout, startPeriod string, isStartup bool) (*manifest.Schema2HealthConfig, error) {
+func MakeHealthCheckFromCli(inCmd, interval string, retries uint, timeout, startPeriod string, isStartup bool) (*manifest.Schema2HealthConfig, error) {
 	cmdArr := []string{}
 	isArr := true
 	err := json.Unmarshal([]byte(inCmd), &cmdArr) // array unmarshalling
@@ -947,7 +1045,10 @@ func makeHealthCheckFromCli(inCmd, interval string, retries uint, timeout, start
 
 	var concat string
 	if strings.ToUpper(cmdArr[0]) == define.HealthConfigTestCmd || strings.ToUpper(cmdArr[0]) == define.HealthConfigTestNone { // this is for compat, we are already split properly for most compat cases
-		cmdArr = strings.Fields(inCmd)
+		// Only re-split if the input was not already a JSON array (isArr == false); otherwise preserve the unmarshaled array structure
+		if !isArr {
+			cmdArr = strings.Fields(inCmd)
+		}
 	} else if strings.ToUpper(cmdArr[0]) != define.HealthConfigTestCmdShell { // this is for podman side of things, won't contain the keywords
 		if isArr && len(cmdArr) > 1 { // an array of consecutive commands
 			cmdArr = append([]string{define.HealthConfigTestCmd}, cmdArr...)
@@ -1001,7 +1102,6 @@ func makeHealthCheckFromCli(inCmd, interval string, retries uint, timeout, start
 		return nil, errors.New("healthcheck-start-period must be 0 seconds or greater")
 	}
 	hc.StartPeriod = startPeriodDuration
-
 	return &hc, nil
 }
 
@@ -1224,7 +1324,7 @@ func parseLinuxResourcesDeviceAccess(device string) (specs.LinuxDeviceCgroup, er
 		minor = &m
 	}
 	access = value[2]
-	for _, c := range strings.Split(access, "") {
+	for c := range strings.SplitSeq(access, "") {
 		if !cgroupDeviceAccess[c] {
 			return specs.LinuxDeviceCgroup{}, fmt.Errorf("invalid device access in device-access-add: %s", c)
 		}
@@ -1253,8 +1353,9 @@ func GetResources(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions) 
 		}
 	}
 	if c.PIDsLimit != nil {
+		limit := PidsLimitForOCI(*c.PIDsLimit)
 		pids := specs.LinuxPids{
-			Limit: *c.PIDsLimit,
+			Limit: &limit,
 		}
 
 		s.ResourceLimits.Pids = &pids
@@ -1280,4 +1381,28 @@ func GetResources(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions) 
 		s.ResourceLimits = nil
 	}
 	return s.ResourceLimits, nil
+}
+
+func UpdateMajorAndMinorNumbers(resources *specs.LinuxResources, devicesLimits *define.UpdateContainerDevicesLimits) (*specs.LinuxResources, error) {
+	spec := specgen.SpecGenerator{}
+	spec.ResourceLimits = &specs.LinuxResources{}
+	if resources != nil {
+		spec.ResourceLimits = resources
+	}
+
+	spec.WeightDevice = devicesLimits.GetMapOfLinuxWeightDevice()
+	spec.ThrottleReadBpsDevice = devicesLimits.GetMapOfDeviceReadBPs()
+	spec.ThrottleWriteBpsDevice = devicesLimits.GetMapOfDeviceWriteBPs()
+	spec.ThrottleReadIOPSDevice = devicesLimits.GetMapOfDeviceReadIOPs()
+	spec.ThrottleWriteIOPSDevice = devicesLimits.GetMapOfDeviceWriteIOPs()
+
+	err := specgen.WeightDevices(&spec)
+	if err != nil {
+		return nil, err
+	}
+	err = specgen.FinishThrottleDevices(&spec)
+	if err != nil {
+		return nil, err
+	}
+	return spec.ResourceLimits, nil
 }

@@ -1,4 +1,4 @@
-//go:build !remote
+//go:build !remote && (linux || freebsd)
 
 package libpod
 
@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/containers/podman/v4/libpod/define"
-	"github.com/containers/storage/pkg/stringid"
+	"go.podman.io/podman/v6/libpod/define"
+	"go.podman.io/storage/pkg/stringid"
 )
 
 // Creates a new, empty pod
@@ -17,7 +17,6 @@ func newPod(runtime *Runtime) *Pod {
 	pod.config.ID = stringid.GenerateRandomID()
 	pod.config.Labels = make(map[string]string)
 	pod.config.CreatedTime = time.Now()
-	//	pod.config.InfraContainer = new(ContainerConfig)
 	pod.state = new(podState)
 	pod.runtime = runtime
 

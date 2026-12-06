@@ -2,6 +2,7 @@ package kube
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -10,22 +11,26 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 
-	buildahParse "github.com/containers/buildah/pkg/parse"
-	"github.com/containers/common/pkg/auth"
-	"github.com/containers/common/pkg/completion"
-	"github.com/containers/image/v5/types"
-	"github.com/containers/podman/v4/cmd/podman/common"
-	"github.com/containers/podman/v4/cmd/podman/parse"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/cmd/podman/utils"
-	"github.com/containers/podman/v4/libpod/define"
-	"github.com/containers/podman/v4/libpod/shutdown"
-	"github.com/containers/podman/v4/pkg/domain/entities"
-	"github.com/containers/podman/v4/pkg/errorhandling"
-	"github.com/containers/podman/v4/pkg/util"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+	buildahParse "go.podman.io/buildah/pkg/parse"
+	"go.podman.io/common/pkg/auth"
+	"go.podman.io/common/pkg/completion"
+	"go.podman.io/image/v5/types"
+	"go.podman.io/podman/v6/cmd/podman/common"
+	"go.podman.io/podman/v6/cmd/podman/parse"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/cmd/podman/utils"
+	"go.podman.io/podman/v6/cmd/podman/validate"
+	"go.podman.io/podman/v6/libpod/define"
+	"go.podman.io/podman/v6/libpod/shutdown"
+	"go.podman.io/podman/v6/pkg/annotations"
+	"go.podman.io/podman/v6/pkg/domain/entities"
+	"go.podman.io/podman/v6/pkg/errorhandling"
+	"go.podman.io/podman/v6/pkg/util"
 )
 
 // playKubeOptionsWrapper allows for separating CLI-only fields from API-only
@@ -37,9 +42,13 @@ type playKubeOptionsWrapper struct {
 	CredentialsCLI string
 	StartCLI       bool
 	BuildCLI       bool
+	ValidateCLI    string
 	annotations    []string
 	macs           []string
+	labels         []string
 }
+
+const yamlFileSeparator = "\n---\n"
 
 var (
 	// https://kubernetes.io/docs/reference/command-line-tools-reference/kubelet/
@@ -47,35 +56,35 @@ var (
 	playOptions        = playKubeOptionsWrapper{}
 	playDescription    = `Reads in a structured file of Kubernetes YAML.
 
-  Creates pods or volumes based on the Kubernetes kind described in the YAML. Supported kinds are Pods, Deployments, DaemonSets and PersistentVolumeClaims.`
+  Creates pods or volumes based on the Kubernetes kind described in the YAML. Supported kinds are Pods, Deployments, DaemonSets, Jobs, and PersistentVolumeClaims.`
 
 	playCmd = &cobra.Command{
-		Use:               "play [options] KUBEFILE|-",
+		Use:               "play [options] [KUBEFILE [KUBEFILE...]]|-",
 		Short:             "Play a pod or volume based on Kubernetes YAML",
 		Long:              playDescription,
 		RunE:              play,
-		Args:              cobra.ExactArgs(1),
-		ValidArgsFunction: common.AutocompleteDefaultOneArg,
+		Args:              cobra.MinimumNArgs(1),
+		ValidArgsFunction: completion.AutocompleteDefault,
 		Example: `podman kube play nginx.yml
-  cat nginx.yml | podman kube play -
-  podman kube play --creds user:password --seccomp-profile-root /custom/path apache.yml
-  podman kube play https://example.com/nginx.yml`,
+cat nginx.yml | podman kube play -
+podman kube play --creds user:password --seccomp-profile-root /custom/path apache.yml
+podman kube play https://example.com/nginx.yml`,
 	}
 )
 
 var (
 	playKubeCmd = &cobra.Command{
-		Use:               "kube [options] KUBEFILE|-",
+		Use:               "kube [options] [KUBEFILE [KUBEFILE...]]|-",
 		Short:             "Play a pod or volume based on Kubernetes YAML",
 		Long:              playDescription,
 		Hidden:            true,
 		RunE:              playKube,
-		Args:              cobra.ExactArgs(1),
-		ValidArgsFunction: common.AutocompleteDefaultOneArg,
+		Args:              cobra.MinimumNArgs(1),
+		ValidArgsFunction: completion.AutocompleteDefault,
 		Example: `podman play kube nginx.yml
-  cat nginx.yml | podman play kube -
-  podman play kube --creds user:password --seccomp-profile-root /custom/path apache.yml
-  podman play kube https://example.com/nginx.yml`,
+cat nginx.yml | podman play kube -
+podman play kube --creds user:password --seccomp-profile-root /custom/path apache.yml
+podman play kube https://example.com/nginx.yml`,
 	}
 	logDriverFlagName = "log-driver"
 )
@@ -97,14 +106,19 @@ func init() {
 func playFlags(cmd *cobra.Command) {
 	flags := cmd.Flags()
 	flags.SetNormalizeFunc(utils.AliasFlags)
+	podmanConfig := registry.PodmanConfig()
 
 	annotationFlagName := "annotation"
 	flags.StringArrayVar(
 		&playOptions.annotations,
 		annotationFlagName, []string{},
-		"Add annotations to pods (key=value)",
+		"Add Podman-specific annotations to containers and pods created by Podman (key=value)",
 	)
 	_ = cmd.RegisterFlagCompletionFunc(annotationFlagName, completion.AutocompleteNone)
+
+	labelFlagName := "label"
+	flags.StringArrayVarP(&playOptions.labels, labelFlagName, "l", []string{}, "Add labels to resources created by podman kube play (key=value)")
+	_ = cmd.RegisterFlagCompletionFunc(labelFlagName, completion.AutocompleteNone)
 	credsFlagName := "creds"
 	flags.StringVar(&playOptions.CredentialsCLI, credsFlagName, "", "`Credentials` (USERNAME:PASSWORD) to use for authenticating to a registry")
 	_ = cmd.RegisterFlagCompletionFunc(credsFlagName, completion.AutocompleteNone)
@@ -133,12 +147,19 @@ func playFlags(cmd *cobra.Command) {
 	_ = cmd.RegisterFlagCompletionFunc(logOptFlagName, common.AutocompleteLogOpt)
 
 	usernsFlagName := "userns"
-	flags.StringVar(&playOptions.Userns, usernsFlagName, os.Getenv("PODMAN_USERNS"),
+	flags.StringVar(&playOptions.Userns, usernsFlagName, "",
 		"User namespace to use",
 	)
 	_ = cmd.RegisterFlagCompletionFunc(usernsFlagName, common.AutocompleteUserNamespace)
 
-	flags.BoolVar(&playOptions.NoHosts, "no-hosts", false, "Do not create /etc/hosts within the pod's containers, instead use the version from the image")
+	playOptions.ValidateCLI = string(entities.KubeValidateIgnore)
+	validateChoice := validate.Value(&playOptions.ValidateCLI, entities.KubeValidateModeNames()...)
+	validateFlagName := "validate"
+	flags.Var(validateChoice, validateFlagName, "How to handle unrecognized YAML fields and objects: "+validateChoice.Choices())
+	_ = cmd.RegisterFlagCompletionFunc(validateFlagName, common.AutocompleteKubePlayValidate)
+
+	flags.BoolVar(&playOptions.NoHostname, "no-hostname", false, "Do not create /etc/hostname within the container, instead use the version from the image")
+	flags.BoolVar(&playOptions.NoHosts, "no-hosts", podmanConfig.ContainersConfDefaultsRO.Containers.NoHosts, "Do not create /etc/hosts within the pod's containers, instead use the version from the image")
 	flags.BoolVarP(&playOptions.Quiet, "quiet", "q", false, "Suppress output information when pulling images")
 	flags.BoolVar(&playOptions.TLSVerifyCLI, "tls-verify", true, "Require HTTPS and verify certificates when contacting registries")
 	flags.BoolVar(&playOptions.StartCLI, "start", true, "Start the pod after creating it")
@@ -169,8 +190,19 @@ func playFlags(cmd *cobra.Command) {
 	flags.StringArrayVar(&playOptions.ConfigMaps, configmapFlagName, []string{}, "`Pathname` of a YAML file containing a kubernetes configmap")
 	_ = cmd.RegisterFlagCompletionFunc(configmapFlagName, completion.AutocompleteDefault)
 
+	platformFlagName := "platform"
+	flags.StringVar(&playOptions.Platform, platformFlagName, "", "Specify the platform for selecting the image.")
+	_ = cmd.RegisterFlagCompletionFunc(platformFlagName, completion.AutocompleteNone)
+
 	noTruncFlagName := "no-trunc"
 	flags.BoolVar(&playOptions.UseLongAnnotations, noTruncFlagName, false, "Use annotations that are not truncated to the Kubernetes maximum length of 63 characters")
+	_ = flags.MarkHidden(noTruncFlagName)
+
+	noPodPrefix := "no-pod-prefix"
+	flags.BoolVar(&playOptions.NoPodPrefix, noPodPrefix, false, "Do not prefix container name with pod name")
+
+	multiplePods := "multiple-pods"
+	flags.BoolVar(&playOptions.MultiplePods, multiplePods, false, "Allow creation of multiple pod replicas from a Deployment")
 
 	if !registry.IsRemote() {
 		certDirFlagName := "cert-dir"
@@ -208,6 +240,8 @@ func play(cmd *cobra.Command, args []string) error {
 	if playOptions.ServiceContainer && !playOptions.StartCLI { // Sanity check to be future proof
 		return fmt.Errorf("--service-container does not work with --start=stop")
 	}
+	// The --validate value is enforced at flag-parse time by validate.Value.
+	playOptions.Validate = entities.KubeValidateMode(playOptions.ValidateCLI)
 	// TLS verification in c/image is controlled via a `types.OptionalBool`
 	// which allows for distinguishing among set-true, set-false, unspecified
 	// which is important to implement a sane way of dealing with defaults of
@@ -221,7 +255,12 @@ func play(cmd *cobra.Command, args []string) error {
 	if cmd.Flags().Changed("build") {
 		playOptions.Build = types.NewOptionalBool(playOptions.BuildCLI)
 		if playOptions.Build == types.OptionalBoolTrue {
-			systemContext, err := buildahParse.SystemContextFromOptions(cmd)
+			systemContext, err := buildahParse.SystemContextFromFlagSet(cmd.Flags(), func(name string) *pflag.Flag {
+				if name == "platform" {
+					return nil
+				}
+				return cmd.Flag(name)
+			})
 			if err != nil {
 				return err
 			}
@@ -253,10 +292,20 @@ func play(cmd *cobra.Command, args []string) error {
 		if playOptions.Annotations == nil {
 			playOptions.Annotations = make(map[string]string)
 		}
-		if len(val) > define.MaxKubeAnnotation && !playOptions.UseLongAnnotations {
-			return fmt.Errorf("annotation exceeds maximum size, %d, of kubernetes annotation: %s", define.MaxKubeAnnotation, val)
-		}
 		playOptions.Annotations[key] = val
+	}
+
+	// parse labels provided on CLI and attach to PlayKubeOptions
+	if len(playOptions.labels) > 0 {
+		labelMap, err := parse.GetAllLabels([]string{}, playOptions.labels)
+		if err != nil {
+			return err
+		}
+		playOptions.Labels = labelMap
+	}
+
+	if err := annotations.ValidateAnnotations(playOptions.Annotations); err != nil {
+		return err
 	}
 
 	for _, mac := range playOptions.macs {
@@ -271,17 +320,17 @@ func play(cmd *cobra.Command, args []string) error {
 		return errors.New("--force may be specified only with --down")
 	}
 
-	reader, err := readerFromArg(args[0])
+	reader, err := readerFromArgs(args)
 	if err != nil {
 		return err
 	}
 
 	if playOptions.Down {
-		return teardown(reader, entities.PlayKubeDownOptions{Force: playOptions.Force})
+		return teardown(cmd.Context(), reader, entities.PlayKubeDownOptions{Force: playOptions.Force})
 	}
 
 	if playOptions.Replace {
-		if err := teardown(reader, entities.PlayKubeDownOptions{Force: playOptions.Force}); err != nil && !errorhandling.Contains(err, define.ErrNoSuchPod) {
+		if err := teardown(cmd.Context(), reader, entities.PlayKubeDownOptions{Force: playOptions.Force}); err != nil && !errorhandling.Contains(err, define.ErrNoSuchPod) {
 			return err
 		}
 		if _, err := reader.Seek(0, 0); err != nil {
@@ -289,41 +338,39 @@ func play(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// Create a channel to catch an interrupt or SIGTERM signal
-	ch := make(chan os.Signal, 1)
+	var ch chan os.Signal
+	wg := &sync.WaitGroup{}
 	var teardownReader *bytes.Reader
+	var teardownErr error
 	if playOptions.Wait {
 		// Stop the shutdown signal handler so we can actually clean up after a SIGTERM or interrupt
-		if err := shutdown.Stop(); err != nil && err != shutdown.ErrNotStarted {
+		if err := shutdown.Stop(); err != nil && !errors.Is(err, shutdown.ErrNotStarted) {
 			return err
 		}
+		// Create a channel to catch an interrupt or SIGTERM signal
+		ch = make(chan os.Signal, 1)
 		signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
 		playOptions.ServiceContainer = true
 
 		// Read the kube yaml file again so that a reader can be passed down to the teardown function
-		teardownReader, err = readerFromArg(args[0])
+		teardownReader, err = readerFromArgs(args)
 		if err != nil {
 			return err
 		}
 		fmt.Println("Use ctrl+c to clean up or wait for pods to exit")
-	}
 
-	var teardownErr error
-	cancelled := false
-	if playOptions.Wait {
 		// use a goroutine to wait for a sigterm or interrupt
-		go func() {
+		wg.Go(func() {
 			<-ch
 			// clean up any volumes that were created as well
 			fmt.Println("\nCleaning up containers, pods, and volumes...")
-			cancelled = true
-			if err := teardown(teardownReader, entities.PlayKubeDownOptions{Force: true}); err != nil && !errorhandling.Contains(err, define.ErrNoSuchPod) {
-				teardownErr = fmt.Errorf("error during cleanup: %v", err)
+			if err := teardown(cmd.Context(), teardownReader, entities.PlayKubeDownOptions{Force: true}); err != nil && !errorhandling.Contains(err, define.ErrNoSuchPod) {
+				teardownErr = fmt.Errorf("error during cleanup: %w", err)
 			}
-		}()
+		})
 	}
 
-	if playErr := kubeplay(reader); playErr != nil {
+	if playErr := kubeplay(cmd.Context(), reader); playErr != nil {
 		// FIXME: The cleanup logic below must be fixed to only remove
 		// resources that were created before a failure.  Otherwise,
 		// rerunning the same YAML file will cause an error and remove
@@ -339,16 +386,18 @@ func play(cmd *cobra.Command, args []string) error {
 		// }
 		return playErr
 	}
-	if teardownErr != nil {
-		return teardownErr
-	}
 
 	// cleanup if --wait=true and the pods have exited
-	if playOptions.Wait && !cancelled {
-		fmt.Println("Cleaning up containers, pods, and volumes...")
-		// clean up any volumes that were created as well
-		if err := teardown(teardownReader, entities.PlayKubeDownOptions{Force: true}); err != nil && !errorhandling.Contains(err, define.ErrNoSuchPod) {
-			return err
+	if playOptions.Wait {
+		// Stop the signal handler
+		signal.Stop(ch)
+		// close the channel, this will make the goroutine channel unlock and run
+		// teardown() there which populates teardownErr
+		close(ch)
+		// Wait for any code in the signal handler to complete first.
+		wg.Wait()
+		if teardownErr != nil {
+			return teardownErr
 		}
 	}
 
@@ -359,41 +408,64 @@ func playKube(cmd *cobra.Command, args []string) error {
 	return play(cmd, args)
 }
 
-func readerFromArg(fileName string) (*bytes.Reader, error) {
-	var reader io.Reader
-	switch {
-	case fileName == "-": // Read from stdin
-		reader = os.Stdin
-	case parse.ValidURL(fileName) == nil:
-		response, err := http.Get(fileName)
-		if err != nil {
-			return nil, err
-		}
-		defer response.Body.Close()
-		reader = response.Body
-	default:
-		f, err := os.Open(fileName)
-		if err != nil {
-			return nil, err
-		}
-		defer f.Close()
-		reader = f
-	}
-	data, err := io.ReadAll(reader)
-	if err != nil {
-		return nil, err
-	}
-	return bytes.NewReader(data), nil
+func readerFromArgs(args []string) (*bytes.Reader, error) {
+	return readerFromArgsWithStdin(args, os.Stdin)
 }
 
-func teardown(body io.Reader, options entities.PlayKubeDownOptions) error {
+func readerFromArgsWithStdin(args []string, stdin io.Reader) (*bytes.Reader, error) {
+	// if user tried to pipe, shortcut the reading
+	if len(args) == 1 && args[0] == "-" {
+		data, err := io.ReadAll(stdin)
+		if err != nil {
+			return nil, err
+		}
+		return bytes.NewReader(data), nil
+	}
+
+	var combined bytes.Buffer
+
+	for i, arg := range args {
+		reader, err := readerFromArg(arg)
+		if err != nil {
+			return nil, err
+		}
+
+		_, err = io.Copy(&combined, reader)
+		reader.Close()
+		if err != nil {
+			return nil, err
+		}
+
+		if i < len(args)-1 {
+			// separate multiple files with YAML document separator
+			combined.WriteString(yamlFileSeparator)
+		}
+	}
+
+	return bytes.NewReader(combined.Bytes()), nil
+}
+
+func readerFromArg(fileOrURL string) (io.ReadCloser, error) {
+	switch {
+	case parse.ValidWebURL(fileOrURL) == nil:
+		response, err := http.Get(fileOrURL)
+		if err != nil {
+			return nil, err
+		}
+		return response.Body, nil
+	default:
+		return os.Open(fileOrURL)
+	}
+}
+
+func teardown(ctx context.Context, body io.Reader, options entities.PlayKubeDownOptions) error {
 	var (
 		podStopErrors utils.OutputErrors
 		podRmErrors   utils.OutputErrors
 		volRmErrors   utils.OutputErrors
 		secRmErrors   utils.OutputErrors
 	)
-	reports, err := registry.ContainerEngine().PlayKubeDown(registry.GetContext(), body, options)
+	reports, err := registry.ContainerEngine().PlayKubeDown(ctx, body, options)
 	if err != nil {
 		return err
 	}
@@ -441,7 +513,7 @@ func teardown(body io.Reader, options entities.PlayKubeDownOptions) error {
 		}
 	}
 	lastSecretRmError := secRmErrors.PrintErrors()
-	if lastPodRmError != nil {
+	if lastSecretRmError != nil {
 		fmt.Fprintf(os.Stderr, "Error: %s\n", lastSecretRmError)
 	}
 
@@ -459,8 +531,8 @@ func teardown(body io.Reader, options entities.PlayKubeDownOptions) error {
 	return volRmErrors.PrintErrors()
 }
 
-func kubeplay(body io.Reader) error {
-	report, err := registry.ContainerEngine().PlayKube(registry.GetContext(), body, playOptions.PlayKubeOptions)
+func kubeplay(ctx context.Context, body io.Reader) error {
+	report, err := registry.ContainerEngine().PlayKube(ctx, body, playOptions.PlayKubeOptions)
 	if err != nil {
 		return err
 	}
@@ -473,7 +545,7 @@ func kubeplay(body io.Reader) error {
 
 	// If --wait=true, we need wait for the service container to exit so that we know that the pod has exited and we can clean up
 	if playOptions.Wait {
-		_, err := registry.ContainerEngine().ContainerWait(registry.GetContext(), []string{report.ServiceContainerID}, entities.WaitOptions{})
+		_, err := registry.ContainerEngine().ContainerWait(ctx, []string{report.ServiceContainerID}, entities.WaitOptions{})
 		if err != nil {
 			return err
 		}
@@ -484,6 +556,11 @@ func kubeplay(body io.Reader) error {
 // printPlayReport goes through the report returned by KubePlay and prints it out in a human
 // friendly format.
 func printPlayReport(report *entities.PlayKubeReport) error {
+	// Print any validation warnings (for example --validate=warn) to stderr.
+	for _, warning := range report.ValidationWarnings {
+		fmt.Fprintln(os.Stderr, "Warning:", warning)
+	}
+
 	// Print volumes report
 	for i, volume := range report.Volumes {
 		if i == 0 {

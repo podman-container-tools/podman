@@ -1,18 +1,23 @@
+//go:build !remote && (linux || freebsd)
+
 package compat
 
 import (
 	"net/http"
 	"strings"
 
-	"github.com/containers/podman/v4/libpod"
-	"github.com/containers/podman/v4/pkg/api/handlers"
-	"github.com/containers/podman/v4/pkg/api/handlers/utils"
-	api "github.com/containers/podman/v4/pkg/api/types"
-	"github.com/containers/podman/v4/pkg/domain/entities"
-	"github.com/containers/podman/v4/pkg/domain/infra/abi"
-	docker "github.com/docker/docker/api/types"
-	dockerImage "github.com/docker/docker/api/types/image"
-	"github.com/docker/docker/api/types/volume"
+	"github.com/moby/moby/api/types/build"
+	dockerContainer "github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/image"
+	dockerSystem "github.com/moby/moby/api/types/system"
+	"github.com/moby/moby/api/types/volume"
+	"go.podman.io/podman/v6/libpod"
+	"go.podman.io/podman/v6/pkg/api/handlers"
+	"go.podman.io/podman/v6/pkg/api/handlers/utils"
+	"go.podman.io/podman/v6/pkg/api/handlers/utils/apiutil"
+	api "go.podman.io/podman/v6/pkg/api/types"
+	"go.podman.io/podman/v6/pkg/domain/entities"
+	"go.podman.io/podman/v6/pkg/domain/infra/abi"
 )
 
 func GetDiskUsage(w http.ResponseWriter, r *http.Request) {
@@ -25,26 +30,9 @@ func GetDiskUsage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	imgs := make([]*dockerImage.Summary, len(df.Images))
-	for i, o := range df.Images {
-		t := dockerImage.Summary{
-			Containers:  int64(o.Containers),
-			Created:     o.Created.Unix(),
-			ID:          o.ImageID,
-			Labels:      map[string]string{},
-			ParentID:    "",
-			RepoDigests: nil,
-			RepoTags:    []string{o.Tag},
-			SharedSize:  o.SharedSize,
-			Size:        o.Size,
-			VirtualSize: o.Size - o.UniqueSize,
-		}
-		imgs[i] = &t
-	}
-
-	ctnrs := make([]*docker.Container, len(df.Containers))
+	ctnrs := make([]dockerContainer.Summary, len(df.Containers))
 	for i, o := range df.Containers {
-		t := docker.Container{
+		t := dockerContainer.Summary{
 			ID:         o.ContainerID,
 			Names:      []string{o.Names},
 			Image:      o.Image,
@@ -55,18 +43,19 @@ func GetDiskUsage(w http.ResponseWriter, r *http.Request) {
 			SizeRw:     o.RWSize,
 			SizeRootFs: o.Size,
 			Labels:     map[string]string{},
-			State:      o.Status,
+			State:      dockerContainer.ContainerState(o.Status),
 			Status:     o.Status,
 			HostConfig: struct {
-				NetworkMode string `json:",omitempty"`
+				NetworkMode string            `json:",omitempty"`
+				Annotations map[string]string `json:",omitempty"`
 			}{},
 			NetworkSettings: nil,
 			Mounts:          nil,
 		}
-		ctnrs[i] = &t
+		ctnrs[i] = t
 	}
 
-	vols := make([]*volume.Volume, len(df.Volumes))
+	vols := make([]volume.Volume, len(df.Volumes))
 	for i, o := range df.Volumes {
 		t := volume.Volume{
 			CreatedAt:  "",
@@ -82,15 +71,60 @@ func GetDiskUsage(w http.ResponseWriter, r *http.Request) {
 				Size:     o.Size,
 			},
 		}
-		vols[i] = &t
+		vols[i] = t
 	}
 
-	utils.WriteResponse(w, http.StatusOK, handlers.DiskUsage{DiskUsage: docker.DiskUsage{
-		LayersSize:  0,
-		Images:      imgs,
-		Containers:  ctnrs,
-		Volumes:     vols,
-		BuildCache:  []*docker.BuildCache{},
-		BuilderSize: 0,
+	imgs_base := make([]image.Summary, len(df.Images))
+	for i, o := range df.Images {
+		imgs_base[i] = image.Summary{
+			Containers:  int64(o.Containers),
+			Created:     o.Created.Unix(),
+			ID:          o.ImageID,
+			Labels:      map[string]string{},
+			ParentID:    "",
+			RepoDigests: nil,
+			RepoTags:    []string{o.Tag},
+			SharedSize:  o.SharedSize,
+			Size:        o.Size,
+		}
+	}
+
+	// Legacy response.
+	if _, err := apiutil.SupportedVersion(r, "<1.52.0"); err == nil {
+		legacy := make([]handlers.LegacyImageSummary, len(imgs_base))
+
+		needVirtual := false
+		if _, err := apiutil.SupportedVersion(r, "<1.44.0"); err == nil {
+			needVirtual = true
+		}
+
+		for i := range imgs_base {
+			legacy[i] = handlers.LegacyImageSummary{Summary: imgs_base[i]}
+			if needVirtual {
+				legacy[i].VirtualSize = df.Images[i].Size - df.Images[i].UniqueSize
+			}
+		}
+
+		utils.WriteResponse(w, http.StatusOK, handlers.LegacyDiskUsage{ //nolint:staticcheck // LegacyDiskUsage is deprecated but kept for Docker API compat < v1.52
+			LayersSize: df.ImagesSize,         //nolint:staticcheck // we still have to support older API versions which set this
+			Images:     legacy,                //nolint:staticcheck // we still have to support older API versions which set this
+			Containers: ctnrs,                 //nolint:staticcheck // we still have to support older API versions which set this
+			Volumes:    vols,                  //nolint:staticcheck // we still have to support older API versions which set this
+			BuildCache: []build.CacheRecord{}, //nolint:staticcheck // we still have to support older API versions which set this
+		})
+		return
+	}
+
+	// Non-legacy response.
+	utils.WriteResponse(w, http.StatusOK, handlers.DiskUsage{DiskUsage: dockerSystem.DiskUsage{
+		ImageUsage: &image.DiskUsage{
+			TotalSize: df.ImagesSize,
+			Items:     imgs_base,
+		},
+		ContainerUsage: &dockerContainer.DiskUsage{Items: ctnrs},
+		VolumeUsage:    &volume.DiskUsage{Items: vols},
+		BuildCacheUsage: &build.DiskUsage{
+			Items: nil,
+		},
 	}})
 }

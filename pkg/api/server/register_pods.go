@@ -1,10 +1,12 @@
+//go:build !remote && (linux || freebsd)
+
 package server
 
 import (
 	"net/http"
 
-	"github.com/containers/podman/v4/pkg/api/handlers/libpod"
 	"github.com/gorilla/mux"
+	"go.podman.io/podman/v6/pkg/api/handlers/libpod"
 )
 
 func (s *APIServer) registerPodsHandlers(r *mux.Router) error {
@@ -91,7 +93,11 @@ func (s *APIServer) registerPodsHandlers(r *mux.Router) error {
 	//  - in: query
 	//    name: force
 	//    type: boolean
-	//    description : force removal of a running pod by first stopping all containers, then removing all containers in the pod
+	//    description: force removal of a running pod by first stopping all containers, then removing all containers in the pod
+	//  - in: query
+	//    name: timeout
+	//    type: integer
+	//    description: number of seconds to wait before killing containers in pod
 	// responses:
 	//   200:
 	//     $ref: '#/responses/podRmResponse'
@@ -337,6 +343,16 @@ func (s *APIServer) registerPodsHandlers(r *mux.Router) error {
 	//    type: array
 	//    items:
 	//      type: string
+	//  - in: query
+	//    name: stream
+	//    type: boolean
+	//    default: false
+	//    description: Stream the output
+	//  - in: query
+	//    name: delay
+	//    type: integer
+	//    default: 5
+	//    description: Time in seconds between stats reports
 	// produces:
 	// - application/json
 	// responses:

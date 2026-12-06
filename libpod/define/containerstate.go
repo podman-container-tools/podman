@@ -36,6 +36,17 @@ const (
 	ContainerStateStopping ContainerStatus = iota
 )
 
+// Docker-compatible wait conditions
+const (
+	// WaitConditionNextExit waits for the next exit, regardless of the
+	// current state.
+	WaitConditionNextExit = "next-exit"
+	// WaitConditionNotRunning is Docker's name for "exited".
+	WaitConditionNotRunning = "not-running"
+	// WaitConditionRemoved waits until the container has been removed.
+	WaitConditionRemoved = "removed"
+)
+
 // ContainerStatus returns a string representation for users of a container
 // state. All results should match Docker's versions (from `docker ps`) as
 // closely as possible, given the different set of states we support.
@@ -89,6 +100,8 @@ func StringToContainerStatus(status string) (ContainerStatus, error) {
 		return ContainerStateExited, nil
 	case ContainerStateRemoving.String():
 		return ContainerStateRemoving, nil
+	case ContainerStateStopping.String():
+		return ContainerStateStopping, nil
 	default:
 		return ContainerStateUnknown, fmt.Errorf("unknown container state: %s: %w", status, ErrInvalidArg)
 	}
@@ -133,7 +146,6 @@ type ContainerStats struct {
 	AvgCPU        float64
 	ContainerID   string
 	Name          string
-	PerCPU        []uint64
 	CPU           float64
 	CPUNano       uint64
 	CPUSystemNano uint64
@@ -141,11 +153,23 @@ type ContainerStats struct {
 	MemUsage      uint64
 	MemLimit      uint64
 	MemPerc       float64
-	NetInput      uint64
-	NetOutput     uint64
-	BlockInput    uint64
-	BlockOutput   uint64
-	PIDs          uint64
-	UpTime        time.Duration
-	Duration      uint64
+	// Map of interface name to network statistics for that interface.
+	Network     map[string]ContainerNetworkStats
+	BlockInput  uint64
+	BlockOutput uint64
+	PIDs        uint64
+	UpTime      time.Duration
+	Duration    uint64
+}
+
+// Statistics for an individual container network interface
+type ContainerNetworkStats struct {
+	RxBytes   uint64
+	RxDropped uint64
+	RxErrors  uint64
+	RxPackets uint64
+	TxBytes   uint64
+	TxDropped uint64
+	TxErrors  uint64
+	TxPackets uint64
 }

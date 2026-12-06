@@ -1,8 +1,9 @@
 package specgen
 
 import (
-	"github.com/containers/common/pkg/config"
 	spec "github.com/opencontainers/runtime-spec/specs-go"
+	"go.podman.io/common/pkg/config"
+	"go.podman.io/podman/v6/pkg/util"
 )
 
 func (s *SpecGenerator) InitResourceLimits(rtc *config.Config) {
@@ -14,9 +15,15 @@ func (s *SpecGenerator) InitResourceLimits(rtc *config.Config) {
 					s.ResourceLimits = &spec.LinuxResources{}
 				}
 				s.ResourceLimits.Pids = &spec.LinuxPids{
-					Limit: limit,
+					Limit: &limit,
 				}
 			}
 		}
+		return
+	}
+
+	// A new cgroup has no pids limit anyway.
+	if util.SkipUnlimitedPids(s.ResourceLimits.Pids.Limit, rtc.Engine.CgroupManager) {
+		s.ResourceLimits.Pids = nil
 	}
 }

@@ -10,28 +10,31 @@ import (
 
 // buffer provides a circular buffer of bytes. If the front index equals
 // the rear index the buffer is empty. As a consequence front cannot be
-// equal rear for a full buffer. So a full buffer has a length that is
-// one byte less the the length of the data slice.
+// equal rear for a full buffer. The data slice grows as needed, up to
+// one byte more than the configured capacity.
 type buffer struct {
-	data  []byte
-	front int
-	rear  int
+	data     []byte
+	front    int
+	rear     int
+	capacity int
+	used     int // bytes written since reset, capped at capacity
 }
 
 // newBuffer creates a buffer with the given size.
 func newBuffer(size int) *buffer {
-	return &buffer{data: make([]byte, size+1)}
+	return &buffer{data: make([]byte, 1), capacity: size}
 }
 
 // Cap returns the capacity of the buffer.
 func (b *buffer) Cap() int {
-	return len(b.data) - 1
+	return b.capacity
 }
 
 // Resets the buffer. The front and rear index are set to zero.
 func (b *buffer) Reset() {
 	b.front = 0
 	b.rear = 0
+	b.used = 0
 }
 
 // Buffered returns the number of bytes buffered.
@@ -45,11 +48,44 @@ func (b *buffer) Buffered() int {
 
 // Available returns the number of bytes available for writing.
 func (b *buffer) Available() int {
-	delta := b.rear - 1 - b.front
-	if delta < 0 {
-		delta += len(b.data)
+	return b.capacity - b.Buffered()
+}
+
+// grow preserves both buffered data and the history preceding it.
+func (b *buffer) grow(n int) {
+	needed := b.used
+	if n > b.capacity-needed {
+		needed = b.capacity
+	} else {
+		needed += n
 	}
-	return delta
+	oldCap := len(b.data) - 1
+	if needed <= oldCap {
+		return
+	}
+	newCap := oldCap
+	if newCap < 4096 {
+		newCap = 4096
+	}
+	for newCap < needed {
+		if newCap > b.capacity-newCap {
+			newCap = b.capacity
+			break
+		}
+		newCap *= 2
+	}
+	if newCap > b.capacity {
+		newCap = b.capacity
+	}
+	data := make([]byte, newCap+1)
+	// Copy the entire retained history, ending immediately before front.
+	start := b.addIndex(b.front, 1)
+	k := copy(data[:oldCap], b.data[start:])
+	copy(data[k:oldCap], b.data[:b.front])
+	buffered := b.Buffered()
+	b.data = data
+	b.front = oldCap
+	b.rear = b.front - buffered
 }
 
 // addIndex adds a non-negative integer to the index i and returns the
@@ -122,11 +158,17 @@ func (b *buffer) Write(p []byte) (n int, err error) {
 		p = p[:m]
 		err = ErrNoSpace
 	}
+	b.grow(n)
 	k := copy(b.data[b.front:], p)
 	if k < n {
 		copy(b.data, p[k:])
 	}
 	b.front = b.addIndex(b.front, n)
+	if n > b.capacity-b.used {
+		b.used = b.capacity
+	} else {
+		b.used += n
+	}
 	return n, err
 }
 
@@ -136,8 +178,12 @@ func (b *buffer) WriteByte(c byte) error {
 	if b.Available() < 1 {
 		return ErrNoSpace
 	}
+	b.grow(1)
 	b.data[b.front] = c
 	b.front = b.addIndex(b.front, 1)
+	if b.used < b.capacity {
+		b.used++
+	}
 	return nil
 }
 

@@ -1,7 +1,7 @@
 % podman-stats 1
 
 ## NAME
-podman\-stats - Display a live stream of one or more container's resource usage statistics
+podman\-stats - Display a live stream of one or more containers' resource usage statistics
 
 ## SYNOPSIS
 **podman stats** [*options*] [*container*]
@@ -11,11 +11,7 @@ podman\-stats - Display a live stream of one or more container's resource usage 
 ## DESCRIPTION
 Display a live stream of one or more containers' resource usage statistics
 
-Note:  Podman stats does not work in rootless environments that use CGroups V1.
-Podman stats relies on CGroup information for statistics, and CGroup v1 is not
-supported for rootless use cases.
-
-Note: Rootless environments that use CGroups V2 are not able to report statistics
+Note: Rootless environments are not able to report statistics
 about their networking usage.
 
 ## OPTIONS
@@ -50,17 +46,13 @@ Valid placeholders for the Go template are listed below:
 | .MemUsage           | Memory usage                                     |
 | .MemUsageBytes      | Memory usage (IEC)                               |
 | .Name               | Container Name                                   |
-| .NetInput           | Network Input                                    |
 | .NetIO              | Network IO                                       |
-| .NetOutput          | Network Output                                   |
-| .PerCPU             | CPU time consumed by all tasks [1]               |
+| .Network ...        | Network I/O, separated by network interface      |
 | .PIDs               | Number of PIDs                                   |
 | .PIDS               | Number of PIDs (yes, we know this is a dup)      |
 | .SystemNano         | Current system datetime, nanoseconds since epoch |
 | .Up                 | Duration (CPUNano), in human-readable form       |
 | .UpTime             | Same as Up                                       |
-
-[1] Cgroups V1 only
 
 When using a Go template, precede the format with `table` to print headers.
 
@@ -80,6 +72,7 @@ Do not truncate output
 
 ## EXAMPLE
 
+List statistics about all running containers without streaming mode:
 ```
 # podman stats -a --no-stream
 ID             NAME              CPU %   MEM USAGE / LIMIT   MEM %   NET IO    BLOCK IO   PIDS
@@ -87,18 +80,21 @@ a9f807ffaacd   frosty_hodgkin    --      3.092MB / 16.7GB    0.02%   -- / --   -
 3b33001239ee   sleepy_stallman   --      -- / --             --      -- / --   -- / --    --
 ```
 
+List the specified container's statistics in streaming mode:
 ```
-# podman stats --no-stream a9f80
+# podman stats a9f80
 ID             NAME             CPU %   MEM USAGE / LIMIT   MEM %   NET IO    BLOCK IO   PIDS
 a9f807ffaacd   frosty_hodgkin   --      3.092MB / 16.7GB    0.02%   -- / --   -- / --    2
 ```
 
+List the specified statistics about the specified container in table format:
 ```
 $ podman stats --no-trunc 3667 --format 'table {{ .ID }} {{ .MemUsage }}'
 ID                                                                MEM USAGE / LIMIT
 3667c6aacb06aac2eaffce914c01736420023d56ef9b0f4cfe58b6d6a78b7503  49.15kB / 67.17GB
 ```
 
+List the specified container statistics in JSON format:
 ```
 # podman stats --no-stream --format=json a9f80
 [
@@ -115,20 +111,18 @@ ID                                                                MEM USAGE / LI
 ]
 ```
 
+List the specified container statistics in table format:
 ```
 # podman stats --no-stream --format "table {{.ID}} {{.Name}} {{.MemUsage}}" 6eae
 ID             NAME           MEM USAGE / LIMIT
 6eae9e25a564   clever_bassi   3.031MB / 16.7GB
 ```
 
-Note: When using a slirp4netns network with the rootlesskit port
-handler, the traffic sent via the port forwarding is accounted to
-the `lo` device.  Traffic accounted to `lo` is not accounted in the
+Note: When using rootless networking with the rootlesskit port
+handler, the traffic sent via the port forwarding is attributed to
+the `lo` device.  Traffic attributed to `lo` is not accounted in the
 stats output.
 
 
 ## SEE ALSO
 **[podman(1)](podman.1.md)**
-
-## HISTORY
-July 2017, Originally compiled by Ryan Cole <rycole@redhat.com>

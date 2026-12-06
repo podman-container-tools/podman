@@ -91,6 +91,10 @@ function teardown() {
 
     run_podman 125 run --rm -v $vol1:/vol1 --tmpfs /vol1 $IMAGE /bin/true
     is "$output" "Error: /vol1: duplicate mount destination"  "diff named volumes and tmpfs mounted on same dest should fail"
+
+    # tmpfs options uid and gid
+    run_podman run --rm --tmpfs /mytmpfs:uid=1000,gid=1000 $IMAGE stat -c "%u:%g" /mytmpfs
+    is "$output" "1000:1000" "tmpfs mount root directory should have specified uid and gid ownership"
 }
 
 # Filter volumes by name
@@ -155,7 +159,7 @@ Labels.l       | $mylabel
     cid=$output
     run_podman 2 volume rm myvol
     is "$output" "Error: volume myvol is being used by the following container(s): $cid: volume is being used" "should error since container is running"
-    run_podman volume rm myvol --force
+    run_podman volume rm myvol --force -t0
 }
 
 # Running scripts (executables) from a volume
@@ -242,7 +246,6 @@ EOF
 
 # Podman volume import test
 @test "podman volume import test" {
-    skip_if_remote "volumes import is not applicable on podman-remote"
     run_podman volume create --driver local my_vol
     run_podman run --rm -v my_vol:/data $IMAGE sh -c "echo hello >> /data/test"
     run_podman volume create my_vol2
@@ -260,8 +263,6 @@ EOF
 
 # stdout with NULs is easier to test here than in ginkgo
 @test "podman volume export to stdout" {
-    skip_if_remote "N/A on podman-remote"
-
     local volname="myvol_$(random_string 10)"
     local mountpoint="/data$(random_string 8)"
 
@@ -278,12 +279,35 @@ EOF
     # The "-v" is only for debugging: tar will emit the filename to stderr.
     # If this test ever fails, that may give a clue.
     echo "$_LOG_PROMPT $PODMAN volume export $volname | tar -x ..."
-    tar_output="$($PODMAN volume export $volname | tar -x -v --to-stdout)"
+    tar_output="$("${PODMAN_CMD[@]}" volume export $volname | tar -x -v --to-stdout)"
     echo "$tar_output"
     assert "$tar_output" == "$content" "extracted content"
 
     # Clean up
     run_podman volume rm $volname
+}
+
+@test "podman volume export mounted volume with multiple files" {
+    local myvoldir=${PODMAN_TMPDIR}/volume_$(random_string)
+    mkdir -p "$myvoldir"
+    local num_files=25
+    for i in $(seq 1 $num_files); do
+        echo "test content $i" > "$myvoldir/file_$i.txt"
+    done
+
+    local volname="myvol_$(random_string 10)"
+    run_podman volume create -o type=bind -o device="$myvoldir" "$volname"
+    assert "$output" == "$volname" "volume create emits the name it was given"
+
+    local tarfile=${PODMAN_TMPDIR}/export_$(random_string).tar
+    run_podman volume export "$volname" --output="$tarfile"
+    assert "$output" = ""
+
+    run tar -tf "$tarfile"
+    assert "${#lines[@]}" -eq $num_files "all files were exported from volume"
+    rm -f "$tarfile"
+
+    run_podman volume rm "$volname"
 }
 
 # Podman volume user test
@@ -381,37 +405,87 @@ EOF
     run_podman run --name c2 --volume ${v[2]}:/vol2 -v ${v[3]}:/vol3 \
                $IMAGE date
 
-    # List available volumes for pruning after using 1,2,3
+    # List available volumes for pruning after using 1,2,3 (without -a only anonymous are listed; we have none)
     run_podman volume prune <<< N
-    is "$(echo $(sort <<<${lines[*]:1:3}))" "${v[4]} ${v[5]} ${v[6]}" "volume prune, with 1,2,3 in use, lists 4,5,6"
+    is "${lines[1]}" "No dangling anonymous volumes found" "volume prune without -a lists no volumes when only named volumes exist"
 
-    # List available volumes for pruning after using 1,2,3 and filtering; see #8913
+    # List available volumes for pruning after using 1,2,3 and filtering; see #8913 (without -a only anonymous; we have none)
     run_podman volume prune --filter label=mylabel <<< N
-    is "$(echo $(sort <<<${lines[*]:1:2}))" "${v[5]} ${v[6]}" "volume prune, with 1,2,3 in use and 4 filtered out, lists 5,6"
+    is "${lines[1]}" "No dangling anonymous volumes found" "volume prune without -a and filter: no anonymous volumes to list"
 
-    # prune should remove v4
-    run_podman volume prune --force
+    # prune with -a should remove named unused volumes v4, v5, v6
+    run_podman volume prune --force -a
     is "$(echo $(sort <<<$output))" "${v[4]} ${v[5]} ${v[6]}" \
        "volume prune, with 1, 2, 3 in use, deletes only 4, 5, 6"
 
     # Remove the container using v2 and v3. Prune should now remove those.
     # The 'echo sort' is to get the output sorted and in one line.
     run_podman rm c2
-    run_podman volume prune --force
+    run_podman volume prune --force -a
     is "$(echo $(sort <<<$output))" "${v[2]} ${v[3]}" \
        "volume prune, after rm c2, deletes volumes 2 and 3"
 
     # Remove the final container. Prune should now remove v1.
     run_podman rm c1
-    run_podman volume prune --force
+    run_podman volume prune --force -a
     is "$output"  "${v[1]}" "volume prune, after rm c2 & c1, deletes volume 1"
 
     # Further prunes are NOPs
-    run_podman volume prune --force
+    run_podman volume prune --force -a
     is "$output"  "" "no more volumes to prune"
 }
 
-# bats test_tags=distro-integration
+@test "podman volume prune without -a keeps named volumes" {
+    local -a v=()
+    for i in 1 2 3;do
+        vol=myvol${i}$(random_string)
+        v[$i]=$vol
+        run_podman volume create $vol
+    done
+
+    run_podman run --name c1 --volume ${v[1]}:/vol1 $IMAGE date
+
+    run_podman volume prune <<< N
+    is "${lines[1]}" "No dangling anonymous volumes found" \
+       "volume prune without -a does not list named volumes"
+
+    run_podman volume prune --force
+    is "$output" "" "volume prune without -a does not delete named volumes"
+
+    run_podman volume exists ${v[2]}
+    run_podman volume exists ${v[3]}
+}
+
+@test "podman volume prune removes only anonymous unused volumes" {
+    # Start clean: create two named volumes and one anonymous (no name)
+    local suffix=$(random_string)
+    local named1=named1_${suffix}
+    local named2=named2_${suffix}
+
+    run_podman volume create $named1
+    is "$output" "$named1" "volume create named1"
+
+    run_podman volume create $named2
+    is "$output" "$named2" "volume create named2"
+
+    run_podman volume create
+    anon_vol=$(echo "$output" | tr -d '\n\r')
+    assert "$anon_vol" != "" "anonymous volume create returns a name"
+
+    run_podman volume ls --format '{{.Name}}'
+    assert "$output" =~ "$named1" "volume ls includes named1"
+    assert "$output" =~ "$named2" "volume ls includes named2"
+    assert "$output" =~ "$anon_vol" "volume ls includes anonymous volume"
+
+    run_podman volume prune --force
+    assert "$output" =~ "$anon_vol" "volume prune removes the anonymous volume"
+
+    run_podman volume ls --format '{{.Name}}'
+    assert "$output" =~ "$named1" "after prune: named1 still present"
+    assert "$output" =~ "$named2" "after prune: named2 still present"
+    assert "$output" !~ "$anon_vol" "after prune: anonymous volume removed"
+}
+
 @test "podman volume type=bind" {
     myvoldir=${PODMAN_TMPDIR}/volume_$(random_string)
     mkdir $myvoldir
@@ -419,7 +493,7 @@ EOF
 
     myvolume=myvol$(random_string)
     run_podman 125 volume create -o type=bind -o device=/bogus $myvolume
-    is "$output" "Error: invalid volume option device for driver 'local': stat /bogus: no such file or directory" "should fail with bogus directory not existing"
+    is "$output" "Error: invalid volume option device for driver 'local': faccessat /bogus: no such file or directory" "should fail with bogus directory not existing"
 
     run_podman volume create -o type=bind -o device=/$myvoldir $myvolume
     is "$output" "$myvolume" "should successfully create myvolume"
@@ -467,11 +541,13 @@ NeedsChown    | true
     run_podman volume inspect --format '{{ .NeedsCopyUp }}' $myvolume
     is "${output}" "true" "If content in dest '/vol' empty NeedsCopyUP should still be true"
     run_podman volume inspect --format '{{ .NeedsChown }}' $myvolume
-    is "${output}" "false" "After first use within a container NeedsChown should still be false"
+    is "${output}" "true" "No copy up occurred so the NeedsChown will still be true"
 
     run_podman run --rm --volume $myvolume:/etc $IMAGE ls /etc/passwd
     run_podman volume inspect --format '{{ .NeedsCopyUp }}' $myvolume
     is "${output}" "false" "If content in dest '/etc' non-empty NeedsCopyUP should still have happened and be false"
+    run_podman volume inspect --format '{{ .NeedsChown }}' $myvolume
+    is "${output}" "false" "Content has been copied up into volume, needschown will be false"
 
     run_podman volume inspect --format '{{.Mountpoint}}' $myvolume
     mountpoint="$output"
@@ -506,6 +582,25 @@ NeedsChown    | true
     fi
 }
 
+@test "podman volume mount detects stale mount state" {
+    skip_if_remote "podman --remote volume mount not supported"
+    skip_if_rootless "mounting tmpfs volumes requires root"
+
+    myvolume=myvol$(random_string)
+    run_podman volume create -o type=tmpfs -o o=size=2M -o device=tmpfs $myvolume
+
+    run_podman volume mount $myvolume
+    mountpoint=$output
+    umount "$mountpoint"
+
+    run_podman 125 volume mount $myvolume
+    is "$output" "Error: volume $myvolume is expected to be mounted, but mountpoint $mountpoint is not mounted (mount count: 1)" \
+        "mounting a volume whose mountpoint disappeared should fail"
+
+    # clean up
+    run_podman volume rm --force $myvolume
+}
+
 @test "podman --image-volume" {
     tmpdir=$PODMAN_TMPDIR/volume-test
     mkdir -p $tmpdir
@@ -514,7 +609,6 @@ NeedsChown    | true
 FROM $IMAGE
 VOLUME /data
 EOF
-    fs=$(stat -f -c %T .)
     run_podman build -t volume_image $tmpdir
 
     containersconf=$tmpdir/containers.conf
@@ -532,8 +626,16 @@ EOF
     CONTAINERS_CONF_OVERRIDE="$containersconf" run_podman run --rm volume_image stat -f -c %T /data
     is "$output" "tmpfs" "Should be tmpfs"
 
-    CONTAINERS_CONF_OVERRIDE="$containersconf" run_podman run --image-volume bind --rm volume_image stat -f -c %T /data
-    assert "$output" != "tmpfs" "Should match hosts $fs"
+    # Get the hostfs first so we can match it below. The important check is
+    # the HEX filesystem type (%t); readable one (%T) is for ease of debugging.
+    # We can't compare %T because our alpine-based testimage doesn't grok btrfs.
+    run_podman info --format {{.Store.GraphRoot}}
+    hostfs=$(stat -f -c '%t %T' $output)
+    echo "# for debug: stat( $output ) = '$hostfs'"
+
+    # "${foo%% *}" strips everything after the first space: "9123683e btrfs" -> "9123683e"
+    CONTAINERS_CONF_OVERRIDE="$containersconf" run_podman run --image-volume anonymous --rm volume_image stat -f -c '%t %T' /data
+    assert "${output%% *}" == "${hostfs%% *}" "/data fs type should match hosts graphroot"
 
     CONTAINERS_CONF_OVERRIDE="$containersconf" run_podman run --image-volume tmpfs --rm volume_image stat -f -c %T /data
     is "$output" "tmpfs" "Should be tmpfs"
@@ -550,6 +652,13 @@ EOF
     is "$output" "Error: no volume with name \"bogus\" found: no such volume" "Should print error"
     run_podman volume rm --force bogus
     is "$output" "" "Should print no output"
+
+    run_podman volume create testvol
+    run_podman volume rm --force bogus testvol
+    assert "$output" = "testvol" "removed volume"
+
+    run_podman volume ls -q
+    assert "$output" = "" "no volumes"
 }
 
 @test "podman ps -f" {
@@ -601,6 +710,25 @@ EOF
     is "$owner" "${original_owner}" "The volume was chowned by podman volume create"
 
     run_podman volume rm $volume_name --force
+}
+
+@test "podman volume ls --format Labels is a string" {
+    rand_value=$(random_string 10)
+    volume_name="v-$(safename)"
+
+    run_podman volume create --label mylabel=$rand_value $volume_name
+
+    # {{json .Labels}} should produce a JSON string, not a JSON object
+    run_podman volume ls --format '{{json .Labels}}'
+    assert "$output" =~ "\".*mylabel=${rand_value}.*\"" "json .Labels should be a quoted string, not a JSON object"
+    assert "$output" !~ "{" "json .Labels should not contain braces (not a JSON object)"
+
+    # Plain {{.Labels}} should produce key=value format
+    run_podman volume ls --format '{{.Labels}}'
+    assert "$output" =~ "mylabel=${rand_value}" ".Labels should contain key=value pair"
+    assert "$output" !~ "map\[" ".Labels should not use Go map format"
+
+    run_podman volume rm $volume_name
 }
 
 # vim: filetype=sh

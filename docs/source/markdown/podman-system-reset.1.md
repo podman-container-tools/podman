@@ -19,6 +19,8 @@ or `volume_path`.
 of the relevant configurations. If the administrator modified the configuration files first,
 `podman system reset` might not be able to clean up the previous storage.
 
+`podman system reset` does not restart podman.service and podman.socket systemd units. You may need to manually restart them after running this command.
+
 ## OPTIONS
 #### **--force**, **-f**
 
@@ -46,6 +48,11 @@ WARNING! This will remove:
 Are you sure you want to continue? [y/N] y
 ```
 
+Force reset all storage back to a clean initialized state.
+```
+$ podman system reset --force
+```
+
 ### Switching rootless user from VFS driver to overlay with fuse-overlayfs
 
 If the user ran rootless containers without having the `fuse-overlayfs` program
@@ -62,6 +69,3 @@ using fuse-overlayfs and the overlay driver.
 
 ## SEE ALSO
 **[podman(1)](podman.1.md)**, **[podman-system(1)](podman-system.1.md)**,  **[fuse-overlayfs(1)](https://github.com/containers/fuse-overlayfs/blob/main/fuse-overlayfs.1.md)**, **[containers-storage.conf(5)](https://github.com/containers/storage/blob/main/docs/containers-storage.conf.5.md)**
-
-## HISTORY
-November 2019, Originally compiled by Dan Walsh (dwalsh at redhat dot com)

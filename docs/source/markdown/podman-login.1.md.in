@@ -32,9 +32,7 @@ For more details about format and configurations of the auth.json file, see cont
 
 @@option cert-dir
 
-#### **--compat-auth-file**=*path*
-
-Instead of updating the default credentials file, update the one at *path*, and use a Docker-compatible format.
+@@option compat-auth-file
 
 #### **--get-login**
 
@@ -69,15 +67,28 @@ print detailed information about credential store
 
 ## EXAMPLES
 
-Add login credentials for specified registry to the default authorization file.
+Add login credentials for specified registry to default authentication file;
+note that unlike the `docker` default, the default credentials are under `$XDG_RUNTIME_DIR`
+which is a subdirectory of `/run` (an ephemeral directory) and hence do not persist across reboot.
+
 ```
-$ podman login docker.io
+$ podman login quay.io
 Username: umohnani
 Password:
 Login Succeeded!
 ```
 
-Add login credentials using specified username and password for local registry to the default authorization file.
+To explicitly preserve credentials across reboot, you will need to specify
+the default persistent path:
+
+```
+$ podman login --authfile ~/.config/containers/auth.json quay.io
+Username: umohnani
+Password:
+Login Succeeded!
+```
+
+Add login credentials using specified username and password for local registry to default authentication file.
 ```
 $ podman login -u testuser -p testpassword localhost:5000
 Login Succeeded!
@@ -111,19 +122,19 @@ $ podman login --cert-dir /etc/containers/certs.d/ -u foo -p bar localhost:5000
 Login Succeeded!
 ```
 
-Add login credentials for docker.io into the default authorization file for user testuser with password information provided via stdin from a file on disk.
+Add login credentials for specified registries to default authentication file for given user with password information provided via stdin from a file on disk.
 ```
 $ podman login -u testuser  --password-stdin < testpassword.txt docker.io
 Login Succeeded!
 ```
 
-Add login credentials for docker.io into the default authorization file for user testuser with password information provided via stdin from a pipe.
+Add login credentials for specified registry to default authentication file for given user with password information provided via stdin from a pipe.
 ```
-$ echo $testpassword | podman login -u testuser --password-stdin docker.io
+$ echo $testpassword | podman login -u testuser --password-stdin quay.io
 Login Succeeded!
 ```
 
-Add login credentials for the quay.io registry in verbose mode default authorization file.
+Add login credentials for specified registry to default authentication file in verbose mode.
 ```
 $ podman login quay.io --verbose
 Username: myusername
@@ -134,6 +145,3 @@ Login Succeeded!
 
 ## SEE ALSO
 **[podman(1)](podman.1.md)**, **[podman-logout(1)](podman-logout.1.md)**, **[containers-auth.json(5)](https://github.com/containers/image/blob/main/docs/containers-auth.json.5.md)**, **[containers-certs.d(5)](https://github.com/containers/image/blob/main/docs/containers-certs.d.5.md)**, **[containers-registries.conf(5)](https://github.com/containers/image/blob/main/docs/containers-registries.conf.5.md)**, **[podman-secret(1)](podman-secret.1.md)**, **[podman-secret-create(1)](podman-secret-create.1.md)**
-
-## HISTORY
-August 2017, Originally compiled by Urvashi Mohnani <umohnani@redhat.com>

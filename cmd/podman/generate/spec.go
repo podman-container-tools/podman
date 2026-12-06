@@ -4,29 +4,25 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/containers/common/pkg/completion"
-	"github.com/containers/podman/v4/cmd/podman/common"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/cmd/podman/utils"
-	"github.com/containers/podman/v4/pkg/domain/entities"
 	"github.com/spf13/cobra"
+	"go.podman.io/common/pkg/completion"
+	"go.podman.io/podman/v6/cmd/podman/common"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/cmd/podman/utils"
+	"go.podman.io/podman/v6/pkg/domain/entities"
 )
 
-var (
-	specCmd = &cobra.Command{
-		Use:               "spec [options] {CONTAINER|POD}",
-		Short:             "Generate Specgen JSON based on containers or pods",
-		Long:              "Generate Specgen JSON based on containers or pods",
-		RunE:              spec,
-		Args:              cobra.ExactArgs(1),
-		ValidArgsFunction: common.AutocompleteContainersAndPods,
-		Example:           `podman generate spec ctrID`,
-	}
-)
+var specCmd = &cobra.Command{
+	Use:               "spec [options] {CONTAINER|POD}",
+	Short:             "Generate Specgen JSON based on containers or pods",
+	Long:              "Generate Specgen JSON based on containers or pods",
+	RunE:              spec,
+	Args:              cobra.ExactArgs(1),
+	ValidArgsFunction: common.AutocompleteContainersAndPods,
+	Example:           `podman generate spec ctrID`,
+}
 
-var (
-	opts *entities.GenerateSpecOptions
-)
+var opts *entities.GenerateSpecOptions
 
 func init() {
 	registry.Commands = append(registry.Commands, registry.CliCommand{
@@ -51,7 +47,7 @@ func init() {
 
 func spec(cmd *cobra.Command, args []string) error {
 	opts.ID = args[0]
-	report, err := registry.ContainerEngine().GenerateSpec(registry.GetContext(), opts)
+	report, err := registry.ContainerEngine().GenerateSpec(cmd.Context(), opts)
 	if err != nil {
 		return err
 	}
@@ -59,7 +55,7 @@ func spec(cmd *cobra.Command, args []string) error {
 	// if we are looking to print the output, do not mess it up by printing the path
 	// if we are using -v the user probably expects to pipe the output somewhere else
 	if len(opts.FileName) > 0 {
-		err = os.WriteFile(opts.FileName, report.Data, 0644)
+		err = os.WriteFile(opts.FileName, report.Data, 0o644)
 		if err != nil {
 			return err
 		}

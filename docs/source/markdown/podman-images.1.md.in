@@ -23,40 +23,7 @@ Show all images (by default filter out the intermediate image layers). The defau
 
 Show image digests
 
-#### **--filter**, **-f**=*filter*
-
-Provide filter values.
-
-The *filters* argument format is of `key=value` or `key!=value`. If there is more than one *filter*, then pass multiple OPTIONS: **--filter** *foo=bar* **--filter** *bif=baz*.
-
-Supported filters:
-
-| Filter       | Description                                                                                   |
-|:------------:|-----------------------------------------------------------------------------------------------|
-| id           | Filter by image ID.                                                                           |
-| before       | Filter by images created before the given IMAGE (name or tag).                                |
-| containers   | Filter by images with a running container.                                                    |
-| dangling     | Filter by dangling (unused) images.                                                           |
-| digest       | Filter by digest.                                                                             |
-| intermediate | Filter by images that are dangling and have no children                                       |
-| label        | Filter by images with (or without, in the case of label!=[...] is used) the specified labels. |
-| manifest     | Filter by images that are manifest lists.                                                     |
-| readonly     | Filter by read-only or read/write images.                                                     |
-| reference    | Filter by image name.                                                                         |
-| after/since  | Filter by images created after the given IMAGE (name or tag).                                 |
-| until        | Filter by images created until the given duration or time.                                    |
-
-The `id` *filter* accepts the image ID string.
-
-The `before` *filter* accepts formats: `<image-name>[:<tag>]`, `<image id>` or `<image@digest>`.
-
-The `containers` *filter* shows images that have a running container based on that image.
-
-The `dangling` *filter* shows images that are taking up disk space and serve no purpose. Dangling image is a file system layer that was used in a previous build of an image and is no longer referenced by any image. They are denoted with the `<none>` tag, consume disk space and serve no active purpose.
-
-The `digest` *filter* accepts the image digest string.
-
-The `intermediate` *filter* shows images that are dangling and have no children.
+@@option filter.images
 
 The `label` *filter* accepts two formats. One is the `label`=*key* or `label`=*key*=*value*, which shows images with the specified labels. The other format is the `label!`=*key* or `label!`=*key*=*value*, which shows images without the specified labels.
 
@@ -89,7 +56,7 @@ Valid placeholders for the Go template are listed below:
 | .ID             | Image ID (truncated)                                       |
 | .Id             | Image ID (full SHA)                                        |
 | .IsDangling     | Is image dangling? (true/false)                            |
-| .IsReadOnly     | Is unage read-only? (true/false)                           |
+| .IsReadOnly     | Is image read-only? (true/false)                           |
 | .Labels ...     | map[] of labels                                            |
 | .Names          | Image FQIN                                                 |
 | .ParentId       | Full SHA of parent image ID, or null (string)              |
@@ -106,9 +73,7 @@ Valid placeholders for the Go template are listed below:
 
 Display the history of image names.  If an image gets re-tagged or untagged, then the image name history gets prepended (latest image first).  This is especially useful when undoing a tag operation or an image does not contain any name because it has been untagged.
 
-#### **--no-trunc**
-
-Do not truncate the output (default *false*).
+@@option no-trunc
 
 @@option noheading
 
@@ -119,9 +84,11 @@ Lists only the image IDs.
 #### **--sort**=*sort*
 
 Sort by *created*, *id*, *repository*, *size* or *tag* (default: **created**)
+When sorting by *repository* it also sorts by the *tag* as second criteria to provide a stable output.
 
-## EXAMPLE
+## EXAMPLES
 
+List all non-dangling images in local storage:
 ```
 $ podman images
 REPOSITORY                         TAG         IMAGE ID      CREATED       SIZE
@@ -131,12 +98,14 @@ registry.fedoraproject.org/fedora  latest      2ecb6df95994  3 weeks ago   169 M
 quay.io/libpod/testimage           20220615    f26aa69bb3f3  2 months ago  8.4 MB
 ```
 
+List all images matching the specified name:
 ```
 $ podman images stable
 REPOSITORY             TAG         IMAGE ID      CREATED       SIZE
 quay.io/podman/stable  latest      e0b7dabc3352  22 hours ago  331 MB
 ```
 
+List image ids of all images in containers storage:
 ```
 # podman image ls --quiet
 e3d42bcaf643
@@ -144,6 +113,7 @@ ebb91b73692b
 4526339ae51c
 ```
 
+List all images without showing the headers:
 ```
 # podman images --noheading
 docker.io/kubernetes/pause                   latest   e3d42bcaf643   3 years ago   251 kB
@@ -151,6 +121,7 @@ docker.io/kubernetes/pause                   latest   e3d42bcaf643   3 years ago
 docker.io/library/ubuntu                     latest   4526339ae51c   6 weeks ago   126 MB
 ```
 
+List all images without truncating output:
 ```
 # podman image list --no-trunc
 REPOSITORY                                   TAG      IMAGE ID                                                                  CREATED       SIZE
@@ -159,6 +130,7 @@ docker.io/kubernetes/pause                   latest   sha256:e3d42bcaf643097dd1b
 docker.io/library/ubuntu                     latest   sha256:4526339ae51c3cdc97956a7a961c193c39dfc6bd9733b0d762a36c6881b5583a   6 weeks ago   126 MB
 ```
 
+List all image content with the formatted content:
 ```
 # podman images --format "table {{.ID}} {{.Repository}} {{.Tag}}"
 IMAGE ID       REPOSITORY                                   TAG
@@ -167,12 +139,14 @@ ebb91b73692b   <none>                                       <none>
 4526339ae51c   docker.io/library/ubuntu                     latest
 ```
 
+List any image that is not tagged with a name (dangling):
 ```
 # podman images --filter dangling=true
 REPOSITORY   TAG      IMAGE ID       CREATED       SIZE
 <none>       <none>   ebb91b73692b   4 weeks ago   27.2 MB
 ```
 
+List all images in JSON format:
 ```
 # podman images --format json
 [
@@ -206,6 +180,7 @@ REPOSITORY   TAG      IMAGE ID       CREATED       SIZE
 ]
 ```
 
+List all images sorted by the specified column:
 ```
 # podman images --sort repository
 REPOSITORY                                   TAG      IMAGE ID       CREATED       SIZE
@@ -216,6 +191,7 @@ registry.access.redhat.com/rhel7            latest   7a840db7f020   2 weeks ago 
 registry.fedoraproject.org/fedora           27       801894bc0e43   6 weeks ago          246 MB
 ```
 
+Show the difference between listed images in use versus all images, including dangling images:
 ```
 # podman images
 REPOSITORY                 TAG      IMAGE ID       CREATED         SIZE
@@ -233,5 +209,7 @@ docker.io/library/alpine   latest   3fd9065eaf02   5 months ago    4.41 MB
 ## SEE ALSO
 **[podman(1)](podman.1.md)**, **[containers-storage.conf(5)](https://github.com/containers/storage/blob/main/docs/containers-storage.conf.5.md)**
 
-## HISTORY
-March 2017, Originally compiled by Dan Walsh `<dwalsh@redhat.com>`
+### Troubleshooting
+
+See [podman-troubleshooting(7)](https://github.com/containers/podman/blob/main/troubleshooting.md)
+for solutions to common issues.

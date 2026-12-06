@@ -1,29 +1,26 @@
 package secrets
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 
-	"github.com/containers/common/pkg/report"
-	"github.com/containers/podman/v4/cmd/podman/common"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/pkg/domain/entities"
 	"github.com/spf13/cobra"
+	"go.podman.io/common/pkg/report"
+	"go.podman.io/podman/v6/cmd/podman/common"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/pkg/domain/entities"
 )
 
-var (
-	inspectCmd = &cobra.Command{
-		Use:               "inspect [options] SECRET [SECRET...]",
-		Short:             "Inspect a secret",
-		Long:              "Display detail information on one or more secrets",
-		RunE:              inspect,
-		Example:           "podman secret inspect MYSECRET",
-		Args:              cobra.MinimumNArgs(1),
-		ValidArgsFunction: common.AutocompleteSecrets,
-	}
-)
+var inspectCmd = &cobra.Command{
+	Use:               "inspect [options] SECRET [SECRET...]",
+	Short:             "Inspect a secret",
+	Long:              "Display detail information on one or more secrets",
+	RunE:              inspect,
+	Example:           "podman secret inspect MYSECRET",
+	Args:              cobra.MinimumNArgs(1),
+	ValidArgsFunction: common.AutocompleteSecrets,
+}
 
 var (
 	format string
@@ -62,7 +59,7 @@ func init() {
 }
 
 func inspect(cmd *cobra.Command, args []string) error {
-	inspected, errs, _ := registry.ContainerEngine().SecretInspect(context.Background(), args, inspectOpts)
+	inspected, errs, _ := registry.ContainerEngine().SecretInspect(cmd.Context(), args, inspectOpts)
 
 	// always print valid list
 	if len(inspected) == 0 {

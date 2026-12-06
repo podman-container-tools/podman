@@ -1,7 +1,7 @@
 % podman-volume-ls 1
 
 ## NAME
-podman\-volume\-ls - List all the available volumes
+podman\-volume\-ls - List all the available volumes (alias list)
 
 ## SYNOPSIS
 **podman volume ls** [*options*]
@@ -14,25 +14,7 @@ flag. Use the **--quiet** flag to print only the volume names.
 
 ## OPTIONS
 
-#### **--filter**, **-f**=*filter*
-
-Filter what volumes are shown in the output.
-Multiple filters can be given with multiple uses of the --filter flag.
-Filters with the same key work inclusive, with the only exception being `label`
-which is exclusive. Filters with different keys always work exclusive.
-
-Volumes can be filtered by the following attributes:
-
-| **Filter**  | **Description**                                                                       |
-| ----------  | ------------------------------------------------------------------------------------- |
-| dangling    | [Dangling] Matches all volumes not referenced by any containers                       |
-| driver      | [Driver] Matches volumes based on their driver                                        |
-| label       | [Key] or [Key=Value] Label assigned to a volume                                       |
-| name        | [Name] Volume name (accepts regex)                                                    |
-| opt         | Matches a storage driver options                                                      |
-| scope       | Filters volume by scope                                                               |
-| after/since | Filter by volumes created after the given VOLUME (name or tag)                        |
-| until       | Only remove volumes created before given timestamp                                    |
+@@option filter.volume-ls
 
 #### **--format**=*format*
 
@@ -101,6 +83,3 @@ $ podman volume ls --filter label=key=value
 
 ## SEE ALSO
 **[podman(1)](podman.1.md)**, **[podman-volume(1)](podman-volume.1.md)**
-
-## HISTORY
-November 2018, Originally compiled by Urvashi Mohnani <umohnani@redhat.com>

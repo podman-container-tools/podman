@@ -1,15 +1,14 @@
 package pods
 
 import (
-	"context"
 	"fmt"
 
-	"github.com/containers/common/pkg/completion"
-	"github.com/containers/podman/v4/cmd/podman/common"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/libpod/define"
-	"github.com/containers/podman/v4/pkg/domain/entities"
 	"github.com/spf13/cobra"
+	"go.podman.io/common/pkg/completion"
+	"go.podman.io/podman/v6/cmd/podman/common"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/libpod/define"
+	"go.podman.io/podman/v6/pkg/domain/entities"
 )
 
 var (
@@ -26,9 +25,7 @@ var (
 	}
 )
 
-var (
-	podClone entities.PodCloneOptions
-)
+var podClone entities.PodCloneOptions
 
 func cloneFlags(cmd *cobra.Command) {
 	flags := cmd.Flags()
@@ -54,6 +51,7 @@ func cloneFlags(cmd *cobra.Command) {
 	// TODO: add support for container specific arguments/flags
 	common.DefineCreateDefaults(&podClone.PerContainerOptions)
 }
+
 func init() {
 	registry.Commands = append(registry.Commands, registry.CliCommand{
 		Command: podCloneCommand,
@@ -78,7 +76,7 @@ func clone(cmd *cobra.Command, args []string) error {
 	}
 
 	podClone.PerContainerOptions.IsClone = true
-	rep, err := registry.ContainerEngine().PodClone(context.Background(), podClone)
+	rep, err := registry.ContainerEngine().PodClone(cmd.Context(), podClone)
 	if err != nil {
 		if rep != nil {
 			fmt.Printf("pod %s created but error after creation\n", rep.Id)

@@ -10,16 +10,17 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/containers/common/libnetwork/pasta"
-	"github.com/containers/common/libnetwork/slirp4netns"
-	"github.com/containers/common/pkg/apparmor"
-	"github.com/containers/common/pkg/cgroups"
-	"github.com/containers/common/pkg/seccomp"
-	"github.com/containers/common/pkg/version"
-	"github.com/containers/podman/v4/libpod/define"
-	"github.com/containers/podman/v4/pkg/rootless"
 	"github.com/opencontainers/selinux/go-selinux"
 	"github.com/sirupsen/logrus"
+	"go.podman.io/common/libnetwork/pasta"
+	"go.podman.io/common/pkg/apparmor"
+	"go.podman.io/common/pkg/cgroups"
+	"go.podman.io/common/pkg/seccomp"
+	"go.podman.io/common/pkg/version"
+	"go.podman.io/podman/v6/libpod/define"
+	"go.podman.io/podman/v6/pkg/rootless"
+	"go.podman.io/podman/v6/pkg/util"
+	"go.podman.io/storage/pkg/unshare"
 )
 
 func (r *Runtime) setPlatformHostInfo(info *define.HostInfo) error {
@@ -28,14 +29,7 @@ func (r *Runtime) setPlatformHostInfo(info *define.HostInfo) error {
 		return fmt.Errorf("getting Seccomp profile path: %w", err)
 	}
 
-	// Cgroups version
-	unified, err := cgroups.IsCgroup2UnifiedMode()
-	if err != nil {
-		return fmt.Errorf("reading cgroups mode: %w", err)
-	}
-
-	// Get Map of all available controllers
-	availableControllers, err := cgroups.AvailableControllers(nil, unified)
+	availableControllers, err := cgroups.AvailableControllers()
 	if err != nil {
 		return fmt.Errorf("getting available cgroup controllers: %w", err)
 	}
@@ -51,30 +45,8 @@ func (r *Runtime) setPlatformHostInfo(info *define.HostInfo) error {
 		SECCOMPProfilePath:  seccompProfilePath,
 		SELinuxEnabled:      selinux.GetEnabled(),
 	}
-	info.Slirp4NetNS = define.SlirpInfo{}
 
-	cgroupVersion := "v1"
-	if unified {
-		cgroupVersion = "v2"
-	}
-	info.CgroupsVersion = cgroupVersion
-
-	slirp4netnsPath := r.config.Engine.NetworkCmdPath
-	if slirp4netnsPath == "" {
-		slirp4netnsPath, _ = r.config.FindHelperBinary(slirp4netns.BinaryName, true)
-	}
-	if slirp4netnsPath != "" {
-		ver, err := version.Program(slirp4netnsPath)
-		if err != nil {
-			logrus.Warnf("Failed to retrieve program version for %s: %v", slirp4netnsPath, err)
-		}
-		program := define.SlirpInfo{
-			Executable: slirp4netnsPath,
-			Package:    version.Package(slirp4netnsPath),
-			Version:    ver,
-		}
-		info.Slirp4NetNS = program
-	}
+	info.CgroupsVersion = "v2"
 
 	pastaPath, _ := r.config.FindHelperBinary(pasta.BinaryName, true)
 	if pastaPath != "" {
@@ -91,17 +63,13 @@ func (r *Runtime) setPlatformHostInfo(info *define.HostInfo) error {
 	}
 
 	if rootless.IsRootless() {
-		uidmappings, err := rootless.ReadMappingsProc("/proc/self/uid_map")
+		uidmappings, gidmappings, err := unshare.GetHostIDMappings("")
 		if err != nil {
-			return fmt.Errorf("reading uid mappings: %w", err)
-		}
-		gidmappings, err := rootless.ReadMappingsProc("/proc/self/gid_map")
-		if err != nil {
-			return fmt.Errorf("reading gid mappings: %w", err)
+			return fmt.Errorf("reading id mappings: %w", err)
 		}
 		idmappings := define.IDMappings{
-			GIDMap: gidmappings,
-			UIDMap: uidmappings,
+			GIDMap: util.RuntimeSpecToIDtools(gidmappings),
+			UIDMap: util.RuntimeSpecToIDtools(uidmappings),
 		}
 		info.IDMappings = idmappings
 	}
@@ -143,6 +111,9 @@ func getCPUUtilization() (*define.CPUUsage, error) {
 	// Read first line of /proc/stat that has entries for system ("cpu" line)
 	for scanner.Scan() {
 		break
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
 	}
 	// column 1 is user, column 3 is system, column 4 is idle
 	stats := strings.Fields(scanner.Text())

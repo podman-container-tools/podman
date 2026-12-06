@@ -6,13 +6,13 @@
 ###############################################################################
 # BEGIN usage message
 
-usage="Usage: $0 [--root] [--rootless] [FILENAME-PATTERN[:TEST-PATTERN]]
+usage="Usage: $0 [--root] [--rootless] [FILENAME-PATTERN[:TEST-PATTERN]]...
 
 $0 is a wrapper for invoking podman system tests.
 
    --root         Run only as root
    --rootless     Run only as user (i.e. you)
-   --remote       Run with podman-remote (see below)
+   --remote       Run with podman-remote
 
    FILENAME-PATTERN Run only test files that match 'test/system/*name*',
                     e.g. '500' or 'net' will match 500-networking.bats.
@@ -24,7 +24,9 @@ $0 is a wrapper for invoking podman system tests.
                     match that string.
 
    --tag=TAG      Passed on to bats as '--filter-tags TAG'
-                  As of 2023-07-26 the only tag used is 'distro-integration'
+                  As of 2025-09-01 the only tag used is 'ci:parallel'
+
+   -t, --tap      Passed on to bats, which will format output in TAP format
 
    -T             Passed on to bats, which will then show timing data
 
@@ -33,18 +35,6 @@ $0 is a wrapper for invoking podman system tests.
 By default, tests ./bin/podman. To test a different podman, do:
 
     \$ env PODMAN=/abs/path/to/podman $0 ....
-
-To test podman-remote, start your own servers (root and rootless) via:
-
-    \$ bin/podman system service --timeout=0 &
-    \$ sudo !!
-
-...then invoke this script with --remote. (This script can't start the
-servers, because we can sudo *starting* the service but can't sudo
-stopping it: by the time the bats tests finish, the sudo timeout will
-have expired. We apologize for the inconvenience.)
-
-$0 also passes through \$OCI_RUNTIME, should you need to test that.
 
 Examples:
 
@@ -64,11 +54,8 @@ Examples:
 export PODMAN=${PODMAN:-$(pwd)/bin/podman}
 export QUADLET=${QUADLET:-$(pwd)/bin/quadlet}
 
-# Because 'make' doesn't do this by default
-chcon -t container_runtime_exec_t $PODMAN
-
 # Directory in which
-TESTS=test/system
+TESTS_DIR=test/system
 
 REMOTE=
 TEST_ROOT=1
@@ -78,41 +65,50 @@ declare -a bats_opts=()
 
 declare -a bats_filter=()
 
-for i;do
-    value=`expr "$i" : '[^=]*=\(.*\)'`
+declare -a TESTS
+
+for i; do
+    value=$(expr "$i" : '[^=]*=\(.*\)')
     case "$i" in
-        -h|--help)  echo "$usage"; exit 0;;
-        --root)     TEST_ROOTLESS= ;;
-        --rootless) TEST_ROOT= ;;
-        --remote)   REMOTE=remote ;;
-        --ts|-T)    bats_opts+=("-T") ;;
-        --tag=*)    bats_filter=("--filter-tags" "$value") ;;
-        */*.bats)   TESTS=$i ;;
-        *)
-            if [[ $i =~ : ]]; then
-                tname=${i%:*}          # network:localhost -> network
-                filt=${i#*:}           # network:localhost ->   localhost
-                TESTS=$(echo $TESTS/*$tname*.bats)
-                bats_filter=("--filter" "$filt")
-            else
-                TESTS=$(echo $TESTS/*$i*.bats)
-            fi
-            ;;
+    -h | --help)
+        echo "$usage"
+        exit 0
+        ;;
+    --root) TEST_ROOTLESS= ;;
+    --rootless) TEST_ROOT= ;;
+    --remote) REMOTE=remote ;;
+    --tap | -t) bats_opts+=("-t") ;;
+    --ts | -T) bats_opts+=("-T") ;;
+    --tag=*)
+        bats_filter=("--filter-tags" "$value")
+        if [[ "$value" = "ci:parallel" ]]; then
+            bats_opts+=("--jobs" $(nproc))
+        fi
+        ;;
+    */*.bats) TESTS+=("$i") ;;
+    *)
+        if [[ $i =~ : ]]; then
+            tname=${i%:*} # network:localhost -> network
+            filt=${i#*:}  # network:localhost ->   localhost
+            TESTS+=($(echo $TESTS_DIR/*$tname*.bats))
+            bats_filter=("--filter" "$filt")
+        else
+            TESTS+=($(echo $TESTS_DIR/*$i*.bats))
+        fi
+        ;;
     esac
 done
+
+if [ ${#TESTS[@]} -eq 0 ]; then
+    TESTS=("$TESTS_DIR")
+fi
 
 # With --remote, use correct binary and make sure daem--I mean server--is live
 if [[ "$REMOTE" ]]; then
     if ! [[ $PODMAN =~ -remote ]]; then
         PODMAN=${PODMAN}-remote
     fi
-
-    if [[ -n "$TEST_ROOT" ]]; then
-        sudo $PODMAN info >/dev/null || exit 1
-    fi
-    if [[ -n "$TEST_ROOTLESS" ]]; then
-        $PODMAN info >/dev/null || exit 1
-    fi
+    export REMOTESYSTEM_TRANSPORT=unix
 fi
 
 # END   initialization and command-line arg checking
@@ -126,26 +122,28 @@ if [[ -z "$CONTAINERS_HELPER_BINARY_DIR" ]]; then
 fi
 
 # Used in 120-load test to identify rootless destination for podman image scp
-export PODMAN_ROOTLESS_USER=$(id -un)
+export PODMAN_ROOTLESS_USER=${PODMAN_ROOTLESS_USER:-$(id -un)}
+
+# Make sure to always check for leaks when running locally
+export PODMAN_BATS_LEAK_CHECK=1
 
 # Root
 if [[ "$TEST_ROOT" ]]; then
-    echo "# bats ${bats_filter[*]} $TESTS"
-    sudo    --preserve-env=PODMAN \
-            --preserve-env=QUADLET \
-            --preserve-env=PODMAN_TEST_DEBUG \
-            --preserve-env=OCI_RUNTIME \
-            --preserve-env=CONTAINERS_HELPER_BINARY_DIR \
-            --preserve-env=PODMAN_ROOTLESS_USER \
-            bats "${bats_opts[@]}" "${bats_filter[@]}" $TESTS
+    echo "# bats ${bats_opts[*]} ${bats_filter[*]} ${TESTS[*]}"
+    sudo --preserve-env=PODMAN \
+        --preserve-env=QUADLET \
+        --preserve-env=PODMAN_TEST_DEBUG \
+        --preserve-env=CONTAINERS_HELPER_BINARY_DIR \
+        --preserve-env=PODMAN_ROOTLESS_USER \
+        bats "${bats_opts[@]}" "${bats_filter[@]}" "${TESTS[@]}"
     rc=$?
 fi
 
 # Rootless. (Only if we're not already root)
 if [[ "$TEST_ROOTLESS" && "$(id -u)" != 0 ]]; then
     echo "--------------------------------------------------"
-    echo "\$ bats ${bats_filter[*]} $TESTS"
-    bats "${bats_opts[@]}" "${bats_filter[@]}" $TESTS
+    echo "\$ bats ${bats_opts[*]} ${bats_filter[*]} ${TESTS[@]}"
+    bats "${bats_opts[@]}" "${bats_filter[@]}" "${TESTS[@]}"
     rc=$((rc | $?))
 fi
 

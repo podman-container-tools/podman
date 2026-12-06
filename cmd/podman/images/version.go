@@ -3,11 +3,11 @@ package images
 import (
 	"fmt"
 
-	"github.com/containers/buildah/define"
-	"github.com/containers/common/pkg/completion"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/cmd/podman/validate"
 	"github.com/spf13/cobra"
+	"go.podman.io/buildah/define"
+	"go.podman.io/common/pkg/completion"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/cmd/podman/validate"
 )
 
 var (
@@ -29,7 +29,7 @@ func init() {
 	})
 }
 
-func version(cmd *cobra.Command, args []string) error {
+func version(_ *cobra.Command, _ []string) error {
 	fmt.Printf("%s %s\n", define.Package, define.Version)
 	return nil
 }

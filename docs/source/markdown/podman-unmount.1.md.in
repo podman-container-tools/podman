@@ -42,19 +42,24 @@ Note: Other processes can fail if the mount point they are using is removed with
 
 ## EXAMPLE
 
-Unmount container with a given ID
+Unmount container with a given ID:
 ```
-podman container unmount containerID
-```
-
-Unmount multiple containers with given IDs
-```
-podman unmount containerID1 containerID2 containerID3
+$ podman container unmount containerID
 ```
 
-Unmount all containers
+Unmount multiple containers with given IDs:
 ```
-podman unmount --all
+$ podman unmount containerID1 containerID2 containerID3
+```
+
+Unmount all containers:
+```
+$ podman unmount --all
+```
+
+Force umount container with given ID:
+```
+$ podman umount --force containerID
 ```
 
 ## SEE ALSO

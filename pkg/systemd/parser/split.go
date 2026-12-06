@@ -55,8 +55,8 @@ func isValidUnicode(c uint32) bool {
 /* This is based on code from systemd (src/basic/escape.c), marked LGPL-2.1-or-later and is copyrighted by the systemd developers */
 
 func cUnescapeOne(p string, acceptNul bool) (int, rune, bool) {
-	var count = 1
-	var eightBit = false
+	count := 1
+	eightBit := false
 	var ret rune
 
 	// Unescapes C style. Returns the unescaped character in ret.
@@ -124,7 +124,7 @@ func cUnescapeOne(p string, acceptNul bool) (int, rune, bool) {
 		}
 
 		var a [4]int
-		for i := 0; i < 4; i++ {
+		for i := range 4 {
 			a[i] = unhexchar(p[1+i])
 			if a[i] < 0 {
 				return -1, 0, false
@@ -148,7 +148,7 @@ func cUnescapeOne(p string, acceptNul bool) (int, rune, bool) {
 		}
 
 		var a [8]int
-		for i := 0; i < 8; i++ {
+		for i := range 8 {
 			a[i] = unhexchar(p[1+i])
 			if a[i] < 0 {
 				return -10, 0, false
@@ -170,14 +170,7 @@ func cUnescapeOne(p string, acceptNul bool) (int, rune, bool) {
 
 		ret = rune(c)
 		count = 9
-	case '0':
-	case '1':
-	case '2':
-	case '3':
-	case '4':
-	case '5':
-	case '6':
-	case '7':
+	case '0', '1', '2', '3', '4', '5', '6', '7':
 		/* octal encoding */
 
 		if len(p) < 3 {
@@ -189,12 +182,12 @@ func cUnescapeOne(p string, acceptNul bool) (int, rune, bool) {
 			return -1, 0, false
 		}
 
-		b := unoctchar(p[0])
+		b := unoctchar(p[1])
 		if b < 0 {
 			return -1, 0, false
 		}
 
-		c := unoctchar(p[0])
+		c := unoctchar(p[2])
 		if c < 0 {
 			return -1, 0, false
 		}
@@ -262,7 +255,7 @@ loop1:
 			goto finishForceTerminate
 		case strings.ContainsRune(separators, rune(c)):
 			if flags&SplitDontCoalesceSeparators != 0 {
-				if !(flags&SplitRetainSeparators != 0) {
+				if flags&SplitRetainSeparators == 0 {
 					p++
 				}
 				goto finishForceNext
@@ -297,7 +290,7 @@ loop1:
 			}
 
 			if flags&(SplitCUnescape|SplitUnescapeSeparators) != 0 {
-				var r = -1
+				r := -1
 				var u rune
 
 				if flags&SplitCUnescape != 0 {
@@ -339,7 +332,7 @@ loop1:
 					if flags&SplitUnquote != 0 {
 						break quoteloop
 					}
-				case c == '\\' && !(flags&SplitRetainEscape != 0):
+				case c == '\\' && (flags&SplitRetainEscape == 0):
 					backslash = true
 					break quoteloop
 				}
@@ -361,18 +354,18 @@ loop1:
 					if flags&SplitUnquote != 0 {
 						break nonquoteloop
 					}
-				case c == '\\' && !(flags&SplitRetainEscape != 0):
+				case c == '\\' && (flags&SplitRetainEscape == 0):
 					backslash = true
 					break nonquoteloop
 				case strings.ContainsRune(separators, rune(c)):
 					if flags&SplitDontCoalesceSeparators != 0 {
-						if !(flags&SplitRetainSeparators != 0) {
+						if flags&SplitRetainSeparators == 0 {
 							p++
 						}
 						goto finishForceNext
 					}
 
-					if !(flags&SplitRetainSeparators != 0) {
+					if flags&SplitRetainSeparators == 0 {
 						/* Skip additional coalesced separators. */
 						for ; ; c = nextChar() {
 							if c == 0 {
@@ -428,13 +421,17 @@ func splitString(s string, separators string, flags SplitFlags) ([]string, error
 	return splitStringAppend(make([]string, 0), s, separators, flags)
 }
 
-func charNeedEscape(c rune) bool {
+func charNeedEscape(c rune, isPath bool) bool {
 	if c > 128 {
 		return false /* unicode is ok */
 	}
 
+	pathRune := (isPath && c == '-') ||
+		(isPath && c == '/')
+
 	return unicode.IsSpace(c) ||
 		unicode.IsControl(c) ||
+		pathRune ||
 		c == '"' ||
 		c == '\'' ||
 		c == '\\'
@@ -442,18 +439,22 @@ func charNeedEscape(c rune) bool {
 
 func wordNeedEscape(word string) bool {
 	for _, c := range word {
-		if charNeedEscape(c) {
+		if charNeedEscape(c, false) {
 			return true
 		}
 	}
-
 	return false
 }
 
 func appendEscapeWord(escaped *strings.Builder, word string) {
 	escaped.WriteRune('"')
-	for _, c := range word {
-		if charNeedEscape(c) {
+	escapeString(escaped, word, false)
+	escaped.WriteRune('"')
+}
+
+func escapeString(escaped *strings.Builder, word string, isPath bool) {
+	for i, c := range word {
+		if charNeedEscape(c, isPath) {
 			switch c {
 			case '\a':
 				escaped.WriteString("\\a")
@@ -472,19 +473,22 @@ func appendEscapeWord(escaped *strings.Builder, word string) {
 			case '\\':
 				escaped.WriteString("\\\\")
 			case ' ':
-				escaped.WriteString(" ")
+				escaped.WriteString("\\x20")
 			case '"':
 				escaped.WriteString("\\\"")
 			case '\'':
 				escaped.WriteString("'")
+			case '/':
+				if isPath && i != 0 {
+					escaped.WriteString("-")
+				}
 			default:
-				escaped.WriteString(fmt.Sprintf("\\x%.2x", c))
+				fmt.Fprintf(escaped, "\\x%.2x", c)
 			}
 		} else {
 			escaped.WriteRune(c)
 		}
 	}
-	escaped.WriteRune('"')
 }
 
 func escapeWords(words []string) string {
@@ -500,6 +504,5 @@ func escapeWords(words []string) string {
 			escaped.WriteString(word)
 		}
 	}
-
 	return escaped.String()
 }

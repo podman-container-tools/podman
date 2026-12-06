@@ -1,19 +1,20 @@
 % podman-inspect 1
 
 ## NAME
-podman\-inspect - Display a container, image, volume, network, or pod's configuration
+podman\-inspect - Display artifact, container, image, volume, network, or pod's configuration
 
 ## SYNOPSIS
 **podman inspect** [*options*] *name* [...]
 
 ## DESCRIPTION
 
-This displays the low-level information on containers and images identified by name or ID. By default, this renders
-all results in a JSON array. If the inspect type is all, the order of inspection is: containers, images, volumes, network, pods.
+This displays the low-level information on artifacts, containers, and images identified by name or ID. By default, this renders
+all results in a JSON array. If the inspect type is all, the order of inspection is: containers, images, volumes, network, pods, artifacts.
  If a container has the same name as an image, then the container JSON is returned, and so on.
  If a format is specified, the given template is executed for each result.
 
 For more inspection options, see also
+[podman-artifact-inspect(1)](podman-artifact-inspect.1.md),
 [podman-container-inspect(1)](podman-container-inspect.1.md),
 [podman-image-inspect(1)](podman-image-inspect.1.md),
 [podman-network-inspect(1)](podman-network-inspect.1.md),
@@ -35,12 +36,12 @@ In addition to normal output, display the total file size if the type is a conta
 
 #### **--type**, **-t**=*type*
 
-Return JSON for the specified type. Type can be 'container', 'image', 'volume', 'network', 'pod', or 'all' (default: all)
+Return JSON for the specified type. Type can be 'artifact', 'container', 'image', 'volume', 'network', 'pod', or 'all' (default: all)
 (Only meaningful when invoked as *podman inspect*)
 
-## EXAMPLE
+## EXAMPLES
 
-Inspect the fedora image
+Inspect the fedora image:
 ```
 # podman inspect fedora
 [
@@ -122,50 +123,67 @@ Inspect the fedora image
 ]
 ```
 
-Inspect the specified image for Image Name.
+Inspect the specified image with the `ImageName` format specifier:
 ```
 # podman inspect a04 --format "{{.ImageName}}"
 fedora
 ```
 
-Inspect the specified image for GraphDriver Name.
+Inspect the specified image for `GraphDriver` format specifier:
 ```
 # podman inspect a04 --format "{{.GraphDriver.Name}}"
 overlay
 ```
 
-Inspect the specified image for its Size field.
+Inspect the specified image for its `Size` format specifier:
 ```
 # podman image inspect --format "size: {{.Size}}" alpine
 size:   4405240
 ```
 
-Inspect the latest container created for its EffectiveCaps field. (This option is not available with the remote Podman client, including Mac and Windows (excluding WSL2) machines)
+Inspect the latest container created for `EffectiveCaps` format specifier. (This option is not available with the remote Podman client, including Mac and Windows (excluding WSL2) machines):
 ```
-podman container inspect --latest --format {{.EffectiveCaps}}
+$ podman container inspect --latest --format {{.EffectiveCaps}}
 [CAP_CHOWN CAP_DAC_OVERRIDE CAP_FSETID CAP_FOWNER CAP_SETGID CAP_SETUID CAP_SETFCAP CAP_SETPCAP CAP_NET_BIND_SERVICE CAP_KILL]
 ```
 
-Inspect the specified pod for the Name field.
+Inspect the specified container for the `OOMKilled` format specifier
+```
+$ podman container inspect myContainer --format {{.State.OOMKilled}}
+false
+```
+
+Inspect the specified pod for the `Name` format specifier:
 ```
 # podman inspect myPod --type pod --format "{{.Name}}"
 myPod
 ```
 
-Inspect the specified volume for the Name field.
+Inspect the specified volume for the `Name` format specifier:
 ```
 # podman inspect myVolume --type volume --format "{{.Name}}"
 myVolume
 ```
 
-Inspect the specified network for the Name field.
+Inspect the specified network for the `Name` format specifier:
 ```
 # podman inspect nyNetwork --type network --format "{{.name}}"
 myNetwork
 ```
 
-## SEE ALSO
-**[podman(1)](podman.1.md)**, **[podman-container-inspect(1)](podman-container-inspect.1.md)**, **[podman-image-inspect(1)](podman-image-inspect.1.md)**, **[podman-network-inspect(1)](podman-network-inspect.1.md)**, **[podman-pod-inspect(1)](podman-pod-inspect.1.md)**, **[podman-volume-inspect(1)](podman-volume-inspect.1.md)**
+Inspect the specified artifact:
+```
+# podman inspect quay.io/myimage/myartifact:latest --type artifact
+{
+    "Manifest": {
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        ...
+    },
+    "Name": "quay.io/myimage/myartifact:latest",
+    "Digest": "sha256:..."
+}
+```
 
-## HISTORY
-July 2017, Originally compiled by Dan Walsh <dwalsh@redhat.com>
+## SEE ALSO
+**[podman(1)](podman.1.md)**, **[podman-artifact-inspect(1)](podman-artifact-inspect.1.md)**, **[podman-container-inspect(1)](podman-container-inspect.1.md)**, **[podman-image-inspect(1)](podman-image-inspect.1.md)**, **[podman-network-inspect(1)](podman-network-inspect.1.md)**, **[podman-pod-inspect(1)](podman-pod-inspect.1.md)**, **[podman-volume-inspect(1)](podman-volume-inspect.1.md)**

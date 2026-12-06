@@ -23,18 +23,20 @@ The output is prefixed with the following symbols:
 
 Alter the output into a different format.  The only valid format for **podman image diff** is `json`.
 
-## EXAMPLE
+## EXAMPLES
 
+Display image differences from the image's parent layer:
 ```
-$ podman diff redis:old
+$ podman image diff redis:old
 C /usr
 C /usr/local
 C /usr/local/bin
 A /usr/local/bin/docker-entrypoint.sh
 ```
 
+Display image differences between two different images in JSON format:
 ```
-$ podman diff --format json redis:old redis:alpine
+$ podman image diff --format json redis:old redis:alpine
 {
   "changed": [
     "/usr",
@@ -49,6 +51,3 @@ $ podman diff --format json redis:old redis:alpine
 
 ## SEE ALSO
 **[podman(1)](podman.1.md)**, **[podman-image(1)](podman-image.1.md)**
-
-## HISTORY
-August 2017, Originally compiled by Ryan Cole <rycole@redhat.com>

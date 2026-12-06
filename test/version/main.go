@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"github.com/containers/podman/v4/version"
+	"go.podman.io/podman/v6/version"
 )
 
 func main() {

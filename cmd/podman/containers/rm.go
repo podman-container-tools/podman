@@ -7,15 +7,15 @@ import (
 	"os"
 	"strings"
 
-	"github.com/containers/common/pkg/completion"
-	"github.com/containers/podman/v4/cmd/podman/common"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/cmd/podman/utils"
-	"github.com/containers/podman/v4/cmd/podman/validate"
-	"github.com/containers/podman/v4/libpod/define"
-	"github.com/containers/podman/v4/pkg/domain/entities"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
+	"go.podman.io/common/pkg/completion"
+	"go.podman.io/podman/v6/cmd/podman/common"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/cmd/podman/utils"
+	"go.podman.io/podman/v6/cmd/podman/validate"
+	"go.podman.io/podman/v6/libpod/define"
+	"go.podman.io/podman/v6/pkg/domain/entities"
 )
 
 var (
@@ -31,10 +31,10 @@ var (
 			return validate.CheckAllLatestAndIDFile(cmd, args, false, "cidfile")
 		},
 		ValidArgsFunction: common.AutocompleteContainers,
-		Example: `podman rm imageID
-  podman rm mywebserver myflaskserver 860a4b23
-  podman rm --force --all
-  podman rm -f c684f0d469f2`,
+		Example: `podman rm ctrID
+podman rm mywebserver myflaskserver 860a4b23
+podman rm --force --all
+podman rm -f c684f0d469f2`,
 	}
 
 	containerRmCommand = &cobra.Command{
@@ -44,10 +44,10 @@ var (
 		RunE:              rmCommand.RunE,
 		Args:              rmCommand.Args,
 		ValidArgsFunction: rmCommand.ValidArgsFunction,
-		Example: `podman container rm imageID
-  podman container rm mywebserver myflaskserver 860a4b23
-  podman container rm --force --all
-  podman container rm -f c684f0d469f2`,
+		Example: `podman container rm ctrID
+podman container rm mywebserver myflaskserver 860a4b23
+podman container rm --force --all
+podman container rm -f c684f0d469f2`,
 	}
 )
 
@@ -132,21 +132,21 @@ func rm(cmd *cobra.Command, args []string) error {
 		logrus.Debug("--all is set: enforcing --depend=true")
 		rmOptions.Depend = true
 	}
+	if rmOptions.Force {
+		rmOptions.Ignore = true
+	}
 
-	return removeContainers(utils.RemoveSlash(args), rmOptions, true, false)
+	return removeContainers(cmd.Context(), utils.RemoveSlash(args), rmOptions, true, false)
 }
 
 // removeContainers will remove the specified containers (names or IDs).
 // Allows for sharing removal logic across commands. If setExit is set,
 // removeContainers will set the exit code according to the `podman-rm` man
 // page.
-func removeContainers(namesOrIDs []string, rmOptions entities.RmOptions, setExit bool, quiet bool) error {
+func removeContainers(ctx context.Context, namesOrIDs []string, rmOptions entities.RmOptions, setExit bool, quiet bool) error {
 	var errs utils.OutputErrors
-	responses, err := registry.ContainerEngine().ContainerRm(context.Background(), namesOrIDs, rmOptions)
+	responses, err := registry.ContainerEngine().ContainerRm(ctx, namesOrIDs, rmOptions)
 	if err != nil {
-		if rmOptions.Force && strings.Contains(err.Error(), define.ErrNoSuchCtr.Error()) {
-			return nil
-		}
 		if setExit {
 			setExitCode(err)
 		}
@@ -157,9 +157,6 @@ func removeContainers(namesOrIDs []string, rmOptions entities.RmOptions, setExit
 		case r.Err != nil:
 			if errors.Is(r.Err, define.ErrWillDeadlock) {
 				logrus.Errorf("Potential deadlock detected - please run 'podman system renumber' to resolve")
-			}
-			if rmOptions.Force && strings.Contains(r.Err.Error(), define.ErrNoSuchCtr.Error()) {
-				continue
 			}
 			if setExit {
 				setExitCode(r.Err)

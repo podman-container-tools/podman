@@ -45,23 +45,24 @@ func TestImageFormat_KindWithCompression(t *testing.T) {
 		want string
 	}{
 		{
-			name: "vhdx.zip",
+			name: "vhdx",
 			imf:  Vhdx,
-			want: "vhdx.zip",
+			want: "vhdx.zst",
 		},
 		{
 			name: "qcow2",
 			imf:  Qcow,
-			want: "qcow2.xz",
+			want: "qcow2.zst",
 		},
 		{
-			name: "raw.gz",
+			name: "raw",
 			imf:  Raw,
-			want: "raw.gz",
-		}, {
-			name: "tar.xz",
+			want: "raw.zst",
+		},
+		{
+			name: "tar.zst",
 			imf:  Tar,
-			want: "tar.xz",
+			want: "tar.zst",
 		},
 	}
 	for _, tt := range tests {

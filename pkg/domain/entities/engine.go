@@ -1,8 +1,8 @@
 package entities
 
 import (
-	"github.com/containers/common/pkg/config"
 	"github.com/spf13/pflag"
+	"go.podman.io/common/pkg/config"
 )
 
 // EngineMode is the connection type podman is using to access libpod
@@ -29,15 +29,21 @@ type PodmanConfig struct {
 	ContainersConf           *config.Config
 	ContainersConfDefaultsRO *config.Config // The read-only! defaults from containers.conf.
 	DBBackend                string         // Hidden: change the database backend
-	DockerConfig             string         // Location of authentication config file
+	DockerConfig             string         // Path to directory containing authentication config file
 	CgroupUsage              string         // rootless code determines Usage message
 	ConmonPath               string         // --conmon flag will set Engine.ConmonPath
 	CPUProfile               string         // Hidden: Should CPU profile be taken
 	EngineMode               EngineMode     // ABI or Tunneling mode
 	HooksDir                 []string
+	CdiSpecDirs              []string
 	Identity                 string   // ssh identity for connecting to server
+	TLSCertFile              string   // tls client cert for connecting to server
+	TLSKeyFile               string   // tls client cert private key for connection to server
+	TLSCAFile                string   // tls certificate authority to verify server connection
+	TLSDetailsFile           string   // Path to a containers-tls-details.yaml(5) file
 	IsRenumber               bool     // Is this a system renumber command? If so, a number of checks will be relaxed
 	IsReset                  bool     // Is this a system reset command? If so, a number of checks will be skipped/omitted
+	IsMigrateDB              bool     // Is this a system migrate --migrate-db command? If so, certain BoltDB related errors will be suppressed
 	MaxWorks                 int      // maximum number of parallel threads
 	MemoryProfile            string   // Hidden: Should memory profile be taken
 	RegistriesConf           string   // allows for specifying a custom registries.conf
@@ -48,6 +54,7 @@ type PodmanConfig struct {
 	Trace                    bool     // Hidden: Trace execution
 	URI                      string   // URI to RESTful API Service
 	FarmNodeName             string   // Name of farm node
+	ConnectionError          error    // Error when looking up the connection in setupRemoteConnection()
 
 	Runroot        string
 	ImageStore     string
@@ -57,4 +64,5 @@ type PodmanConfig struct {
 	MachineMode    bool
 	TransientStore bool
 	GraphRoot      string
+	PullOptions    []string
 }

@@ -2,31 +2,28 @@ package system
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 
-	"errors"
-
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/cmd/podman/validate"
-	"github.com/containers/podman/v4/pkg/bindings"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/cmd/podman/validate"
+	"go.podman.io/podman/v6/pkg/bindings"
 )
 
-var (
-	dialStdioCommand = &cobra.Command{
-		Use:    "dial-stdio",
-		Short:  "Proxy the stdio stream to the daemon connection. Should not be invoked manually.",
-		Args:   validate.NoArgs,
-		Hidden: true,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return runDialStdio()
-		},
-		Example: "podman system dial-stdio",
-	}
-)
+var dialStdioCommand = &cobra.Command{
+	Use:    "dial-stdio",
+	Short:  "Proxy the stdio stream to the daemon connection. Should not be invoked manually.",
+	Args:   validate.NoArgs,
+	Hidden: true,
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		return runDialStdio(cmd.Context())
+	},
+	Example: "podman system dial-stdio",
+}
 
 func init() {
 	registry.Commands = append(registry.Commands, registry.CliCommand{
@@ -35,8 +32,7 @@ func init() {
 	})
 }
 
-func runDialStdio() error {
-	ctx := registry.Context()
+func runDialStdio(ctx context.Context) error {
 	cfg := registry.PodmanConfig()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -80,6 +76,9 @@ func runDialStdio() error {
 		// wait for stdout
 		err = <-conn2stdout
 	case err = <-conn2stdout:
+		// return immediately
+	case <-ctx.Done():
+		err = ctx.Err()
 		// return immediately
 	}
 	return err

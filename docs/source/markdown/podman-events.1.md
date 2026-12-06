@@ -17,9 +17,14 @@ value to `file`.  Only `file` and `journald` are accepted. A `none` logger is al
 available, but this logging mechanism completely disables events; nothing is reported by
 `podman events`.
 
+Emission of `health_status` events can be controlled via `containers.conf`: `healthcheck_events`
+enables or disables them entirely (default true), and `healthcheck_events_on_change` restricts
+them to only when the health status actually changes instead of after every healthcheck run
+(default false).
+
 By default, streaming mode is used, printing new events as they occur.  Previous events can be listed via `--since` and `--until`.
 
-The *container* event type reports the follow statuses:
+The *container* event type reports the following statuses:
  * attach
  * checkpoint
  * cleanup
@@ -47,8 +52,9 @@ The *container* event type reports the follow statuses:
  * sync
  * unmount
  * unpause
+ * update
 
-The *pod* event type reports the follow statuses:
+The *pod* event type reports the following statuses:
  * create
  * kill
  * pause
@@ -61,12 +67,19 @@ The *image* event type reports the following statuses:
  * loadFromArchive,
  * mount
  * pull
+ * pull-error
  * push
  * remove
  * save
  * tag
  * unmount
  * untag
+
+The *artifact* event type reports the following statuses:
+ * create
+ * pull
+ * push
+ * remove
 
 The *system* type reports the following statuses:
  * refresh
@@ -77,9 +90,19 @@ The *volume* type reports the following statuses:
  * prune
  * remove
 
+The *secret* type reports the following statuses:
+ * create
+ * remove
+
+ The *network* type reports the following statuses:
+ * create
+ * connect
+ * disconnect
+ * remove
+
 #### Verbose Create Events
 
-Setting `events_container_create_inspect_data=true` in containers.conf(5) instructs Podman to create more verbose container-create events which include a JSON payload with detailed information about the containers.  The JSON payload is identical to the one of podman-container-inspect(1).  The associated field in journald is named `PODMAN_CONTAINER_INSPECT_DATA`.
+Setting `events_container_create_inspect_data=true` in containers.conf(5) instructs Podman to create more verbose container-create events which include a JSON payload with detailed information about the containers.  The JSON payload is identical to that of podman-container-inspect(1).  The associated field in journald is named `PODMAN_CONTAINER_INSPECT_DATA`.
 
 ## OPTIONS
 
@@ -90,10 +113,12 @@ filters are supported:
 
 | **Filter** | **Description**                     |
 |------------|-------------------------------------|
+| artifact   | [Name or ID] Artifact name or ID    |
 | container  | [Name or ID] Container's name or ID |
 | event      | event_status (described above)      |
 | image      | [Name or ID] Image name or ID       |
-| label      | [key=value] label                   |
+| label      | [key] or [key=value] label          |
+| network    | [Name] Network name                 |
 | pod        | [Name or ID] Pod name or ID         |
 | volume     | [Name or ID] Volume name or ID      |
 | type       | Event_type (described above)        |
@@ -104,21 +129,23 @@ In the case where an ID is used, the ID may be in its full or shortened form.  T
 
 Format the output to JSON Lines or using the given Go template.
 
-| **Placeholder**         | **Description**                               |
-|-------------------------|-----------------------------------------------|
-| .Attributes ...         | created_at, _by, labels, and more (map[])     |
-| .ContainerExitCode      | Exit code (int)                               |
-| .ContainerInspectData   | Payload of the container's inspect            |
-| .HealthStatus           | Health Status (string)                        |
-| .ID                     | Container ID (full 64-bit SHA)                |
-| .Image                  | Name of image being run (string)              |
-| .Name                   | Container name (string)                       |
-| .Network                | Name of network being used (string)           |
-| .PodID                  | ID of pod associated with container, if any   |
-| .Status                 | Event status (e.g., create, start, died, ...) |
-| .Time ...               | Event timestamp (string)                      |
-| .ToHumanReadable *bool* | If true, truncates CID in output              |
-| .Type                   | Event type (e.g., image, container, pod, ...) |
+| **Placeholder**       | **Description**                                                      |
+| --------------------- | -------------------------------------------------------------------- |
+| .Attributes ...       | created_at, _by, labels, and more (map[])                            |
+| .ContainerExitCode    | Exit code (int)                                                      |
+| .ContainerInspectData | Payload of the container's inspect                                   |
+| .Error                | Error message in case the event status is an error (e.g. pull-error) |
+| .HealthStatus         | Health Status (string)                                               |
+| .ID                   | Container ID (full 64-bit SHA)                                       |
+| .Image                | Name of image being run (string)                                     |
+| .Name                 | Container name (string)                                              |
+| .Network              | Name of network being used (string)                                  |
+| .OOMKilled            | Whether container was killed due to OOM (bool)                       |
+| .PodID                | ID of pod associated with container, if any                          |
+| .Status               | Event status (e.g., create, start, died, ...)                        |
+| .Time                 | Event timestamp (string)                                             |
+| .TimeNano             | Event timestamp with nanosecond precision (int64)                    |
+| .Type                 | Event type (e.g., image, container, pod, ...)                        |
 
 #### **--help**
 
@@ -153,8 +180,8 @@ The journald events-backend of Podman uses the following journald identifiers.  
 | PODMAN_EVENT                  | The event status as described above                     |
 | PODMAN_TYPE                   | The event type as described above                       |
 | PODMAN_TIME                   | The time stamp when the event was written               |
-| PODMAN_NAME                   | Name of the event object (e.g., container, image)       |
-| PODMAN_ID                     | ID of the event object (e.g., container, image)         |
+| PODMAN_NAME                   | Name of the event object (e.g., container, image, artifact) |
+| PODMAN_ID                     | ID of the event object (e.g., container, image, artifact)   |
 | PODMAN_EXIT_CODE              | Exit code of the container                              |
 | PODMAN_POD_ID                 | Pod ID of the container                                 |
 | PODMAN_LABELS                 | Labels of the container                                 |
@@ -164,7 +191,7 @@ The journald events-backend of Podman uses the following journald identifiers.  
 
 ## EXAMPLES
 
-Showing Podman events
+Show Podman events:
 ```
 $ podman events
 2019-03-02 10:33:42.312377447 -0600 CST container create 34503c192940 (image=docker.io/library/alpine:latest, name=friendly_allen)
@@ -174,7 +201,7 @@ $ podman events
 2019-03-02 10:33:51.047104966 -0600 CST container cleanup 34503c192940 (image=docker.io/library/alpine:latest, name=friendly_allen)
 ```
 
-Show only Podman create events
+Show only Podman container create events:
 ```
 $ podman events -f event=create
 2019-03-02 10:36:01.375685062 -0600 CST container create 20dc581f6fbf (image=docker.io/library/alpine:latest, name=sharp_morse)
@@ -183,7 +210,7 @@ $ podman events -f event=create
 2019-03-02 10:36:29.978806894 -0600 CST container create d81e30f1310f (image=docker.io/library/busybox:latest, name=musing_newton)
 ```
 
-Show only Podman pod create events
+Show only Podman pod create events:
 ```
 $ podman events --filter event=create --filter type=pod
 2019-03-02 10:44:29.601746633 -0600 CST pod create 1df5ebca7b44 (image=, name=confident_hawking)
@@ -200,7 +227,7 @@ $ sudo podman events --since 5m
 2019-03-02 10:44:42.374637304 -0600 CST pod create ca731231718e (image=, name=webapp)
 ```
 
-Show Podman events in JSON Lines format
+Show Podman events in JSON Lines format:
 ```
 $ podman events --format json
 {"ID":"683b0909d556a9c02fa8cd2b61c3531a965db42158627622d1a67b391964d519","Image":"localhost/myshdemo:latest","Name":"agitated_diffie","Status":"cleanup","Time":"2019-04-27T22:47:00.849932843-04:00","Type":"container"}
@@ -208,7 +235,4 @@ $ podman events --format json
 ```
 
 ## SEE ALSO
-**[podman(1)](podman.1.md)**, **[containers.conf(5)](https://github.com/containers/common/blob/main/docs/containers.conf.5.md)**
-
-## HISTORY
-March 2019, Originally compiled by Brent Baude <bbaude@redhat.com>
+**[podman(1)](podman.1.md)**, **[containers.conf(5)](https://github.com/containers/container-libs/blob/main/common/docs/containers.conf.5.md)**

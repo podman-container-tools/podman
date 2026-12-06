@@ -32,7 +32,7 @@ func (f *Failer) GetFailure() types.Failure {
 	return f.failure
 }
 
-func (f *Failer) Panic(location types.CodeLocation, forwardedPanic interface{}) {
+func (f *Failer) Panic(location types.CodeLocation, forwardedPanic any) {
 	f.lock.Lock()
 	defer f.lock.Unlock()
 
@@ -96,4 +96,25 @@ func (f *Failer) Drain() (types.SpecState, types.Failure) {
 	f.failure = types.Failure{}
 
 	return outcome, failure
+}
+
+// Restore reinstates a state and failure previously obtained from Drain.  A passed state is a no-op.
+// A non-passed state always replaces whatever has been recorded since: the restored failure is the earlier one,
+// and the first failure is the one that wins.
+func (f *Failer) Restore(state types.SpecState, failure types.Failure) {
+	if state == types.SpecStatePassed {
+		return
+	}
+
+	f.lock.Lock()
+	defer f.lock.Unlock()
+
+	f.state = state
+	f.failure = failure
+}
+
+// IsFailurePanic identifies the value that Skip, Fail, and AbortSuite panic with, by rebuilding it from its own code location
+func IsFailurePanic(e any) bool {
+	ginkgoError, ok := e.(types.GinkgoError)
+	return ok && e == types.GinkgoErrors.UncaughtGinkgoPanic(ginkgoError.CodeLocation)
 }

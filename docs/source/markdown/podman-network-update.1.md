@@ -7,7 +7,7 @@ podman\-network\-update - Update an existing Podman network
 **podman network update**  [*options*] *network*
 
 ## DESCRIPTION
-Allow changes to existing container networks. At present, only changes to the DNS servers in use by a network is supported.
+Allow changes to existing container networks. At present, only changes to the DNS servers in use by a network are supported.
 
 NOTE: Only supported with the netavark network backend.
 
@@ -15,20 +15,20 @@ NOTE: Only supported with the netavark network backend.
 ## OPTIONS
 #### **--dns-add**
 
-Accepts array of DNS resolvers and add it to the existing list of resolvers configured for a network.
+Accepts an array of DNS resolvers and adds it to the existing list of resolvers configured for a network.
 
 #### **--dns-drop**
 
-Accepts array of DNS resolvers and removes them from the existing list of resolvers configured for a network.
+Accepts an array of DNS resolvers and removes them from the existing list of resolvers configured for a network.
 
 ## EXAMPLE
 
-Update a network
+Update a network:
 ```
 $ podman network update network1 --dns-add 8.8.8.8,1.1.1.1
 ```
 
-Update a network and add/remove dns servers
+Update a network and add/remove dns servers:
 ```
 $ podman network update network1 --dns-drop 8.8.8.8 --dns-add 3.3.3.3
 ```

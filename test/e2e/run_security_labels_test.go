@@ -1,17 +1,18 @@
+//go:build linux || freebsd
+
 package integration
 
 import (
 	"fmt"
 	"strings"
 
-	. "github.com/containers/podman/v4/test/utils"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	. "github.com/onsi/gomega/gexec"
+	. "go.podman.io/podman/v6/test/utils"
 )
 
 var _ = Describe("Podman generate kube", func() {
-
 	It("podman empty security labels", func() {
 		test1 := podmanTest.Podman([]string{"create", "--label", "io.containers.capabilities=", "--name", "test1", "alpine", "echo", "test1"})
 		test1.WaitWithDefaultTimeout()
@@ -117,7 +118,6 @@ var _ = Describe("Podman generate kube", func() {
 		ctr := inspect.InspectContainerToJSON()
 		caps := strings.Join(ctr[0].EffectiveCaps, ",")
 		Expect(caps).To(Equal("CAP_SETGID,CAP_SETUID"))
-
 	})
 
 	It("podman --privileged security labels", func() {
@@ -155,5 +155,4 @@ LABEL io.containers.capabilities=chown,kill`, ALPINE)
 		caps := strings.Join(ctr[0].EffectiveCaps, ",")
 		Expect(caps).To(Equal("CAP_CHOWN,CAP_KILL"))
 	})
-
 })

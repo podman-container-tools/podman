@@ -13,7 +13,7 @@ podman\-machine\-list - List virtual machines
 List Podman managed virtual machines.
 
 Podman on MacOS and Windows requires a virtual machine. This is because containers are Linux -
-containers do not run on any other OS because containers' core functionality are
+containers do not run on any other OS because containers' core functionality is
 tied to the Linux kernel. Podman machine must be used to manage MacOS and Windows machines,
 but can be optionally used on Linux.
 
@@ -46,6 +46,7 @@ Valid placeholders for the Go template are listed below:
 | .RemoteUsername     | VM Username for rootless Podman           |
 | .Running            | Is machine running                        |
 | .Stream             | Stream name                               |
+| .Swap               | Allocated swap for machine               |
 | .UserModeNetworking | Whether machine uses user-mode networking |
 | .VMType             | VM type                                   |
 
@@ -97,6 +98,3 @@ $ podman machine ls --format json
 
 ## SEE ALSO
 **[podman(1)](podman.1.md)**, **[podman-machine(1)](podman-machine.1.md)**
-
-## HISTORY
-March 2021, Originally compiled by Ashley Cui <acui@redhat.com>

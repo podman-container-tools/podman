@@ -1,11 +1,9 @@
 package pods
 
 import (
-	"context"
-
-	"github.com/containers/podman/v4/cmd/podman/common"
-	"github.com/containers/podman/v4/cmd/podman/registry"
 	"github.com/spf13/cobra"
+	"go.podman.io/podman/v6/cmd/podman/common"
+	"go.podman.io/podman/v6/cmd/podman/registry"
 )
 
 var (
@@ -19,7 +17,7 @@ var (
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: common.AutocompletePods,
 		Example: `podman pod exists podID
-  podman pod exists mypod || podman pod create --name mypod`,
+podman pod exists mypod || podman pod create --name mypod`,
 	}
 )
 
@@ -31,7 +29,7 @@ func init() {
 }
 
 func exists(cmd *cobra.Command, args []string) error {
-	response, err := registry.ContainerEngine().PodExists(context.Background(), args[0])
+	response, err := registry.ContainerEngine().PodExists(cmd.Context(), args[0])
 	if err != nil {
 		return err
 	}

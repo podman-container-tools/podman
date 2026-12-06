@@ -3,12 +3,12 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -46,7 +46,7 @@ var rootCmd = &cobra.Command{
 
 func main() {
 	if os.Geteuid() != 0 {
-		fmt.Printf("This command must be ran as root via sudo or osascript\n")
+		fmt.Printf("This command must be run as root via sudo or as a script\n")
 		os.Exit(1)
 	}
 
@@ -72,7 +72,7 @@ func getUserInfo(name string) (string, string, string, error) {
 	entry := readCapped(output)
 	elements := strings.Split(entry, ":")
 	if len(elements) < 9 || elements[0] != name {
-		return "", "", "", errors.New("Could not look up user")
+		return "", "", "", errors.New("could not look up user")
 	}
 
 	return elements[0], elements[2], elements[8], nil
@@ -103,8 +103,8 @@ func getUser() (string, string, string, error) {
 }
 
 // Used for commands that don't return a proper exit code
-func runDetectErr(name string, args ...string) error {
-	cmd := exec.Command(name, args...)
+func runDetectErr(ctx context.Context, name string, args ...string) error {
+	cmd := exec.CommandContext(ctx, name, args...)
 	errReader, err := cmd.StderrPipe()
 	if err != nil {
 		return err
@@ -114,8 +114,8 @@ func runDetectErr(name string, args ...string) error {
 	if err == nil {
 		errString := readCapped(errReader)
 		if len(errString) > 0 {
-			re := regexp.MustCompile(`\r?\n`)
-			err = errors.New(re.ReplaceAllString(errString, ": "))
+			errString = strings.ReplaceAll(errString, "\r\n", ": ")
+			err = errors.New(strings.ReplaceAll(errString, "\n", ": "))
 		}
 	}
 
@@ -142,7 +142,7 @@ func addPrefixFlag(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&installPrefix, "prefix", defaultPrefix, "Sets the install location prefix")
 }
 
-func silentUsage(cmd *cobra.Command, args []string) {
+func silentUsage(cmd *cobra.Command, _ []string) {
 	cmd.SilenceUsage = true
 	cmd.SilenceErrors = true
 }

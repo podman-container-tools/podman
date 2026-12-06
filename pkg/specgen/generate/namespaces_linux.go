@@ -6,19 +6,20 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/containers/podman/v4/libpod"
-	"github.com/containers/podman/v4/libpod/define"
-	"github.com/containers/podman/v4/pkg/specgen"
 	spec "github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/opencontainers/runtime-tools/generate"
 	"github.com/sirupsen/logrus"
+	"go.podman.io/podman/v6/libpod"
+	"go.podman.io/podman/v6/libpod/define"
+	"go.podman.io/podman/v6/pkg/specgen"
+	"go.podman.io/storage/pkg/fileutils"
 )
 
 func specConfigureNamespaces(s *specgen.SpecGenerator, g *generate.Generator, rt *libpod.Runtime, pod *libpod.Pod) error {
 	// PID
 	switch s.PidNS.NSMode {
 	case specgen.Path:
-		if _, err := os.Stat(s.PidNS.Value); err != nil {
+		if err := fileutils.Exists(s.PidNS.Value); err != nil {
 			return fmt.Errorf("cannot find specified PID namespace path: %w", err)
 		}
 		if err := g.AddOrReplaceLinuxNamespace(string(spec.PIDNamespace), s.PidNS.Value); err != nil {
@@ -37,7 +38,7 @@ func specConfigureNamespaces(s *specgen.SpecGenerator, g *generate.Generator, rt
 	// IPC
 	switch s.IpcNS.NSMode {
 	case specgen.Path:
-		if _, err := os.Stat(s.IpcNS.Value); err != nil {
+		if err := fileutils.Exists(s.IpcNS.Value); err != nil {
 			return fmt.Errorf("cannot find specified IPC namespace path: %w", err)
 		}
 		if err := g.AddOrReplaceLinuxNamespace(string(spec.IPCNamespace), s.IpcNS.Value); err != nil {
@@ -56,7 +57,7 @@ func specConfigureNamespaces(s *specgen.SpecGenerator, g *generate.Generator, rt
 	// UTS
 	switch s.UtsNS.NSMode {
 	case specgen.Path:
-		if _, err := os.Stat(s.UtsNS.Value); err != nil {
+		if err := fileutils.Exists(s.UtsNS.Value); err != nil {
 			return fmt.Errorf("cannot find specified UTS namespace path: %w", err)
 		}
 		if err := g.AddOrReplaceLinuxNamespace(string(spec.UTSNamespace), s.UtsNS.Value); err != nil {
@@ -114,7 +115,7 @@ func specConfigureNamespaces(s *specgen.SpecGenerator, g *generate.Generator, rt
 	// Cgroup
 	switch s.CgroupNS.NSMode {
 	case specgen.Path:
-		if _, err := os.Stat(s.CgroupNS.Value); err != nil {
+		if err := fileutils.Exists(s.CgroupNS.Value); err != nil {
 			return fmt.Errorf("cannot find specified cgroup namespace path: %w", err)
 		}
 		if err := g.AddOrReplaceLinuxNamespace(string(spec.CgroupNamespace), s.CgroupNS.Value); err != nil {
@@ -133,7 +134,7 @@ func specConfigureNamespaces(s *specgen.SpecGenerator, g *generate.Generator, rt
 	// Net
 	switch s.NetNS.NSMode {
 	case specgen.Path:
-		if _, err := os.Stat(s.NetNS.Value); err != nil {
+		if err := fileutils.Exists(s.NetNS.Value); err != nil {
 			return fmt.Errorf("cannot find specified network namespace path: %w", err)
 		}
 		if err := g.AddOrReplaceLinuxNamespace(string(spec.NetworkNamespace), s.NetNS.Value); err != nil {
@@ -152,7 +153,7 @@ func specConfigureNamespaces(s *specgen.SpecGenerator, g *generate.Generator, rt
 	if g.Config.Annotations == nil {
 		g.Config.Annotations = make(map[string]string)
 	}
-	if s.PublishExposedPorts {
+	if s.PublishExposedPorts != nil && *s.PublishExposedPorts {
 		g.Config.Annotations[define.InspectAnnotationPublishAll] = define.InspectResponseTrue
 	}
 

@@ -1,13 +1,16 @@
-//go:build !remote
+//go:build !remote && (linux || freebsd)
 
 package libpod
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
-	"path/filepath"
+	"sync"
 
-	"github.com/containers/podman/v4/libpod/define"
+	"go.podman.io/podman/v6/libpod/define"
+	"go.podman.io/podman/v6/libpod/plugin"
 )
 
 // Creates a new volume
@@ -20,6 +23,12 @@ func newVolume(runtime *Runtime) *Volume {
 	volume.config.Options = make(map[string]string)
 	volume.state.NeedsCopyUp = true
 	volume.state.NeedsChown = true
+	volume.volumePlugin = sync.OnceValues(func() (*plugin.VolumePlugin, error) {
+		if !volume.UsesVolumeDriver() {
+			return nil, nil
+		}
+		return volume.runtime.getVolumePlugin(volume.config)
+	})
 	return volume
 }
 
@@ -29,8 +38,9 @@ func (v *Volume) teardownStorage() error {
 		return nil
 	}
 
-	// TODO: Should this be converted to use v.config.MountPoint?
-	return os.RemoveAll(filepath.Join(v.runtime.config.Engine.VolumePath, v.Name()))
+	// Remove the whole volume directory rather than v.config.MountPoint,
+	// which only points at the _data subdirectory, so no state is left behind.
+	return os.RemoveAll(v.runtime.volumePath(v.Name()))
 }
 
 // Volumes with options set, or a filesystem type, or a device to mount need to
@@ -77,6 +87,23 @@ func (v *Volume) needsMount() bool {
 	return len(v.config.Options) > index
 }
 
+func isDirEmpty(path string) (bool, error) {
+	dir, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer dir.Close()
+
+	_, err = dir.Readdirnames(1)
+	if err == nil {
+		return false, nil
+	}
+	if errors.Is(err, io.EOF) {
+		return true, nil
+	}
+	return false, err
+}
+
 // update() updates the volume state from the DB.
 func (v *Volume) update() error {
 	if err := v.runtime.state.UpdateVolume(v); err != nil {
@@ -110,4 +137,5 @@ func (v *Volume) refresh() error {
 func resetVolumeState(state *VolumeState) {
 	state.MountCount = 0
 	state.MountPoint = ""
+	state.CopiedUp = false
 }

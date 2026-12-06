@@ -9,7 +9,7 @@ podman\-network\-reload - Reload network configuration for containers
 ## DESCRIPTION
 Reload one or more container network configurations.
 
-Rootful Podman relies on iptables rules in order to provide network connectivity. If the iptables rules are deleted,
+Rootful Podman relies on the firewall rules in order to provide network connectivity. If the firewall rules are deleted,
 this happens for example with `firewall-cmd --reload`, the container loses network connectivity. This command restores
 the network connectivity.
 
@@ -22,8 +22,7 @@ Reload network configuration of all containers.
 
 ## EXAMPLE
 
-Reload the network configuration after a firewall reload.
-
+Reload the network configuration after a firewall reload:
 ```
 # podman run -p 80:80 -d nginx
 b1b538e8bc4078fc3ee1c95b666ebc7449b9a97bacd15bcbe464a29e1be59c1c
@@ -39,8 +38,7 @@ b1b538e8bc4078fc3ee1c95b666ebc7449b9a97bacd15bcbe464a29e1be59c1c
 works
 ```
 
-Reload the network configuration for all containers.
-
+Reload the network configuration for all containers:
 ```
 # podman network reload --all
 b1b538e8bc4078fc3ee1c95b666ebc7449b9a97bacd15bcbe464a29e1be59c1c
@@ -50,6 +48,3 @@ fe7e8eca56f844ec33af10f0aa3b31b44a172776e3277b9550a623ed5d96e72b
 
 ## SEE ALSO
 **[podman(1)](podman.1.md)**, **[podman-network(1)](podman-network.1.md)**
-
-## HISTORY
-December 2020, Originally compiled by Paul Holzinger <paul.holzinger@web.de>

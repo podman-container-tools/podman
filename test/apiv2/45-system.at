@@ -8,10 +8,14 @@ t POST 'libpod/system/prune?volumes=true&all=true' params='' 200
 
 ## podman system df
 t GET system/df 200 '{"LayersSize":0,"Images":[],"Containers":[],"Volumes":[],"BuildCache":[]}'
+t GET /v1.52/system/df 200 '{"ImageUsage":{},"ContainerUsage":{},"VolumeUsage":{},"BuildCacheUsage":{}}'
 t GET libpod/system/df 200 '{"ImagesSize":0,"Images":[],"Containers":[],"Volumes":[]}'
 
 # Create volume. We expect df to report this volume next invocation of system/df
-t GET libpod/info 200
+t GET libpod/info 200 \
+    .host.memTotal~[0-9]\\+ \
+    .host.memFree~[0-9]\\+ \
+    .host.memAvailable~[0-9]\\+
 volumepath=$(jq -r ".store.volumePath" <<<"$output")
 t POST libpod/volumes/create name=foo1  201 \
     .Name=foo1 \
@@ -33,6 +37,31 @@ podman pull $IMAGE &>/dev/null
 t POST containers/create Image=$IMAGE Volumes='{"/test":{}}' HostConfig='{"Binds":["foo1:/test"]}' 201 \
   .Id~[0-9a-f]\\{64\\}
 cid=$(jq -r '.Id' <<<"$output")
+
+# Verify image takes size
+t GET system/df 200 '.LayersSize=12180391'
+t GET libpod/system/df 200 '.ImagesSize=12180391'
+
+# VirtualSize was computed (somehow) in v1.43 so we need to
+# build an image to test that the value is returned
+# in API <= v1.43.
+IIDFILE=$(mktemp)
+podman build --iidfile $IIDFILE -<< EOF
+FROM $IMAGE
+RUN :
+EOF
+
+# Test VirtualSize field is present in API v1.43 for system/df (backward compatibility)
+t GET /v1.43/system/df 200 \
+    .Images[0].Size~[0-9]\\+ \
+    .Images[0].VirtualSize~[0-9]\\+
+
+# Test VirtualSize field is no longer present in API v1.44+ for system/df (deprecated since API v1.43)
+t GET /v1.44/system/df 200 \
+    .Images[0].Size~[0-9]\\+ \
+    .Images[0].VirtualSize=null
+
+podman rmi -f $(< $IIDFILE)
 
 # Verify that one container references the volume
 t GET system/df 200 '.Volumes[0].UsageData.RefCount=1'
@@ -87,3 +116,65 @@ t POST 'libpod/system/prune?volumes=true&filters={"label":["testlabel1"]}' param
 t POST 'libpod/system/prune?volumes=true' params='' 200 .VolumePruneReports[0].Id=foo1
 
 # TODO add other system prune tests for pods / images
+
+# Default OCI runtime for tests.
+runtime=crun
+
+# Get libpod/info and check OCI runtime status (known fields).
+t GET libpod/info 200 \
+    .host.ociRuntime.name=$runtime \
+    ".host.ociRuntime.features | fromjson | has(\"ociVersionMin\")=true" \
+    ".host.ociRuntime.features | fromjson | has(\"ociVersionMax\")=true"
+
+# Get compat /info (v1.44+) - OCI runtime status.
+t GET info 200 \
+    ".Runtimes.$runtime.status[\"org.opencontainers.runtime-spec.features\"] | fromjson | has(\"ociVersionMin\")=true" \
+    ".Runtimes.$runtime.status[\"org.opencontainers.runtime-spec.features\"] | fromjson | has(\"ociVersionMax\")=true"
+
+# GET compat /info API versions older than v1.44 omit the status field.
+t GET /v1.43/info 200 \
+    ".Runtimes.$runtime | has(\"status\")=false"
+
+# FirewallBackend (Docker API v1.49+) reflects network.firewall_driver.
+# Use a dedicated containers.conf so the test does not depend on the
+# host's firewall setup.
+testdir=$(mktemp -d)
+cat > $testdir/containers.firewall_driver.conf <<EOF
+[network]
+firewall_driver = "nftables"
+EOF
+
+stop_service
+CONTAINERS_CONF=$testdir/containers.firewall_driver.conf start_service
+
+# API versions below v1.49 must not expose FirewallBackend. The field is
+# omitempty, so it is absent rather than null for older clients.
+t GET /v1.48/info 200 \
+    "has(\"FirewallBackend\")=false"
+
+# API v1.49 and newer expose the configured firewall driver.
+t GET /v1.49/info 200 \
+    ".FirewallBackend.Driver=nftables"
+
+# A Podman-specific driver value is reported verbatim.
+cat > $testdir/containers.firewall_driver.conf <<EOF
+[network]
+firewall_driver = "none"
+EOF
+
+stop_service
+CONTAINERS_CONF=$testdir/containers.firewall_driver.conf start_service
+
+t GET /v1.49/info 200 \
+    ".FirewallBackend.Driver=none"
+
+# When firewall_driver is unset, netavark's compile-time default backend
+# is reported (nftables or none, depending on how netavark was built).
+rm -rf $testdir
+stop_service
+start_service
+
+t GET /v1.49/info 200 \
+    ".FirewallBackend.Driver | test(\"^(nftables|none)$\")=true"
+
+# vim: filetype=sh

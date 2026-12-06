@@ -1,12 +1,14 @@
+//go:build !remote && (linux || freebsd)
+
 package server
 
 import (
 	"errors"
 	"net/http"
 
-	"github.com/containers/podman/v4/pkg/api/handlers/utils"
 	"github.com/gorilla/mux"
 	"github.com/sirupsen/logrus"
+	"go.podman.io/podman/v6/pkg/api/handlers/utils"
 )
 
 func (s *APIServer) registerSwarmHandlers(r *mux.Router) error {

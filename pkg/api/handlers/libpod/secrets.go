@@ -1,16 +1,18 @@
+//go:build !remote && (linux || freebsd)
+
 package libpod
 
 import (
 	"fmt"
 	"net/http"
 
-	"github.com/containers/common/pkg/secrets"
-	"github.com/containers/podman/v4/libpod"
-	"github.com/containers/podman/v4/pkg/api/handlers/utils"
-	api "github.com/containers/podman/v4/pkg/api/types"
-	"github.com/containers/podman/v4/pkg/domain/entities"
-	"github.com/containers/podman/v4/pkg/domain/infra/abi"
 	"github.com/gorilla/schema"
+	"go.podman.io/common/pkg/secrets"
+	"go.podman.io/podman/v6/libpod"
+	"go.podman.io/podman/v6/pkg/api/handlers/utils"
+	api "go.podman.io/podman/v6/pkg/api/types"
+	"go.podman.io/podman/v6/pkg/domain/entities"
+	"go.podman.io/podman/v6/pkg/domain/infra/abi"
 )
 
 func CreateSecret(w http.ResponseWriter, r *http.Request) {
@@ -25,6 +27,7 @@ func CreateSecret(w http.ResponseWriter, r *http.Request) {
 		DriverOpts map[string]string `schema:"driveropts"`
 		Labels     map[string]string `schema:"labels"`
 		Replace    bool              `schema:"replace"`
+		Ignore     bool              `schema:"ignore"`
 	}{
 		// override any golang type defaults
 	}
@@ -38,6 +41,7 @@ func CreateSecret(w http.ResponseWriter, r *http.Request) {
 	opts.DriverOpts = query.DriverOpts
 	opts.Labels = query.Labels
 	opts.Replace = query.Replace
+	opts.Ignore = query.Ignore
 
 	ic := abi.ContainerEngine{Libpod: runtime}
 	report, err := ic.SecretCreate(r.Context(), query.Name, r.Body, opts)

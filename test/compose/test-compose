@@ -198,12 +198,12 @@ function start_service() {
 
     # FIXME: use ${testname} subdir but we can't: 50-char limit in runroot
     if ! is_rootless; then
-        rm -rf $WORKDIR/{root,runroot,cni}
+        rm -rf $WORKDIR/{root,runroot,networks,cdi}
     else
-        $PODMAN_BIN unshare rm -rf $WORKDIR/{root,runroot,cni}
+        $PODMAN_BIN unshare rm -rf $WORKDIR/{root,runroot,networks,cdi}
     fi
     rm -f $DOCKER_SOCK
-    mkdir --mode 0755 $WORKDIR/{root,runroot,cni}
+    mkdir --mode 0755 $WORKDIR/{root,runroot,networks,cdi}
     chcon --reference=/var/lib/containers $WORKDIR/root
 
     $PODMAN_BIN \
@@ -212,7 +212,8 @@ function start_service() {
         --root $WORKDIR/root \
         --runroot $WORKDIR/runroot \
         --cgroup-manager=systemd \
-        --network-config-dir $WORKDIR/cni \
+        --network-config-dir $WORKDIR/networks \
+        --cdi-spec-dir $WORKDIR/cdi \
         system service \
         --time 0 unix://$DOCKER_SOCK \
         &> $WORKDIR/server.log &
@@ -236,15 +237,25 @@ function start_service() {
 function podman() {
     echo "\$ podman $*"           >>$WORKDIR/output.log
     output=$($PODMAN_BIN \
-	--storage-driver=vfs \
+        --storage-driver=vfs \
         --root    $WORKDIR/root    \
         --runroot $WORKDIR/runroot \
-        --network-config-dir $WORKDIR/cni \
+        --network-config-dir $WORKDIR/networks \
+        --cdi-spec-dir $WORKDIR/cdi \
         "$@")
     rc=$?
 
     echo -n "$output" >>$WORKDIR/output.log
     return $rc
+}
+
+# as rootless we want to test the remote connection so we add --connection
+function podman_compose() {
+    if is_rootless; then
+        $PODMAN_BIN --connection compose-sock compose "$@"
+    else
+        podman compose "$@"
+    fi
 }
 
 ###################
@@ -271,12 +282,22 @@ done
 
 # When rootless use a socket path accessible by the rootless user
 if is_rootless; then
+    # lets test two cases here, for rootless we try to connect to the connection as this should be respected
     DOCKER_SOCK="$WORKDIR/docker.sock"
+    # use PODMAN_CONNECTIONS_CONF so we do not overwrite user settings
+    PODMAN_CONNECTIONS_CONF="$WORKDIR/connections.json"
+    export PODMAN_CONNECTIONS_CONF
+    $PODMAN_BIN system connection add --default notexists "unix:///I/do/not/exist"
+    $PODMAN_BIN system connection add compose-sock "unix://$DOCKER_SOCK"
+
+else
+    # export DOCKER_HOST docker-compose will use it
+    DOCKER_HOST="unix://$DOCKER_SOCK"
+    export DOCKER_HOST
 fi
 
-# export DOCKER_HOST docker-compose will use it
-DOCKER_HOST="unix://$DOCKER_SOCK"
-export DOCKER_HOST
+# hide annoying podman compose warnings, some tests want to check compose stderr and this breaks it.
+export PODMAN_COMPOSE_WARNING_LOGS=false
 
 # Identify the tests to run. If called with args, use those as globs.
 tests_to_run=()
@@ -313,6 +334,15 @@ for t in "${tests_to_run[@]}"; do
         continue
     fi
 
+    if ! is_rootless && [ -e $testdir/SKIP_ROOT ]; then
+        reason="$(<$testdir/SKIP_ROOT)"
+        if [ -n "$reason" ]; then
+            reason=" - $reason"
+        fi
+        _show_ok skip "$testname # skip$reason"
+        continue
+    fi
+
     start_service
 
     logfile=$WORKDIR/$testname.log
@@ -336,12 +366,12 @@ for t in "${tests_to_run[@]}"; do
             trap - ERR
         fi
 
-        podman compose up -d     &> $logfile
+        podman_compose up -d     &> $logfile
         docker_compose_rc=$?
         if [[ $docker_compose_rc -ne 0 ]]; then
             _show_ok 0 "$testname - up" "[ok]" "status=$docker_compose_rc"
             sed -e 's/^/#  /' <$logfile
-            podman compose down >>$logfile 2>&1      # No status check here
+            podman_compose down >>$logfile 2>&1      # No status check here
             exit 1
         fi
         _show_ok 1 "$testname - up"
@@ -361,7 +391,7 @@ for t in "${tests_to_run[@]}"; do
         fi
 
         # Done. Clean up.
-        podman compose down     &>> $logfile
+        podman_compose down     &>> $logfile
         rc=$?
         if [[ $rc -eq 0 ]]; then
             _show_ok 1 "$testname - down"
@@ -382,7 +412,7 @@ for t in "${tests_to_run[@]}"; do
     fi
 
     # FIXME: run 'podman ps'?
-#    rm -rf $WORKDIR/${testname}
+    #    rm -rf $WORKDIR/${testname}
 done
 
 # END   entry handler

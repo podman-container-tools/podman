@@ -1,17 +1,18 @@
 package main
 
 import (
-	"github.com/containers/podman/v4/cmd/podman/common"
-	"github.com/containers/podman/v4/cmd/podman/inspect"
-	"github.com/containers/podman/v4/cmd/podman/registry"
-	"github.com/containers/podman/v4/pkg/domain/entities"
 	"github.com/spf13/cobra"
+	"go.podman.io/podman/v6/cmd/podman/common"
+	"go.podman.io/podman/v6/cmd/podman/inspect"
+	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/pkg/domain/entities"
 )
 
 var (
 	inspectDescription = `Displays the low-level information on an object identified by name or ID.
   For more inspection options, see:
 
+      podman artifact inspect
       podman container inspect
       podman image inspect
       podman network inspect
@@ -20,16 +21,17 @@ var (
 
 	// Command: podman _inspect_ Object_ID
 	inspectCmd = &cobra.Command{
-		Use:               "inspect [options] {CONTAINER|IMAGE|POD|NETWORK|VOLUME} [...]",
+		Use:               "inspect [options] {ARTIFACT|CONTAINER|IMAGE|POD|NETWORK|VOLUME} [...]",
 		Short:             "Display the configuration of object denoted by ID",
 		RunE:              inspectExec,
 		Long:              inspectDescription,
 		TraverseChildren:  true,
 		ValidArgsFunction: common.AutocompleteInspect,
 		Example: `podman inspect fedora
-  podman inspect --type image fedora
-  podman inspect CtrID ImgID
-  podman inspect --format "imageId: {{.Id}} size: {{.Size}}" fedora`,
+podman inspect --type image fedora
+podman inspect --type artifact quay.io/myimage/myartifact:latest
+podman inspect CtrID ImgID
+podman inspect --format "imageId: {{.Id}} size: {{.Size}}" fedora`,
 	}
 	inspectOpts *entities.InspectOptions
 )
@@ -42,5 +44,5 @@ func init() {
 }
 
 func inspectExec(cmd *cobra.Command, args []string) error {
-	return inspect.Inspect(args, *inspectOpts)
+	return inspect.Inspect(cmd.Context(), args, *inspectOpts)
 }
