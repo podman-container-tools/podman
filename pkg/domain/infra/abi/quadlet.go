@@ -32,12 +32,17 @@ func (ic *ContainerEngine) QuadletInstall(ctx context.Context, pathsOrURLs []str
 		return nil, fmt.Errorf("at least one quadlet file path needed")
 	}
 
-	// Fail if systemd isn't available to the current user
-	conn, err := systemd.ConnectToDBUS()
-	if err != nil {
-		return nil, fmt.Errorf("connecting to systemd dbus: %w", err)
+	// Fail early if a systemd reload is requested but systemd isn't available to the current user.
+	// Without a reload systemd is not needed (for example in a container image build).
+	reloadSystemd := func(context.Context) error { return nil }
+	if options.ReloadSystemd {
+		conn, err := systemd.ConnectToDBUS()
+		if err != nil {
+			return nil, fmt.Errorf("connecting to systemd dbus: %w", err)
+		}
+		defer conn.Close()
+		reloadSystemd = conn.ReloadContext
 	}
-	defer conn.Close()
 
 	// Fail if the Quadlet binary cannot be found
 	cfg, err := config.Default()
@@ -161,10 +166,8 @@ func (ic *ContainerEngine) QuadletInstall(ctx context.Context, pathsOrURLs []str
 	}
 
 	// TODO: Should we still do this if the above validation errored?
-	if options.ReloadSystemd {
-		if err := conn.ReloadContext(ctx); err != nil {
-			return &installReport, fmt.Errorf("reloading systemd: %w", err)
-		}
+	if err := reloadSystemd(ctx); err != nil {
+		return &installReport, fmt.Errorf("reloading systemd: %w", err)
 	}
 
 	return &installReport, nil
