@@ -64,7 +64,7 @@ require (
 	github.com/stretchr/testify v1.12.1
 	github.com/vbauerster/mpb/v8 v8.17.0
 	github.com/vishvananda/netlink v1.3.1
-	go.etcd.io/bbolt v1.5.0
+	go.etcd.io/bbolt v1.5.1
 	go.podman.io/buildah v1.46.1-0.20261105161110-1e24bfdd3f14
 	go.podman.io/common v0.70.1-0.20261203172615-3679c607fdb1
 	go.podman.io/image/v5 v5.42.2-0.20261203172615-3679c607fdb1
