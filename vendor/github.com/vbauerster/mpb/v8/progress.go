@@ -41,12 +41,11 @@ type Progress struct {
 	interceptIO  chan func(io.Writer)
 	renderReq    chan time.Time
 	done         chan struct{}
-	noRenderMode bool
 }
 
 // pState holds bars in its priorityQueue, it gets passed to (*Progress).serve monitor goroutine.
 type pState struct {
-	hm          heapManager
+	hm          barHeapClient
 	idCount     int
 	popPriority int
 
@@ -105,10 +104,13 @@ func NewWithContext(ctx context.Context, options ...ContainerOption) *Progress {
 		s.cwriter = cupwriter.New(s.output, s.forceTTY)
 	}
 
+	pwg := new(sync.WaitGroup)
+	s.hm = newBarHeapManager(pwg, s)
+
 	p := &Progress{
 		ctx:          ctx,
 		cancel:       cancel,
-		pwg:          new(sync.WaitGroup),
+		pwg:          pwg,
 		bwg:          new(sync.WaitGroup),
 		operateState: make(chan func(*pState)),
 		interceptIO:  make(chan func(io.Writer)),
@@ -124,13 +126,10 @@ func NewWithContext(ctx context.Context, options ...ContainerOption) *Progress {
 		p.renderReq = make(chan time.Time)
 		refreshStrategy = (*Progress).autoRefreshListener
 	default:
-		p.noRenderMode = true
 		refreshStrategy = (*Progress).nopRefreshListener
 	}
 
-	p.pwg.Add(3)
-	s.hm = make(heapManager, cmp.Or(s.hmQueueLen, defaultHmQueueLength))
-	go s.hm.run(p.pwg, s.shutdownNotifier, s.depleteHeap)
+	pwg.Add(2)
 	go p.serve(s)
 	go refreshStrategy(p, s)
 	return p
@@ -179,7 +178,7 @@ func (p *Progress) Add(total int64, filler BarFiller, options ...BarOption) (*Ba
 		bar := p.makeBar(bs)
 		if bs.isQueue() {
 			s.queueBars[bs.waitFor] = bar
-		} else if !p.noRenderMode {
+		} else if p.renderReq != nil {
 			s.hm.push(bar, true, nil)
 		}
 		p.bwg.Go(func() {
@@ -208,9 +207,6 @@ func (p *Progress) makeBar(bs *bState) *Bar {
 		operateState: make(chan func(*bState)),
 		bsOk:         make(chan struct{}),
 		container:    p,
-	}
-	if p.noRenderMode {
-		return bar
 	}
 	for _, group := range bs.decorGroups {
 		for _, d := range group {
@@ -294,8 +290,8 @@ func (p *Progress) serve(s *pState) {
 			s.uwg.Wait() // wait for user wg
 		}
 		p.bwg.Wait()
-		close(s.hm)
 		close(s.shutdownNotifier)
+		close(s.hm)
 		p.pwg.Done()
 	}()
 
@@ -332,7 +328,7 @@ func (p *Progress) serve(s *pState) {
 				}
 			}
 		case <-p.done:
-			if !p.noRenderMode && s.hasUnrendered {
+			if s.hasUnrendered && p.renderReq != nil {
 				err := s.render()
 				if err != nil {
 					_, _ = fmt.Fprintln(s.debugOut, err.Error())

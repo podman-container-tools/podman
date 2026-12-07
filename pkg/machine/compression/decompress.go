@@ -73,6 +73,7 @@ func runDecompression(d decompressor, decompressedFilePath string) (retErr error
 	// In general if the input is an empty file then we do not have to display a
 	// progress bar at all as there is nothing to copy/extract really
 	// https://github.com/containers/podman/issues/23281
+	var reader io.Reader = compressedFileReader
 	if filesize > 0 {
 		initMsg := progressBarPrefix + ": " + filepath.Base(decompressedFilePath)
 		finalMsg := initMsg + ": done"
@@ -81,7 +82,7 @@ func runDecompression(d decompressor, decompressedFilePath string) (retErr error
 		// Wait for bars to complete and then shut down the bars container
 		defer p.Wait()
 
-		compressedFileReader, err = bar.ProxyReader(compressedFileReader)
+		reader, err = bar.ProxyReader(compressedFileReader)
 		if err != nil {
 			logrus.Errorf("Error creating progress bar %q", err)
 			return err
@@ -112,7 +113,7 @@ func runDecompression(d decompressor, decompressedFilePath string) (retErr error
 		}
 	}()
 
-	if err = d.decompress(decompressedFileWriter, compressedFileReader); err != nil {
+	if err = d.decompress(decompressedFileWriter, reader); err != nil {
 		logrus.Errorf("Error extracting compressed file: %q", err)
 		return err
 	}

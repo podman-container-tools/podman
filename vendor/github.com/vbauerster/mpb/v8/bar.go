@@ -63,10 +63,11 @@ type renderFrame struct {
 }
 
 // ProxyReader wraps io.Reader with metrics required for progress tracking.
-// Panics if `r` is nil. If `r` is io.ReadCloser then calling Close on the
-// returned value will close the underlying reader. If *Bar instance is already
-// completed or aborted then (nil, ErrDone[*Bar]) is returned.
-func (b *Bar) ProxyReader(r io.Reader) (io.ReadCloser, error) {
+// Note that if any ewma decorator is used ProxyReader will use its own
+// io.WriterTo implementation instead of forwarding. If *Bar instance is
+// already completed or aborted then (nil, ErrDone[*Bar]) is returned.
+// Panics if `r` is nil.
+func (b *Bar) ProxyReader(r io.Reader) (io.Reader, error) {
 	if r == nil {
 		panic(errors.New("expected non nil io.Reader"))
 	}
@@ -78,15 +79,23 @@ func (b *Bar) ProxyReader(r io.Reader) (io.ReadCloser, error) {
 	}
 }
 
+// JustProxyReader is same as (*Bar).ProxyReader but panics on error.
+func (b *Bar) JustProxyReader(r io.Reader) io.Reader {
+	r, err := b.ProxyReader(r)
+	if err != nil {
+		panic(err)
+	}
+	return r
+}
+
 // ProxyReadSeeker wraps io.ReadSeeker with metrics required for progress
 // tracking. It is the ReadSeeker counterpart of ProxyReader, intended for
 // use cases such as S3 multipart uploads where the AWS SDK requires an
 // io.ReadSeeker. Seek calls reset the bar's current value to the new absolute
-// offset so the bar stays in sync after retries or rewinds. Panics if `rs` is
-// nil. If `rs` is io.ReadCloser then calling Close on the returned value will
-// close the underlying reader. If *Bar instance is already completed or aborted
-// then (nil, ErrDone[*Bar]) is returned.
-func (b *Bar) ProxyReadSeeker(rs io.ReadSeeker) (io.ReadSeekCloser, error) {
+// offset so the bar stays in sync after retries or rewinds. If *Bar instance
+// is already completed or aborted then (nil, ErrDone[*Bar]) is returned.
+// Panics if `rs` is nil.
+func (b *Bar) ProxyReadSeeker(rs io.ReadSeeker) (io.ReadSeeker, error) {
 	if rs == nil {
 		panic(errors.New("expected non nil io.ReadSeeker"))
 	}
@@ -98,11 +107,21 @@ func (b *Bar) ProxyReadSeeker(rs io.ReadSeeker) (io.ReadSeekCloser, error) {
 	}
 }
 
+// JustProxyReadSeeker is same as (*Bar).ProxyReadSeeker but panics on error.
+func (b *Bar) JustProxyReadSeeker(rs io.ReadSeeker) io.ReadSeeker {
+	rs, err := b.ProxyReadSeeker(rs)
+	if err != nil {
+		panic(err)
+	}
+	return rs
+}
+
 // ProxyWriter wraps io.Writer with metrics required for progress tracking.
-// Panics if `w` is nil. If `w` is io.WriteCloser then calling Close on the
-// returned value will close the underlying writer. If *Bar instance is already
-// completed or aborted then (nil, ErrDone[*Bar]) is returned.
-func (b *Bar) ProxyWriter(w io.Writer) (io.WriteCloser, error) {
+// Note that if any ewma decorator is used ProxyWriter will use its own
+// io.ReaderFrom implementation instead of forwarding. If *Bar instance is
+// already completed or aborted then (nil, ErrDone[*Bar]) is returned.
+// Panics if `w` is nil.
+func (b *Bar) ProxyWriter(w io.Writer) (io.Writer, error) {
 	if w == nil {
 		panic(errors.New("expected non nil io.Writer"))
 	}
@@ -112,6 +131,15 @@ func (b *Bar) ProxyWriter(w io.Writer) (io.WriteCloser, error) {
 	default:
 		return newProxyWriter(b, w), nil
 	}
+}
+
+// JustProxyWriter is same as (*Bar).ProxyWriter but panics on error.
+func (b *Bar) JustProxyWriter(w io.Writer) io.Writer {
+	w, err := b.ProxyWriter(w)
+	if err != nil {
+		panic(err)
+	}
+	return w
 }
 
 // ID returns id of the bar.
@@ -202,15 +230,16 @@ func (b *Bar) DecoratorAverageAdjust(start time.Time) error {
 	return nil
 }
 
-// EnableTriggerComplete enables triggering complete event for bar
-// which was constructed with `total <= 0`. Completion is triggered
+// EnableTriggerComplete enables triggering completion event either for bar that
+// was constructed with `total <= 0` or for bar that had its total updated by
+// calling `(*Bar).SetTotal(int64, false)` afterwards. Completion is triggered
 // right away on `current == total` state at the moment of call.
 func (b *Bar) EnableTriggerComplete() {
 	select {
 	case b.operateState <- func(s *bState) {
 		s.total0 = max(cmp.Or(s.total1, s.total0), 0)
 		if s.completed() {
-			b.done()
+			b.finish()
 		}
 	}:
 	case <-b.ctx.Done():
@@ -219,8 +248,10 @@ func (b *Bar) EnableTriggerComplete() {
 
 // SetTotal sets total to an arbitrary value. If `total` is negative value
 // it's equivalent to `(*Bar).SetTotal((*Bar).Current(), bool)` but faster.
-// Completion is triggered right away on `forceComplete == true` even in
-// `total == 0` case.
+// Completion is triggered right away on `forceComplete == true` otherwise
+// there is need to call `(*Bar).EnableTriggerComplete()` afterwards. In other
+// words every `(*Bar).SetTotal` if called with `forceComplete == false` needs
+// subsequent `(*Bar).EnableTriggerComplete()` call.
 func (b *Bar) SetTotal(total int64, forceComplete bool) {
 	select {
 	case b.operateState <- func(s *bState) {
@@ -232,7 +263,7 @@ func (b *Bar) SetTotal(total int64, forceComplete bool) {
 		if forceComplete {
 			s.total0, s.current = s.total1, s.total1
 			if s.completed() {
-				b.done()
+				b.finish()
 			}
 		}
 	}:
@@ -249,7 +280,7 @@ func (b *Bar) SetCurrent(current int64) {
 	case b.operateState <- func(s *bState) {
 		s.current = current
 		if s.completed() {
-			b.done()
+			b.finish()
 		}
 	}:
 	case <-b.ctx.Done():
@@ -272,7 +303,7 @@ func (b *Bar) IncrInt64(n int64) {
 	case b.operateState <- func(s *bState) {
 		s.current += n
 		if s.completed() {
-			b.done()
+			b.finish()
 		}
 	}:
 	case <-b.ctx.Done():
@@ -296,7 +327,7 @@ func (b *Bar) EwmaIncrInt64(n int64, iterDur time.Duration) {
 	case b.operateState <- func(s *bState) {
 		s.current += n
 		if s.completed() {
-			b.done()
+			b.finish()
 		}
 	}:
 		for _, d := range b.ewmaDecorators {
@@ -318,7 +349,7 @@ func (b *Bar) EwmaSetCurrent(current int64, iterDur time.Duration) {
 		n := current - s.current
 		s.current += n
 		if s.completed() {
-			b.done()
+			b.finish()
 		}
 		ch <- n
 	}:
@@ -348,7 +379,7 @@ func (b *Bar) Abort(drop bool) {
 		}
 		s.aborted = true
 		s.rmOnComplete = drop
-		b.done()
+		b.finish()
 	}:
 	case <-b.ctx.Done():
 	}
@@ -460,8 +491,8 @@ func (b *Bar) wSyncTable() decorSyncTable {
 	}
 }
 
-func (b *Bar) done() {
-	if b.container.noRenderMode {
+func (b *Bar) finish() {
+	if b.container.renderReq == nil {
 		b.cancel()
 	} else {
 		// Technically this call isn't required, but if refresh rate is set to
