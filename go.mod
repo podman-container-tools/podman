@@ -66,9 +66,9 @@ require (
 	github.com/vishvananda/netlink v1.3.1
 	go.etcd.io/bbolt v1.5.0
 	go.podman.io/buildah v1.46.1-0.20261105161110-1e24bfdd3f14
-	go.podman.io/common v0.70.1-0.20261203172615-3679c607fdb1
-	go.podman.io/image/v5 v5.42.2-0.20261203172615-3679c607fdb1
-	go.podman.io/storage v1.65.2-0.20261203172615-3679c607fdb1
+	go.podman.io/common v0.70.1-0.20261205053309-67e03cef1ddb
+	go.podman.io/image/v5 v5.42.2-0.20261205053309-67e03cef1ddb
+	go.podman.io/storage v1.65.2-0.20261205053309-67e03cef1ddb
 	golang.org/x/crypto v0.60.0
 	golang.org/x/net v0.63.0
 	golang.org/x/sync v0.25.0
