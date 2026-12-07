@@ -83,6 +83,11 @@ type CreateOpts struct {
 	*idtools.IDMappings
 }
 
+// LayerMountOpts contains optional arguments for Driver.Get() methods specific to a layer.
+type LayerMountOpts struct {
+	AllowedFsVerity []string // Require one of these fs-verity for this layer (used for composefs)
+}
+
 // MountOpts contains optional arguments for Driver.Get() methods.
 type MountOpts struct {
 	// Mount label is the MAC Labels to assign to mount point (SELINUX)
@@ -95,6 +100,12 @@ type MountOpts struct {
 	// Volatile specifies whether the container storage can be optimized
 	// at the cost of not syncing all the dirty files in memory.
 	Volatile bool
+
+	// LayerOpts describes the complete layer stack, starting with this layer
+	// and followed by its lower layers. If non-nil, overlay requires exactly
+	// one entry per layer and rejects additional diff directories in the mount.
+	// A zero-value entry imposes no fs-verity digest requirement on its layer.
+	LayerOpts []LayerMountOpts
 }
 
 // ApplyDiffOpts contains optional arguments for ApplyDiff methods.

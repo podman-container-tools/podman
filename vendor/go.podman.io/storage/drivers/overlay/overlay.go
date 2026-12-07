@@ -1548,6 +1548,14 @@ func (d *Driver) get(id string, disableShifting bool, options graphdriver.MountO
 		})
 	}
 
+	if slices.Contains(optsList, "verity=require") {
+		if len(options.LayerOpts) == 0 {
+			// verity=require doesn't require specifying the erofs verity digests, but if it isn't
+			// this is likely some kind of configuration issue.
+			logrus.Debugf("Warning: verity=require specified but no erofs verity digests specified")
+		}
+	}
+
 	if slices.Contains(optsList, "ro") {
 		readWrite = false
 	}
@@ -1558,6 +1566,9 @@ func (d *Driver) get(id string, disableShifting bool, options graphdriver.MountO
 	}
 	if len(lowerLayerIDs) > maxDepth {
 		return "", errors.New("max depth exceeded")
+	}
+	if options.LayerOpts != nil && len(options.LayerOpts) != len(lowerLayerIDs)+1 {
+		return "", fmt.Errorf("layer count for %s is %d, but %d per-layer mount options were supplied", id, len(lowerLayerIDs)+1, len(options.LayerOpts))
 	}
 
 	// absLowers is the list of lowers as absolute paths.
@@ -1575,6 +1586,9 @@ func (d *Driver) get(id string, disableShifting bool, options graphdriver.MountO
 		permsKnown = true
 	}
 	for err == nil {
+		if options.LayerOpts != nil {
+			return "", fmt.Errorf("additional diff%d directory for layer %s is not allowed with per-layer mount options", diffN, id)
+		}
 		absLowers = append(absLowers, filepath.Join(dir, nameWithSuffix("diff", diffN)))
 		diffN++
 		err = fileutils.Exists(filepath.Join(dir, nameWithSuffix("diff", diffN)))
@@ -1604,10 +1618,13 @@ func (d *Driver) get(id string, disableShifting bool, options graphdriver.MountO
 	}()
 
 	composeFsLayers := []string{}
-	maybeAddComposefsMount := func(lowerID string, i int, readWrite bool) (string, error) {
+	maybeAddComposefsMount := func(lowerID string, i int, readWrite bool, allowedFsVerity []string) (string, error) {
 		composefsBlob := d.getComposefsData(lowerID)
 		if err := fileutils.Exists(composefsBlob); err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
+				if len(allowedFsVerity) > 0 {
+					return "", fmt.Errorf("composefs blob required for layer %s but not found", lowerID)
+				}
 				return "", nil
 			}
 			return "", err
@@ -1623,7 +1640,7 @@ func (d *Driver) get(id string, disableShifting bool, options graphdriver.MountO
 			return "", err
 		}
 
-		if err := mountComposefsBlob(composefsBlob, dest); err != nil {
+		if err := mountComposefsBlob(composefsBlob, dest, allowedFsVerity); err != nil {
 			return "", err
 		}
 		composefsMounts = append(composefsMounts, dest)
@@ -1636,9 +1653,16 @@ func (d *Driver) get(id string, disableShifting bool, options graphdriver.MountO
 		return dest, nil
 	}
 
+	getLayerFsVerity := func(i int) []string {
+		if options.LayerOpts != nil {
+			return options.LayerOpts[i].AllowedFsVerity
+		}
+		return nil
+	}
+
 	diffDir := path.Join(dir, "diff")
 
-	if dest, err := maybeAddComposefsMount(id, 0, readWrite); err != nil {
+	if dest, err := maybeAddComposefsMount(id, 0, readWrite, getLayerFsVerity(0)); err != nil {
 		return "", err
 	} else if dest != "" {
 		diffDir = dest
@@ -1657,7 +1681,7 @@ func (d *Driver) get(id string, disableShifting bool, options graphdriver.MountO
 			permsKnown = true
 		}
 
-		composefsMount, err := maybeAddComposefsMount(lowerID, i+1, readWrite)
+		composefsMount, err := maybeAddComposefsMount(lowerID, i+1, readWrite, getLayerFsVerity(i+1))
 		if err != nil {
 			return "", err
 		}
@@ -1683,6 +1707,9 @@ func (d *Driver) get(id string, disableShifting bool, options graphdriver.MountO
 		diffN = 1
 		err = fileutils.Exists(dumbJoin(lower, "..", nameWithSuffix("diff", diffN)))
 		for err == nil {
+			if options.LayerOpts != nil {
+				return "", fmt.Errorf("additional diff%d directory for layer %s is not allowed with per-layer mount options", diffN, lowerID)
+			}
 			absLowers = append(absLowers, dumbJoin(lower, "..", nameWithSuffix("diff", diffN)))
 			diffN++
 			err = fileutils.Exists(dumbJoin(lower, "..", nameWithSuffix("diff", diffN)))
@@ -2147,7 +2174,7 @@ func (d *Driver) DiffGetter(id string) (_ graphdriver.FileGetCloser, Err error) 
 			// not a composefs layer, ignore it
 			continue
 		}
-		fd, err := openComposefsMount(composefsData)
+		fd, err := openComposefsMount(getComposefsBlob(composefsData), nil)
 		if err != nil {
 			return nil, err
 		}
