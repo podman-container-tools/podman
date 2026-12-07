@@ -179,7 +179,7 @@ var _ = Describe("Podman update", func() {
 
 	It("podman update reverts changes the runtime rejects", func() {
 		testCtr := "test-ctr-name"
-		podmanTest.PodmanExitCleanly("run", "-d", "--name", testCtr, ALPINE, "top")
+		cid := podmanTest.PodmanExitCleanly("run", "-d", "--name", testCtr, ALPINE, "top").OutputToString()
 
 		// No host has CPU 9999, so the runtime cannot apply this.
 		update := podmanTest.Podman([]string{"update", "--cpuset-cpus", "9999", testCtr})
@@ -191,6 +191,15 @@ var _ = Describe("Podman update", func() {
 		podmanTest.PodmanExitCleanly("stop", "-t0", testCtr)
 		podmanTest.CheckContainerSingleField(testCtr, ".HostConfig.CpusetCpus", "")
 		podmanTest.PodmanExitCleanly("start", testCtr)
+
+		events := podmanTest.PodmanExitCleanly("events", "--stream=false", "--filter", "event=update", "--filter", "container="+cid)
+		Expect(events.OutputToStringArray()).To(BeEmpty())
+
+		podmanTest.PodmanExitCleanly("update", "--restart", "always", testCtr)
+		Eventually(func() []string {
+			ev := podmanTest.PodmanExitCleanly("events", "--stream=false", "--filter", "event=update", "--filter", "container="+cid)
+			return ev.OutputToStringArray()
+		}, defaultWaitTimeout, 1).Should(HaveLen(1))
 	})
 
 	It("podman update sets restart policy", func() {
