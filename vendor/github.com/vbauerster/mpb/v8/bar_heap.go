@@ -21,17 +21,17 @@ func (s barHeap) Swap(i, j int) {
 }
 
 func (h *barHeap) Push(x any) {
-	b := x.(*Bar)
-	b.index = h.Len()
-	*h = append(*h, b)
+	item := x.(*Bar)
+	item.index = h.Len()
+	*h = append(*h, item)
 }
 
 func (h *barHeap) Pop() any {
-	s := *h
-	i := s.Len() - 1
-	b := s[i]
-	b.index = -1 // for safety
-	s[i] = nil   // nil to avoid memory leak
-	*h = s[:i]
-	return b
+	old := *h
+	n := old.Len()
+	item := old[n-1]
+	old[n-1] = nil  // don't stop the GC from reclaiming the item eventually
+	item.index = -1 // for safety
+	*h = old[0 : n-1]
+	return item
 }

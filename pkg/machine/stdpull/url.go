@@ -108,22 +108,19 @@ func (d *DiskFromURL) pull() error {
 	onComplete := prefix + ": done"
 
 	p, bar := utils.ProgressBar(prefix, size, onComplete)
+	// Wait for bars to complete and then shut down the bars container
+	defer p.Wait()
+	// Interrupts the bar goroutine. It's important that
+	// bar.Abort(false) is called before p.Wait(), otherwise
+	// can hang.
+	defer bar.Abort(false)
 
 	proxyReader, err := bar.ProxyReader(resp.Body)
 	if err != nil {
 		logrus.Errorf("Error creating progress bar %q", err)
 		return err
 	}
-	defer func() {
-		if err := proxyReader.Close(); err != nil {
-			logrus.Error(err)
-		}
-	}()
 
-	if _, err := io.Copy(out, proxyReader); err != nil {
-		return err
-	}
-
-	p.Wait()
-	return nil
+	_, err = io.Copy(out, proxyReader)
+	return err
 }

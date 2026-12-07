@@ -24,13 +24,6 @@ func (x proxyReadSeeker) Seek(offset int64, whence int) (int64, error) {
 	return n, err
 }
 
-func (x proxyReadSeeker) Close() error {
-	if closer, ok := x.rs.(io.Closer); ok {
-		return closer.Close()
-	}
-	return nil
-}
-
 type ewmaProxyReadSeeker struct {
 	rs  io.ReadSeeker
 	bar *Bar
@@ -51,15 +44,8 @@ func (x ewmaProxyReadSeeker) Seek(offset int64, whence int) (int64, error) {
 	return n, err
 }
 
-func (x ewmaProxyReadSeeker) Close() error {
-	if closer, ok := x.rs.(io.Closer); ok {
-		return closer.Close()
-	}
-	return nil
-}
-
-func newProxyReadSeeker(b *Bar, rs io.ReadSeeker) io.ReadSeekCloser {
-	if len(b.ewmaDecorators) != 0 {
+func newProxyReadSeeker(b *Bar, rs io.ReadSeeker) io.ReadSeeker {
+	if len(b.ewmaDecorators) > 0 {
 		return ewmaProxyReadSeeker{rs, b}
 	}
 	return proxyReadSeeker{rs, b}
