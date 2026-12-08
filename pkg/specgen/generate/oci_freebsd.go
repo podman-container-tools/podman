@@ -115,22 +115,14 @@ func SpecGenToOCI(ctx context.Context, s *specgen.SpecGenerator, rt *libpod.Runt
 	// Devices
 	var userDevices []spec.LinuxDevice
 	if !s.IsPrivileged() {
-		// add default devices from containers.conf
-		for _, device := range rtc.Containers.Devices.Get() {
-			if err = DevicesFromPath(&g, device, rtc); err != nil {
-				return nil, err
-			}
-		}
 		if len(compatibleOptions.HostDeviceList) > 0 && len(s.Devices) == 0 {
 			userDevices = compatibleOptions.HostDeviceList
 		} else {
 			userDevices = s.Devices
 		}
-		// add default devices specified by caller
-		for _, device := range userDevices {
-			if err = DevicesFromPath(&g, device.Path, rtc); err != nil {
-				return nil, err
-			}
+		// add default devices from containers.conf and the devices specified by the caller
+		if err = addDevices(&g, rtc, userDevices); err != nil {
+			return nil, err
 		}
 	}
 

@@ -361,24 +361,20 @@ func ExecuteCreate(ctx context.Context, rt *libpod.Runtime, runtimeSpec *specs.S
 // The CDI devices are added to the list of CtrCreateOptions.
 // Note that this may modify the device list associated with the spec, which should then only contain non-CDI devices.
 func ExtractCDIDevices(s *specgen.SpecGenerator) []libpod.CtrCreateOption {
-	devs := make([]specs.LinuxDevice, 0, len(s.Devices))
-	var cdiDevs []string
 	var options []libpod.CtrCreateOption
 
-	for _, device := range s.Devices {
-		if isCDIDevice(device.Path) {
-			logrus.Debugf("Identified CDI device %v", device.Path)
-			cdiDevs = append(cdiDevs, device.Path)
-			continue
-		}
-		logrus.Debugf("Non-CDI device %v; assuming standard device", device.Path)
-		devs = append(devs, device)
-	}
-	s.Devices = devs
-	if len(cdiDevs) > 0 {
+	if cdiDevs := extractCDIDevices(s); len(cdiDevs) > 0 {
 		options = append(options, libpod.WithCDI(cdiDevs))
 	}
 	return options
+}
+
+// extractCDIDevices removes the CDI devices from the list of Devices in the
+// spec and returns their names.
+func extractCDIDevices(s *specgen.SpecGenerator) []string {
+	cdiDevs, devs := splitCDIDevices(s.Devices)
+	s.Devices = devs
+	return cdiDevs
 }
 
 // isCDIDevice checks whether the specified device is a CDI device.
