@@ -181,5 +181,7 @@ func (c *Container) Commit(ctx context.Context, destImage string, options Contai
 	if err != nil {
 		return nil, err
 	}
+	c.runtime.newImageCreateEvent(img.ID())
+
 	return img, nil
 }
