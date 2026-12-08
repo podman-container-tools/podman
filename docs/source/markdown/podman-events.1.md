@@ -64,6 +64,8 @@ The *pod* event type reports the following statuses:
  * unpause
 
 The *image* event type reports the following statuses:
+ * build
+ * create
  * loadFromArchive,
  * mount
  * pull
