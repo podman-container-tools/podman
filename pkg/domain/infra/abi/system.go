@@ -183,7 +183,7 @@ func (ic *ContainerEngine) SystemPrune(ctx context.Context, options entities.Sys
 	return systemPruneReport, nil
 }
 
-func (ic *ContainerEngine) SystemDf(ctx context.Context, _ entities.SystemDfOptions) (*entities.SystemDfReport, error) {
+func (ic *ContainerEngine) SystemDf(ctx context.Context, options entities.SystemDfOptions) (*entities.SystemDfReport, error) {
 	dfImages := []*entities.SystemDfImageReport{}
 
 	imageStats, totalImageSize, err := ic.Libpod.LibimageRuntime().DiskUsage(ctx)
@@ -220,12 +220,15 @@ func (ic *ContainerEngine) SystemDf(ctx context.Context, _ entities.SystemDfOpti
 			}
 			return nil, fmt.Errorf("failed to get state of container %s: %w", c.ID(), err)
 		}
-		conSize, err := c.RootFsSize()
-		if err != nil {
-			if errors.Is(err, storage.ErrContainerUnknown) || errors.Is(err, define.ErrNoSuchCtr) {
-				continue
+		var conSize int64
+		if options.Verbose {
+			conSize, err = c.RootFsSize()
+			if err != nil {
+				if errors.Is(err, storage.ErrContainerUnknown) || errors.Is(err, define.ErrNoSuchCtr) {
+					continue
+				}
+				return nil, fmt.Errorf("failed to get root file system size of container %s: %w", c.ID(), err)
 			}
-			return nil, fmt.Errorf("failed to get root file system size of container %s: %w", c.ID(), err)
 		}
 		rwsize, err := c.RWSize()
 		if err != nil {

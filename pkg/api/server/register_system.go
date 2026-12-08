@@ -17,6 +17,12 @@ func (s *APIServer) registerSystemHandlers(r *mux.Router) error {
 	//   - system (compat)
 	// summary: Show disk usage
 	// description: Return information about disk usage for containers, images, and volumes
+	// parameters:
+	//  - in: query
+	//    name: verbose
+	//    type: boolean
+	//    default: false
+	//    description: Show detailed information on space usage (API >= v1.52).
 	// produces:
 	// - application/json
 	// responses:
