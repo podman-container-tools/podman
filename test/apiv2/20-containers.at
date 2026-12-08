@@ -1297,3 +1297,51 @@ eid=$(jq -r '.Id' <<<"$output")
 t POST exec/$eid/start 200
 like "$(tr -d \\0 < $WORKDIR/curl.result.out)" ".*${PODMAN_TEST_IMAGE_TAG}$" "/vol/testimage-id existed"
 t DELETE containers/$cid?force=true 204
+
+# Container-wide Config.MacAddress is rejected for API >= 1.52 (and unversioned);
+# clients must use NetworkingConfig.EndpointsConfig instead.
+podman network create mactest
+
+t POST /v1.52/containers/create?name=mac_v152_reject \
+  Image=$IMAGE \
+  Cmd='["true"]' \
+  MacAddress=02:42:ac:11:00:02 \
+  400 \
+  .message="container-wide MAC address no longer supported; use endpoint-specific MAC address instead"
+
+t POST /containers/create?name=mac_unversioned_reject \
+  Image=$IMAGE \
+  Cmd='["true"]' \
+  MacAddress=02:42:ac:11:00:02 \
+  400 \
+  .message="container-wide MAC address no longer supported; use endpoint-specific MAC address instead"
+
+# Endpoint-specific MacAddress works on API >= 1.52 without a warning
+t POST /v1.52/containers/create?name=mac_v152_endpoint \
+  Image=$IMAGE \
+  Cmd='["top"]' \
+  NetworkingConfig='{"EndpointsConfig":{"mactest":{"MacAddress":"02:42:ac:11:00:02"}}}' \
+  201 \
+  .Warnings\|length=0
+cid=$(jq -r '.Id' <<<"$output")
+t POST containers/$cid/start 204
+t GET containers/$cid/json 200 \
+  .NetworkSettings.Networks.mactest.MacAddress=02:42:ac:11:00:02
+t DELETE containers/$cid?force=true 204
+
+# Container-wide MacAddress still works for API 1.44..1.51 with a deprecation warning
+t POST /v1.51/containers/create?name=mac_v151_compat \
+  Image=$IMAGE \
+  Cmd='["top"]' \
+  MacAddress=02:42:ac:11:00:03 \
+  NetworkingConfig='{"EndpointsConfig":{"mactest":{}}}' \
+  201 \
+  .Warnings\|length=1 \
+  .Warnings[0]="The container-wide MacAddress field is now deprecated. It should be specified in EndpointsConfig instead."
+cid=$(jq -r '.Id' <<<"$output")
+t POST containers/$cid/start 204
+t GET containers/$cid/json 200 \
+  .NetworkSettings.Networks.mactest.MacAddress=02:42:ac:11:00:03
+t DELETE containers/$cid?force=true 204
+
+podman network rm -f mactest

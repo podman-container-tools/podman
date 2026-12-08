@@ -80,6 +80,23 @@ func handlePortBindingsBC(r *http.Request, portBindings network.PortMap) string 
 	return fmt.Sprintf("Following container port(s) have an empty list of port-bindings: %s. Such bindings will be discarded in a future version.", strings.Join(emptyPBs, ", "))
 }
 
+// validateMacAddressBC checks container-wide Config.MacAddress by API version:
+//   - API >= 1.52.0 or unversioned: container-wide Config.MacAddress is rejected
+//   - API >= 1.44.0 and < 1.52.0: returns a deprecation warning
+//   - API < 1.44.0: allowed without a warning
+func validateMacAddressBC(r *http.Request, macAddress string) (string, error) {
+	if macAddress == "" {
+		return "", nil
+	}
+	if _, err := utils.SupportedVersion(r, ">=1.52.0"); err == nil || errors.Is(err, apiutil.ErrVersionNotGiven) {
+		return "", errors.New("container-wide MAC address no longer supported; use endpoint-specific MAC address instead")
+	}
+	if _, err := utils.SupportedVersion(r, ">=1.44.0"); err == nil {
+		return "The container-wide MacAddress field is now deprecated. It should be specified in EndpointsConfig instead.", nil
+	}
+	return "", nil
+}
+
 func CreateContainer(w http.ResponseWriter, r *http.Request) {
 	runtime := r.Context().Value(api.RuntimeKey).(*libpod.Runtime)
 	decoder := utils.GetDecoder(r)
@@ -106,6 +123,11 @@ func CreateContainer(w http.ResponseWriter, r *http.Request) {
 
 	if len(body.HostConfig.Links) > 0 {
 		utils.Error(w, http.StatusBadRequest, fmt.Errorf("bad parameter: %w", utils.ErrLinkNotSupport))
+		return
+	}
+	macAddressWarning, err := validateMacAddressBC(r, body.MacAddress)
+	if err != nil {
+		utils.Error(w, http.StatusBadRequest, err)
 		return
 	}
 	rtc, err := runtime.GetConfig()
@@ -212,6 +234,9 @@ func CreateContainer(w http.ResponseWriter, r *http.Request) {
 	}
 	if portBindingsWarning != "" {
 		warnings = append(warnings, portBindingsWarning)
+	}
+	if macAddressWarning != "" {
+		warnings = append(warnings, macAddressWarning)
 	}
 	createResponse := entities.ContainerCreateResponse{
 		ID:       report.Id,
@@ -493,9 +518,10 @@ func cliOpts(cc handlers.CreateContainerConfig, rtc *config.Config) (*entities.C
 	// docker-compose sets the mac address on the container config instead
 	// on the per network endpoint config
 	//
-	// This field is deprecated since API v1.44 where
-	// EndpointSettings.MacAddress is used instead (and has precedence
-	// below).  Let's still use it for backwards compat.
+	// This field is deprecated since API v1.44 and rejected since API v1.52
+	// (see validateMacAddressBC) where EndpointSettings.MacAddress is used
+	// instead (and has precedence below). Let's still use it for < v1.52
+	// backwards compat.
 	containerMacAddress := cc.MacAddress
 
 	// network names
