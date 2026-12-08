@@ -130,6 +130,11 @@ func (c *Container) platformInspectContainerHostConfig(ctrSpec *spec.Spec, hostC
 				}
 				hostConfig.BlkioDeviceWriteIOps = writeIops
 			}
+			// Device cgroup rules are regenerated from the container's own
+			// OCI spec, excluding entries added automatically for --device.
+			for _, rule := range deviceCgroupRulesFromSpec(c.config.Spec) {
+				hostConfig.DeviceCgroupRules = append(hostConfig.DeviceCgroupRules, formatDeviceCgroupRule(rule))
+			}
 		}
 	}
 
