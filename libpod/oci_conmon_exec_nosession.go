@@ -127,11 +127,12 @@ func (r *ConmonOCIRuntime) ExecContainerNoSession(ctx context.Context, ctr *Cont
 // first of STDERR, STDOUT and STDIN that is a terminal, so neither of the
 // others may be one.
 //
-// The runtime's STDOUT is a pipe rather than the PTY. Both runtimes turn off
-// the container PTY's translation of "\n" to "\r\n" (ONLCR), and expect their
-// own terminal to do it instead; crun 1.31 turns that off as well, which leaves
-// output with bare "\n". Reading the output from a pipe and translating it
-// ourselves (see onlcrWriter) gives the same bytes with every runtime.
+// The runtime's STDOUT is a pipe rather than the PTY, because runtimes differ
+// in where they translate "\n" to "\r\n" (ONLCR): crun before 1.31 leaves it
+// to the container's PTY; runc turns it off there and leaves it to its own
+// terminal; crun 1.31 turns it off in both, leaving bare "\n". Reading the
+// output from a pipe and translating only bare "\n" ourselves (see crlfWriter)
+// gives the same bytes with every runtime.
 func (r *ConmonOCIRuntime) execNoSessionTTY(ctx context.Context, ctr *Container, execCmd *exec.Cmd, ociLog string, consoleSize *resize.TerminalSize, streams *define.AttachStreams, resizeChan <-chan resize.TerminalSize) (int, error) {
 	master, slave, err := openPTY()
 	if err != nil {
@@ -199,7 +200,7 @@ func (r *ConmonOCIRuntime) execNoSessionTTY(ctx context.Context, ctr *Container,
 	}
 	output := io.Discard
 	if streams != nil && streams.AttachOutput && streams.OutputStream != nil {
-		output = onlcrWriter{streams.OutputStream}
+		output = &crlfWriter{w: streams.OutputStream}
 	}
 	if _, err := io.Copy(output, outputReader); err != nil {
 		logrus.Debugf("Container %s no-session exec: copying output: %v", ctr.ID(), err)
@@ -208,12 +209,23 @@ func (r *ConmonOCIRuntime) execNoSessionTTY(ctx context.Context, ctr *Container,
 	return r.noSessionExitCode(ctx, ociLog, execCmd, execCmd.Wait())
 }
 
-// onlcrWriter translates "\n" to "\r\n" in what it writes, like a terminal with
-// the ONLCR output flag set.
-type onlcrWriter struct{ w io.Writer }
+// crlfWriter writes each "\n" as "\r\n", like a terminal with the ONLCR output
+// flag set, except where the "\n" already follows a "\r".
+type crlfWriter struct {
+	w      io.Writer
+	lastCR bool // whether the last byte written was "\r", possibly in an earlier Write
+}
 
-func (o onlcrWriter) Write(p []byte) (int, error) {
-	if _, err := o.w.Write(bytes.ReplaceAll(p, []byte("\n"), []byte("\r\n"))); err != nil {
+func (c *crlfWriter) Write(p []byte) (int, error) {
+	out := make([]byte, 0, len(p)+bytes.Count(p, []byte("\n")))
+	for _, b := range p {
+		if b == '\n' && !c.lastCR {
+			out = append(out, '\r')
+		}
+		out = append(out, b)
+		c.lastCR = b == '\r'
+	}
+	if _, err := c.w.Write(out); err != nil {
 		return 0, err
 	}
 	return len(p), nil
