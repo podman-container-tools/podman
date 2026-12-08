@@ -51,6 +51,18 @@ Do not provide an interactive prompt for container removal.
 
 Print usage statement
 
+#### **--max-used-space**=*size*
+
+Remove images, oldest first, until the space used by prunable images is at most *size*. Only space that pruning would actually free is counted, so layers shared with images that are kept do not count. *size* is a number with an optional unit, for example `20GB`. A value of 0 means no limit. Cannot be used with **--build-cache**.
+
+#### **--min-free-space**=*size*
+
+Remove images, oldest first, until the filesystem holding the image store has at least *size* free. A value of 0 means no limit. Cannot be used with **--build-cache**.
+
+#### **--reserved-space**=*size*
+
+Always keep at least *size* of prunable images. A value of 0 means no limit. Cannot be used with **--build-cache**.
+
 ## EXAMPLES
 
 Remove all dangling images from local storage:
@@ -106,6 +118,25 @@ e813d2135f17fadeffeea8159a34cfdd4c30b98d8111364b913a91fd930643e9
 f9f0a8a58c9e02a2b3250b88cc5c95b1e10245ca2c4161d19376580aaa90f55c
 1ef14d5ede80db78978b25ad677fd3e897a578c3af614e1fda608d40c8809707
 45e1482040e441a521953a6da2eca9bafc769e15667a07c23720d6e0cafc3ab2
+```
+
+Remove dangling images, oldest first, until they use at most 6MB:
+```
+$ sudo podman image prune --max-used-space 6MB
+WARNING! This command removes all dangling images.
+Only enough of them to satisfy the space limits will be removed, oldest first.
+Are you sure you want to continue? [y/N] y
+83ef7a2e182d6c2c0388d77aec84c08e9920896c3749f7673c21dc6fb6f3274f
+```
+
+Remove dangling images, oldest first, but always keep at least 4MB of them:
+```
+$ sudo podman image prune --reserved-space 4MB
+WARNING! This command removes all dangling images.
+Only enough of them to satisfy the space limits will be removed, oldest first.
+Are you sure you want to continue? [y/N] y
+7b73bff73b44a566fb31469707f9c2c344abae44b71a4b7f811bb35d608055d6
+b5c75be89fbec0d93af8d09d4d6c12bcb7acdf33da2c0cd9bb8ecdd3f40f49a5
 ```
 
 ## SEE ALSO

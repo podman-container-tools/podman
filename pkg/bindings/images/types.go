@@ -96,6 +96,12 @@ type PruneOptions struct {
 	BuildCache *bool
 	// Filters to apply when pruning images
 	Filters map[string][]string
+	// Amount of disk space in bytes to keep for prunable images
+	ReservedSpace *int64
+	// Maximum disk space in bytes prunable images may use
+	MaxUsedSpace *int64
+	// Target free disk space in bytes after pruning
+	MinFreeSpace *int64
 }
 
 // TagOptions are optional options for tagging images

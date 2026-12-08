@@ -303,3 +303,11 @@ func HTTPStatusFromRegistryError(err error) int {
 	}
 	return http.StatusInternalServerError
 }
+
+// ValidatePruneSpaceLimits returns an error if any image prune space limit is negative.
+func ValidatePruneSpaceLimits(reservedSpace, maxUsedSpace, minFreeSpace int64) error {
+	if reservedSpace < 0 || maxUsedSpace < 0 || minFreeSpace < 0 {
+		return errors.New("space limits must not be negative")
+	}
+	return nil
+}
