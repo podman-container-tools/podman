@@ -1373,6 +1373,7 @@ Valid options for `[Kube]` are listed below:
 | ExitCodePropagation=how             | How to propagate container error status                          |
 | GlobalArgs=--log-level=debug        | --log-level=debug                                                |
 | KubeDownForce=true                  | --force (for `podman kube down`)                                 |
+| KubeReplaceVolumes=true             | --replace-volumes                                                |
 | LogDriver=journald                  | --log-driver journald                                            |
 | Network=host                        | --network host                                                   |
 | PodmanArgs=\-\-annotation=key=value | --annotation=key=value                                           |
@@ -1433,6 +1434,12 @@ This key can be listed multiple times.
 
 Remove all resources, including volumes, when calling `podman kube down`.
 Equivalent to the Podman `--force` option.
+
+### `KubeReplaceVolumes=`
+
+Remove and recreate the volumes linked to PersistentVolumeClaims every time the unit is started,
+including service restarts and starts during boot. Equivalent to the Podman `--replace-volumes`
+option. Enabling this option may result in data loss.
 
 ### `LogDriver=`
 
