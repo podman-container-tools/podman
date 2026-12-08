@@ -267,8 +267,16 @@ type HistoryResponse struct {
 	Comment   string
 }
 
+// ExecCreateConfig is the stable bindings/client type for exec create.
 type ExecCreateConfig struct {
 	dockerContainer.ExecCreateRequest
+}
+
+// ExecCreateConfigBody is the API request body for POST .../exec.
+// DetachKeys is *string so JSON can distinguish an omitted field from "".
+type ExecCreateConfigBody struct {
+	dockerContainer.ExecCreateRequest
+	DetachKeys *string `json:"DetachKeys"`
 }
 
 type ExecStartConfig struct {
