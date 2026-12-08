@@ -5164,6 +5164,40 @@ invalid kube kind
 		Expect(exists).To(ExitWithError(1, ""))
 	})
 
+	It("replace volumes", func() {
+		volName := RandomString(12)
+		oldVolOpts := "nodev,noexec"
+		newVolOpts := "nodev,nosuid"
+
+		writeKubeYaml := func(volOpts string) {
+			pvc := getPVC(withPVCName(volName),
+				withPVCAnnotations(util.VolumeDeviceAnnotation, define.TypeTmpfs),
+				withPVCAnnotations(util.VolumeTypeAnnotation, define.TypeTmpfs),
+				withPVCAnnotations(util.VolumeMountOptsAnnotation, volOpts))
+			err := generateKubeYaml("persistentVolumeClaim", pvc, kubeYaml)
+			Expect(err).ToNot(HaveOccurred())
+		}
+		writeKubeYaml(oldVolOpts)
+
+		invalid := podmanTest.Podman([]string{"kube", "play", "--replace-volumes", kubeYaml})
+		invalid.WaitWithDefaultTimeout()
+		Expect(invalid).To(ExitWithError(125, "--replace-volumes may be specified only with --replace"))
+
+		podmanTest.PodmanExitCleanly("kube", "play", kubeYaml)
+		inspect := podmanTest.PodmanExitCleanly("volume", "inspect", volName, "--format", "{{ .Options.o }}")
+		Expect(inspect.OutputToString()).To(Equal(oldVolOpts))
+
+		writeKubeYaml(newVolOpts)
+
+		podmanTest.PodmanExitCleanly("kube", "play", "--replace", kubeYaml)
+		inspect = podmanTest.PodmanExitCleanly("volume", "inspect", volName, "--format", "{{ .Options.o }}")
+		Expect(inspect.OutputToString()).To(Equal(oldVolOpts))
+
+		podmanTest.PodmanExitCleanly("kube", "play", "--replace", "--replace-volumes", kubeYaml)
+		inspect = podmanTest.PodmanExitCleanly("volume", "inspect", volName, "--format", "{{ .Options.o }}")
+		Expect(inspect.OutputToString()).To(Equal(newVolOpts))
+	})
+
 	It("after teardown with volume reuse", func() {
 		volName := RandomString(12)
 		volDevice := define.TypeTmpfs
