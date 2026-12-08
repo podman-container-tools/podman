@@ -814,7 +814,20 @@ func (c *Container) ExecKill(sessionID string, sig uint) error {
 }
 
 func (c *Container) healthCheckExec(config *ExecConfig, timeout time.Duration, streams *define.AttachStreams) (int, error) {
-	return c.execLightweight(config, streams, timeout)
+	// Healthchecks need neither an exec session nor conmon, so they share the
+	// `podman exec --no-session` path, bounded by the timeout.
+	ctx := context.Background()
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+
+	exitCode, err := c.ExecNoSession(ctx, config, streams, nil)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return -1, fmt.Errorf("%w of %s", define.ErrHealthCheckTimeout, timeout.String())
+	}
+	return exitCode, err
 }
 
 // sessionIDCallback, if not nil, fires with the session's ID right after
@@ -1127,6 +1140,26 @@ func (c *Container) removeAllExecSessions() error {
 	return lastErr
 }
 
+// buildExecOptions maps an exec configuration onto the ExecOptions used to
+// start the OCI runtime, for both the conmon and no-session paths.
+func buildExecOptions(config *ExecConfig) *ExecOptions {
+	opts := new(ExecOptions)
+	opts.Cmd = config.Command
+	opts.Env = config.Environment
+	opts.Terminal = config.Terminal
+	opts.Cwd = config.WorkDir
+	opts.User = config.User
+	opts.PreserveFDs = config.PreserveFDs
+	opts.PreserveFD = config.PreserveFD
+	opts.DetachKeys = config.DetachKeys
+	opts.ExitCommand = config.ExitCommand
+	opts.ExitCommandDelay = config.ExitCommandDelay
+	opts.Privileged = config.Privileged
+	opts.ConsoleSize = config.ConsoleSize
+
+	return opts
+}
+
 // Make an ExecOptions struct to start the OCI runtime and prepare its exec
 // bundle.
 func prepareForExec(c *Container, session *ExecSession) (*ExecOptions, error) {
@@ -1134,21 +1167,7 @@ func prepareForExec(c *Container, session *ExecSession) (*ExecOptions, error) {
 		return nil, err
 	}
 
-	opts := new(ExecOptions)
-	opts.Cmd = session.Config.Command
-	opts.Env = session.Config.Environment
-	opts.Terminal = session.Config.Terminal
-	opts.Cwd = session.Config.WorkDir
-	opts.User = session.Config.User
-	opts.PreserveFDs = session.Config.PreserveFDs
-	opts.PreserveFD = session.Config.PreserveFD
-	opts.DetachKeys = session.Config.DetachKeys
-	opts.ExitCommand = session.Config.ExitCommand
-	opts.ExitCommandDelay = session.Config.ExitCommandDelay
-	opts.Privileged = session.Config.Privileged
-	opts.ConsoleSize = session.Config.ConsoleSize
-
-	return opts, nil
+	return buildExecOptions(session.Config), nil
 }
 
 // Write an exec session's exit code to the database
@@ -1202,98 +1221,91 @@ func justWriteExecExitCode(c *Container, sessionID string, exitCode int, emitEve
 	return c.save()
 }
 
-// execLightweight executes a command in a container without creating a persistent exec session.
-// It is used by both ExecNoSession and healthCheckExec to avoid code duplication.
-func (c *Container) execLightweight(config *ExecConfig, streams *define.AttachStreams, timeout time.Duration) (int, error) {
+// ExecNoSession executes a command in a container by directly invoking the OCI
+// runtime, bypassing conmon entirely (see OCIRuntime.ExecContainerNoSession).
+// It does not create a persistent exec session and does not write anything to
+// the database. In the common case it does not take the container lock at all:
+// the lock is only taken if the exec fails, to record an exit that happened
+// underneath it. A long-running no-session exec therefore never blocks
+// unrelated operations such as `podman stop`.
+//
+// Raw-mode setup of the caller's terminal is done by the caller (see
+// terminal.ExecNoSessionCtr); resizeChan, when non-nil, forwards live resizes
+// to a TTY exec. Because there is no attach session, detaching is impossible:
+// --detach and --detach-keys are rejected by the CLI.
+//
+// Cancelling ctx kills the exec'd process and returns ctx.Err(). Callers that
+// want a long-running exec to follow their request lifecycle must pass a
+// cancellable ctx rather than context.Background().
+func (c *Container) ExecNoSession(ctx context.Context, config *ExecConfig, streams *define.AttachStreams, resizeChan <-chan resize.TerminalSize) (int, error) {
 	if err := c.verifyExecConfig(config); err != nil {
 		return -1, err
 	}
 
-	unlock := true
-	if !c.batched {
-		c.lock.Lock()
-		defer func() {
-			if unlock {
-				c.lock.Unlock()
-			}
-		}()
-
-		if err := c.syncContainer(); err != nil {
-			return -1, err
-		}
-	}
-
-	if !c.ensureState(define.ContainerStateRunning) {
-		return -1, fmt.Errorf("can only create exec sessions on running containers: %w", define.ErrCtrStateInvalid)
-	}
-
-	session, err := c.createExecSession(config)
+	execCtr, err := c.unlockedStateCopy()
 	if err != nil {
 		return -1, err
 	}
-
-	if c.state.ExecSessions == nil {
-		c.state.ExecSessions = make(map[string]*ExecSession)
+	if !execCtr.ensureState(define.ContainerStateRunning) {
+		return -1, fmt.Errorf("can only exec into running containers: %w", define.ErrCtrStateInvalid)
 	}
-	c.state.ExecSessions[session.ID()] = session
-	defer delete(c.state.ExecSessions, session.ID())
 
-	opts, err := prepareForExec(c, session)
-	if err != nil {
+	// The exec bundle needs an ID. No ExecSession is created and nothing is
+	// added to the container state or the database.
+	sessionID := stringid.GenerateRandomID()
+	if err := execCtr.createExecBundle(sessionID); err != nil {
 		return -1, err
 	}
 	defer func() {
-		if err := c.cleanupExecBundle(session.ID()); err != nil {
-			logrus.Errorf("Container %s light exec session cleanup error: %v", c.ID(), err)
+		if err := execCtr.cleanupExecBundle(sessionID); err != nil {
+			logrus.Errorf("Container %s no-session exec cleanup error: %v", c.ID(), err)
 		}
 	}()
 
-	pid, attachErrChan, err := c.ociRuntime.ExecContainer(c, session.ID(), opts, streams, nil)
+	exitCode, err := c.ociRuntime.ExecContainerNoSession(ctx, execCtr, sessionID, buildExecOptions(config), streams, resizeChan)
 	if err != nil {
-		// Check if the error is command not found before returning
-		if exitCode := define.ExitCode(err); exitCode == define.ExecErrorCodeNotFound {
-			return exitCode, err
-		}
-		return define.ExecErrorCodeGeneric, err
+		// The container may have exited after we checked its state without
+		// the lock. Make sure that exit is recorded.
+		c.syncAfterFailedNoSessionExec()
 	}
-	session.PID = pid
-	session.PIDData = getPidData(pid)
-
-	if !c.batched {
-		c.lock.Unlock()
-		unlock = false
-	}
-
-	// Handle timeout for health checks
-	if timeout > 0 {
-		select {
-		case err = <-attachErrChan:
-			if err != nil {
-				return -1, fmt.Errorf("container %s light exec session with pid: %d error: %w", c.ID(), pid, err)
-			}
-		case <-time.After(timeout):
-			if err := c.ociRuntime.ExecStopContainer(c, session.ID(), 0); err != nil {
-				return -1, err
-			}
-			return -1, fmt.Errorf("%w of %s", define.ErrHealthCheckTimeout, timeout.String())
-		}
-	} else {
-		// For no-session exec, wait for completion without timeout
-		err = <-attachErrChan
-		if err != nil && !errors.Is(err, define.ErrDetach) {
-			// Check if the error is command not found
-			if exitCode := define.ExitCode(err); exitCode == define.ExecErrorCodeNotFound {
-				return exitCode, err
-			}
-			return define.ExecErrorCodeGeneric, err
-		}
-	}
-
-	return c.readExecExitCode(session.ID())
+	return exitCode, err
 }
 
-// ExecNoSession executes a command in a container without creating a persistent exec session.
-// It skips database operations and minimizes container locking for performance.
-func (c *Container) ExecNoSession(config *ExecConfig, streams *define.AttachStreams, _ <-chan resize.TerminalSize) (int, error) {
-	return c.execLightweight(config, streams, 0)
+// unlockedStateCopy returns a copy of the container with its state freshly read
+// from the database, without taking the container lock. The copy's state may
+// be read freely, but must never be written back.
+//
+// The copy is needed because reading the state replaces the container's state
+// pointer, and doing that on the real container without the lock would race
+// with a concurrent, locked operation on it. A shallow copy shares the
+// immutable config, the lock and the runtime, so it is cheap.
+//
+// In a batch, the caller already holds the lock and the state is current.
+func (c *Container) unlockedStateCopy() (*Container, error) {
+	ctrCopy := new(Container)
+	*ctrCopy = *c
+	if c.batched {
+		return ctrCopy, nil
+	}
+	if err := c.runtime.state.UpdateContainer(ctrCopy); err != nil {
+		return nil, err
+	}
+	return ctrCopy, nil
+}
+
+// syncAfterFailedNoSessionExec syncs the container's state under the lock, so
+// that an exit that made a no-session exec fail is recorded.
+func (c *Container) syncAfterFailedNoSessionExec() {
+	if c.batched {
+		// The caller holds the lock and is responsible for the state.
+		return
+	}
+	c.lock.Lock()
+	defer c.lock.Unlock()
+	if err := c.syncContainer(); err != nil {
+		if errors.Is(err, define.ErrNoSuchCtr) || errors.Is(err, define.ErrCtrRemoved) {
+			return
+		}
+		logrus.Errorf("Container %s no-session exec: syncing state after failed exec: %v", c.ID(), err)
+	}
 }
