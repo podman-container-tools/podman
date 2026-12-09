@@ -38,3 +38,24 @@ func TestGetSdNotifyMode(t *testing.T) {
 		require.Equal(t, test.result, result, "%v", test)
 	}
 }
+
+func TestDedupeStrings(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    []string
+		expected []string
+	}{
+		{"nil input", nil, []string{}},
+		{"empty input", []string{}, []string{}},
+		{"no duplicates", []string{"a", "b", "c"}, []string{"a", "b", "c"}},
+		{"adjacent duplicates", []string{"a", "a", "b"}, []string{"a", "b"}},
+		{"non-adjacent duplicates keep first occurrence order", []string{"b", "a", "b", "c", "a"}, []string{"b", "a", "c"}},
+		{"same volume from PVC document and pod reference", []string{"test-volume", "test-volume"}, []string{"test-volume"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.expected, dedupeStrings(tt.input))
+		})
+	}
+}

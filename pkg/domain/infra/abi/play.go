@@ -2039,7 +2039,7 @@ func (ic *ContainerEngine) PlayKubeDown(ctx context.Context, body io.Reader, opt
 	}
 
 	if options.Force {
-		reports.VolumeRmReport, err = ic.VolumeRm(ctx, volumeNames, entities.VolumeRmOptions{Ignore: true})
+		reports.VolumeRmReport, err = ic.VolumeRm(ctx, dedupeStrings(volumeNames), entities.VolumeRmOptions{Ignore: true})
 		if err != nil {
 			return nil, err
 		}

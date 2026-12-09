@@ -324,6 +324,87 @@ spec:
         claimName: testvol
 `
 
+var pvcAndPodSameVolumeYaml = `
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: testvol
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: testpod
+spec:
+  containers:
+  - name: testctr
+    image: ` + CITEST_IMAGE + `
+    command:
+    - /bin/sh
+    - -c
+    - |
+      trap exit SIGTERM
+      while :; do sleep 0.1; done
+    volumeMounts:
+    - mountPath: /var
+      name: testing
+  volumes:
+  - name: testing
+    persistentVolumeClaim:
+      claimName: testvol
+`
+
+var twoPodsSameVolumeYaml = `
+apiVersion: v1
+kind: Pod
+metadata:
+  name: testpod1
+spec:
+  containers:
+  - name: testctr
+    image: ` + CITEST_IMAGE + `
+    command:
+    - /bin/sh
+    - -c
+    - |
+      trap exit SIGTERM
+      while :; do sleep 0.1; done
+    volumeMounts:
+    - mountPath: /var
+      name: testing
+  volumes:
+  - name: testing
+    persistentVolumeClaim:
+      claimName: testvol
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: testpod2
+spec:
+  containers:
+  - name: testctr
+    image: ` + CITEST_IMAGE + `
+    command:
+    - /bin/sh
+    - -c
+    - |
+      trap exit SIGTERM
+      while :; do sleep 0.1; done
+    volumeMounts:
+    - mountPath: /var
+      name: testing
+  volumes:
+  - name: testing
+    persistentVolumeClaim:
+      claimName: testvol
+`
+
 var signalTest = `
 apiVersion: v1
 kind: Pod
@@ -6060,6 +6141,36 @@ spec:
 		// created volumes, testvol1 in this case
 		checkVol := podmanTest.PodmanExitCleanly("volume", "ls", "--format", "{{.Name}}")
 		Expect(checkVol.OutputToString()).To(Equal("testvol1"))
+	})
+
+	It("kube down --force with a PVC document and a pod using the same volume", func() {
+		err := writeYaml(pvcAndPodSameVolumeYaml, kubeYaml)
+		Expect(err).ToNot(HaveOccurred())
+
+		podmanTest.PodmanExitCleanly("kube", "play", kubeYaml)
+
+		// The volume is named by both the PVC document and the pod's
+		// volume source, it must only be removed once.
+		teardown := podmanTest.PodmanExitCleanly("kube", "down", "--force", kubeYaml)
+		Expect(teardown.OutputToString()).Should(ContainSubstring("testvol"))
+
+		checkVol := podmanTest.PodmanExitCleanly("volume", "ls", "--format", "{{.Name}}")
+		Expect(checkVol.OutputToString()).To(BeEmpty())
+	})
+
+	It("kube down --force with two pods using the same volume", func() {
+		podmanTest.PodmanExitCleanly("volume", "create", "testvol")
+		err := writeYaml(twoPodsSameVolumeYaml, kubeYaml)
+		Expect(err).ToNot(HaveOccurred())
+
+		podmanTest.PodmanExitCleanly("kube", "play", kubeYaml)
+
+		// Both pods name the same volume, it must only be removed once.
+		teardown := podmanTest.PodmanExitCleanly("kube", "down", "--force", kubeYaml)
+		Expect(teardown.OutputToString()).Should(ContainSubstring("testvol"))
+
+		checkVol := podmanTest.PodmanExitCleanly("volume", "ls", "--format", "{{.Name}}")
+		Expect(checkVol.OutputToString()).To(BeEmpty())
 	})
 
 	It("with graceful shutdown", func() {

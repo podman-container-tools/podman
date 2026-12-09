@@ -54,3 +54,18 @@ func openPathSafely(root, unsafeName string) (*os.File, error) {
 	}
 	return nil, &os.PathError{Op: "openat", Path: unsafeName, Err: err}
 }
+
+// dedupeStrings returns s without duplicate entries. The first occurrence of
+// each value is kept and the original order is preserved.
+func dedupeStrings(s []string) []string {
+	seen := make(map[string]struct{}, len(s))
+	out := make([]string, 0, len(s))
+	for _, v := range s {
+		if _, ok := seen[v]; ok {
+			continue
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	return out
+}
