@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 
 	"github.com/onsi/ginkgo/v2/internal/reporters"
 	"github.com/onsi/ginkgo/v2/types"
@@ -35,24 +36,29 @@ func GenerateGoTestJSONReport(report types.Report, destination string) error {
 // It skips over reports that fail to decode but reports on them via the returned messages []string
 func MergeAndCleanupGoTestJSONReports(sources []string, destination string) ([]string, error) {
 	messages := []string{}
-	if err := os.MkdirAll(path.Dir(destination), 0770); err != nil {
-		return messages, err
-	}
-	f, err := os.Create(destination)
-	if err != nil {
-		return messages, err
-	}
-	defer f.Close()
-
+	merged := []byte{}
+	readSources := []string{}
 	for _, source := range sources {
 		data, err := os.ReadFile(source)
 		if err != nil {
 			messages = append(messages, fmt.Sprintf("Could not open %s:\n%s", source, err.Error()))
 			continue
 		}
-		_, err = f.Write(data)
-		if err != nil {
-			messages = append(messages, fmt.Sprintf("Could not write to %s:\n%s", destination, err.Error()))
+		merged = append(merged, data...)
+		readSources = append(readSources, source)
+	}
+
+	if err := os.MkdirAll(path.Dir(destination), 0770); err != nil {
+		return messages, err
+	}
+	if err := os.WriteFile(destination, merged, 0666); err != nil {
+		return messages, err
+	}
+
+	// the destination may be one of the sources (running from the suite's own directory): it was read above, so it is only rewritten, never removed
+	absDestination, destinationErr := filepath.Abs(destination)
+	for _, source := range readSources {
+		if absSource, err := filepath.Abs(source); err == nil && destinationErr == nil && absSource == absDestination {
 			continue
 		}
 		os.Remove(source)

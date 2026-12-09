@@ -21,7 +21,7 @@ func ParseFileFilters(filters []string) (FileFilters, error) {
 		var err error
 		ff.Filename, err = regexp.Compile(components[0])
 		if err != nil {
-			return nil, err
+			return nil, GinkgoErrors.InvalidFileFilterRegularExpression(filter, err)
 		}
 		if len(components) == 2 {
 			lineFilters := strings.Split(components[1], ",")

@@ -320,7 +320,7 @@ func (g ginkgoErrors) DeferCleanupInvalidFunction(cl CodeLocation) error {
 func (g ginkgoErrors) PushingCleanupNodeDuringTreeConstruction(cl CodeLocation) error {
 	return GinkgoError{
 		Heading:      "DeferCleanup must be called inside a setup or subject node",
-		Message:      "You must call DeferCleanup inside a setup node (e.g. BeforeEach, BeforeSuite, AfterAll...) or a subject node (i.e. It).  You can't call DeferCleanup at the top-level or in a container node - use the After* family of setup nodes instead.",
+		Message:      "You must call DeferCleanup inside a setup node (e.g. BeforeEach, BeforeSuite, AfterAll...) or a subject node (i.e. It).  You can't call DeferCleanup at the top-level or in a container node - use the After* family of setup nodes instead.  GinkgoT().Cleanup, TempDir, Setenv, Chdir and Context call DeferCleanup too, and so do libraries you pass GinkgoT() to, such as mock controllers - create those in a setup node like BeforeEach, not in a container.",
 		CodeLocation: cl,
 		DocLink:      "cleaning-up-our-cleanup-code-defercleanup",
 	}
@@ -440,8 +440,21 @@ func (g ginkgoErrors) InvalidFileFilter(filter string) error {
 func (g ginkgoErrors) InvalidFileFilterRegularExpression(filter string, err error) error {
 	return GinkgoError{
 		Heading: "Invalid File Filter Regular Expression",
-		Message: fmt.Sprintf(`The provided file filter: "%s" included an invalid regular expression.  regexp.Compile error: %s`, filter, err),
-		DocLink: "filtering-specs",
+		Message: fmt.Sprintf(`The provided file filter: "%s" included an invalid regular expression.  regexp.Compile error: %s
+
+Go regular expressions use RE2 syntax, which does not support lookaheads, lookbehinds or backreferences.`, filter, err),
+		DocLink: "location-based-filtering",
+	}
+}
+
+/* Text Filter errors */
+func (g ginkgoErrors) InvalidTextFilterRegularExpression(flag string, err error) error {
+	return GinkgoError{
+		Heading: "Invalid Focus/Skip Regular Expression",
+		Message: fmt.Sprintf(`The regular expression provided to %s is invalid.  regexp.Compile error: %s
+
+Go regular expressions use RE2 syntax, which does not support lookaheads (e.g. "(?=foo)"), lookbehinds or backreferences.  When %s is passed more than once the expressions are ORed together with "|" before they are compiled.`, flag, err, flag),
+		DocLink: "description-based-filtering",
 	}
 }
 

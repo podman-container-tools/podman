@@ -73,7 +73,7 @@ func outlineFile(args []string, format string) {
 
 	fset := token.NewFileSet()
 
-	parsedSrc, err := parser.ParseFile(fset, filename, src, 0)
+	parsedSrc, err := parser.ParseFile(fset, filename, src, parser.SkipObjectResolution)
 	command.AbortIfError("Failed to parse source:", err)
 
 	o, err := FromASTFile(fset, parsedSrc)

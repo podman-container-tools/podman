@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -122,14 +123,12 @@ OUTER:
 	if specGoRoutineIdx > -1 {
 		for runNodeFunctionCallIdx >= 0 {
 			fn := goroutines[specGoRoutineIdx].Stack[runNodeFunctionCallIdx].Function
-			file := goroutines[specGoRoutineIdx].Stack[runNodeFunctionCallIdx].Filename
-			// these are all things that could potentially happen from within ginkgo
-			if strings.Contains(fn, "ginkgo/v2/internal") || strings.Contains(fn, "reflect.Value") || strings.Contains(file, "ginkgo/table_dsl") || strings.Contains(file, "ginkgo/core_dsl") {
+			// these are all things that could potentially happen from within ginkgo.  Ginkgo's frames
+			// are recognized by package, not by file path: the path depends on where Ginkgo's files
+			// are (the module cache, a vendor directory, -trimpath)
+			if (types.IsGinkgoFunction(fn) && !isGinkgoTestCode(fn)) || strings.Contains(fn, "reflect.Value") {
 				runNodeFunctionCallIdx--
 				continue
-			}
-			if strings.Contains(goroutines[specGoRoutineIdx].Stack[runNodeFunctionCallIdx].Function, "ginkgo/table_dsl") {
-
 			}
 			//found it!  lets add its package of interest
 			addPackageFor(goroutines[specGoRoutineIdx].Stack[runNodeFunctionCallIdx].Filename)
@@ -172,6 +171,14 @@ OUTER_GINKGO_ENTRY_POINT:
 	}
 
 	return pr, nil
+}
+
+// Ginkgo's own specs and integration fixtures (mounted under integration/) live under Ginkgo's module
+// path.  When classifying stack frames they count as the user's code, not Ginkgo's.
+var ginkgoTestCodeRE = regexp.MustCompile(`^(created by )?[^(]*?(_test\.|github\.com/onsi/ginkgo/v2/integration/)`)
+
+func isGinkgoTestCode(function string) bool {
+	return ginkgoTestCodeRE.MatchString(function)
 }
 
 func extractRunningGoroutines() ([]types.Goroutine, error) {

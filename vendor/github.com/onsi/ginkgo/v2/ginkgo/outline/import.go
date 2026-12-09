@@ -10,41 +10,47 @@ package outline
 
 import (
 	"go/ast"
+	"path"
+	"slices"
 	"strconv"
 	"strings"
 )
 
-// packageNameForImport returns the package name for the package. If the package
-// is not imported, it returns nil. "Package name" refers to `pkgname` in the
-// call expression `pkgname.ExportedIdentifier`. Examples:
-// (import path not found) -> nil
-// "import example.com/pkg/foo" -> "foo"
-// "import fooalias example.com/pkg/foo" -> "fooalias"
-// "import . example.com/pkg/foo" -> ""
-func packageNameForImport(f *ast.File, path string) *string {
-	spec := importSpec(f, path)
-	if spec == nil {
-		return nil
+// packageNamesForImports returns the local names of the requested imported packages.
+func packageNamesForImports(f *ast.File, paths ...string) []string {
+	var names []string
+	for _, spec := range f.Imports {
+		importedPath := importPath(spec)
+		if !slices.Contains(paths, importedPath) {
+			continue
+		}
+		name := path.Base(importedPath)
+		if importedPath == ginkgoImportPath {
+			name = "ginkgo"
+		}
+		if spec.Name != nil {
+			name = spec.Name.Name
+		}
+		switch name {
+		case "_":
+			continue
+		case ".":
+			name = ""
+		}
+		names = append(names, name)
 	}
-	name := spec.Name.String()
-	if name == "<nil>" {
-		name = "ginkgo"
-	}
-	if name == "." {
-		name = ""
-	}
-	return &name
+	return names
 }
 
-// importSpec returns the import spec if f imports path,
-// or nil otherwise.
-func importSpec(f *ast.File, path string) *ast.ImportSpec {
-	for _, s := range f.Imports {
-		if strings.HasPrefix(importPath(s), path) {
-			return s
+// importsGinkgoModule returns whether f imports any package of the Ginkgo module.
+func importsGinkgoModule(f *ast.File) bool {
+	for _, spec := range f.Imports {
+		importedPath := importPath(spec)
+		if importedPath == ginkgoImportPath || strings.HasPrefix(importedPath, ginkgoImportPath+"/") {
+			return true
 		}
 	}
-	return nil
+	return false
 }
 
 // importPath returns the unquoted import path of s,

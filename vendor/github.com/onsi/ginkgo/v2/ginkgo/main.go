@@ -24,6 +24,7 @@ func GenerateCommands() []command.Command {
 		generators.BuildGenerateCommand(),
 		labels.BuildLabelsCommand(),
 		outline.BuildOutlineCommand(),
+		outline.BuildListPendingCommand(),
 		unfocus.BuildUnfocusCommand(),
 		BuildVersionCommand(),
 	}
