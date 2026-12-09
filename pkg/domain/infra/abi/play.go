@@ -1915,6 +1915,14 @@ func (ic *ContainerEngine) PlayKubeDown(ctx context.Context, body io.Reader, opt
 		return nil, fmt.Errorf("unable to sort kube kinds: %w", err)
 	}
 
+	seenPVCs := make(map[string]struct{})
+	addPVC := func(name string) {
+		if _, seen := seenPVCs[name]; !seen {
+			seenPVCs[name] = struct{}{}
+			volumeNames = append(volumeNames, name)
+		}
+	}
+
 	for _, document := range documentList {
 		kind, err := getKubeKind(document)
 		if err != nil {
@@ -1932,7 +1940,7 @@ func (ic *ContainerEngine) PlayKubeDown(ctx context.Context, body io.Reader, opt
 			for _, vol := range podYAML.Spec.Volumes {
 				switch vs := vol.VolumeSource; {
 				case vs.PersistentVolumeClaim != nil:
-					volumeNames = append(volumeNames, vs.PersistentVolumeClaim.ClaimName)
+					addPVC(vs.PersistentVolumeClaim.ClaimName)
 				case vs.ConfigMap != nil:
 					volumeNames = append(volumeNames, vs.ConfigMap.Name)
 				case vs.Secret != nil:
@@ -1987,7 +1995,7 @@ func (ic *ContainerEngine) PlayKubeDown(ctx context.Context, body io.Reader, opt
 			if err := yaml.Unmarshal(document, &pvcYAML); err != nil {
 				return nil, fmt.Errorf("unable to read YAML as Kube PersistentVolumeClaim: %w", err)
 			}
-			volumeNames = append(volumeNames, pvcYAML.Name)
+			addPVC(pvcYAML.Name)
 		case kubeKindSecret:
 			var secret v1.Secret
 			if err := yaml.Unmarshal(document, &secret); err != nil {

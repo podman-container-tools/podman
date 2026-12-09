@@ -1687,7 +1687,7 @@ EOF
            "quadlet - kube oneshot: volume .Name"
 
     # Shutdown the service
-    service_cleanup $pod_service failed
+    service_cleanup $pod_service inactive
 
     # Volume should not exist
     run_podman 1 volume exists ${quadlet_kube_volume_name}
