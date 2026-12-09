@@ -8,14 +8,23 @@ adjust+:
   enabled: true
 
 prepare:
-  # TODO: These will not be needed after https://github.com/teemtee/tmt/pull/5362
+  # TODO: This will not be needed after https://github.com/teemtee/tmt/pull/5362
   - how: artifact
-    order: 40
+    order: 35
     provide:
       - copr.repository:rhcontainerbot/podman-next
       - copr.repository:@cockpit/main-builds
     # Higher priority value than the default 50 from the testing-farm artifacts
     default-repository-priority: 75
+    when: initiator == packit
+
+  # TODO: It's questionable if this upgrade is actually needed
+  - how: shell
+    script: |
+      dnf -y upgrade --setopt=allow_vendor_change=1  --allowerasing
+    # Right after the other artifacts are configured, but before testing-farm artifacts
+    # are included
+    order: 36
     when: initiator == packit
 
 discover:
