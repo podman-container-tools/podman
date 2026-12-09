@@ -39,8 +39,13 @@ type Params struct {
 	// Optional.
 	ContainerIPs HostEntries
 	// HostContainersInternalIP is the IP for the host.containers.internal entry.
-	// Optional.
+	// Optional. Ignored when HostContainersInternalIPs is set.
+	//
+	// Deprecated: Use HostContainersInternalIPs instead.
 	HostContainersInternalIP string
+	// HostContainersInternalIPs are the IPs for the host.containers.internal entries.
+	// Optional.
+	HostContainersInternalIPs []string
 	// TargetFile where the hosts are written to.
 	TargetFile string
 }
@@ -98,9 +103,10 @@ func Remove(file string, entries HostEntries) error {
 	return nil
 }
 
-// new see comment on New().
+// newHost see comment on New().
 func newHost(params *Params) error {
-	entries, err := parseExtraHosts(params.ExtraHosts, params.HostContainersInternalIP)
+	hostIPs := hostContainersInternalIPs(params)
+	entries, err := parseExtraHosts(params.ExtraHosts, hostIPs)
 	if err != nil {
 		return err
 	}
@@ -110,8 +116,9 @@ func newHost(params *Params) error {
 	}
 	entries = append(entries, entries2...)
 
-	// preallocate the slice with enough space for the 3 special entries below
-	containerIPs := make(HostEntries, 0, len(params.ContainerIPs)+3)
+	// preallocate the slice with enough space for the 2 localhost entries
+	// and the host.containers.internal entries below
+	containerIPs := make(HostEntries, 0, len(params.ContainerIPs)+2+len(hostIPs))
 
 	// if localhost was not added we add it
 	// https://github.com/containers/podman/issues/11411
@@ -119,13 +126,25 @@ func newHost(params *Params) error {
 	l1 := HostEntry{IP: "127.0.0.1", Names: lh}
 	l2 := HostEntry{IP: "::1", Names: lh}
 	containerIPs = append(containerIPs, l1, l2)
-	if params.HostContainersInternalIP != "" {
-		e := HostEntry{IP: params.HostContainersInternalIP, Names: []string{HostContainersInternal, hostDockerInternal}}
+	for _, ip := range hostIPs {
+		e := HostEntry{IP: ip, Names: []string{HostContainersInternal, hostDockerInternal}}
 		containerIPs = append(containerIPs, e)
 	}
 	containerIPs = append(containerIPs, params.ContainerIPs...)
 
 	return writeHostFile(params.TargetFile, entries, containerIPs)
+}
+
+// hostContainersInternalIPs returns the deduplicated non-empty host.containers.internal IPs
+// from params, falling back to the deprecated HostContainersInternalIP field.
+func hostContainersInternalIPs(params *Params) []string {
+	if ips := deduplicateIPs(params.HostContainersInternalIPs); len(ips) > 0 {
+		return ips
+	}
+	if params.HostContainersInternalIP != "" {
+		return []string{params.HostContainersInternalIP}
+	}
+	return nil
 }
 
 // add see comment on Add().
@@ -233,7 +252,7 @@ func checkIfEntryExists(current HostEntry, entries HostEntries) bool {
 // Each entry can contain one or more hostnames separated by semicolons and an IP address separated by a colon.
 // Because podman and buildah both store the extra hosts in this format,
 // we convert it here instead of having to do this on the caller side.
-func parseExtraHosts(extraHosts []string, hostContainersInternalIP string) (HostEntries, error) {
+func parseExtraHosts(extraHosts []string, hostContainersInternalIPs []string) (HostEntries, error) {
 	entries := make(HostEntries, 0, len(extraHosts))
 	for _, entry := range extraHosts {
 		namesString, ip, ok := strings.Cut(entry, ":")
@@ -247,10 +266,15 @@ func parseExtraHosts(extraHosts []string, hostContainersInternalIP string) (Host
 			return nil, fmt.Errorf("IP address in host entry %q is empty", entry)
 		}
 		if ip == HostGateway {
-			if hostContainersInternalIP == "" {
+			if len(hostContainersInternalIPs) == 0 {
 				return nil, fmt.Errorf("unable to replace %q of host entry %q: host containers internal IP address is empty", HostGateway, entry)
 			}
-			ip = hostContainersInternalIP
+			names := strings.Split(namesString, ";")
+			for _, hcip := range hostContainersInternalIPs {
+				e := HostEntry{IP: hcip, Names: names}
+				entries = append(entries, e)
+			}
+			continue
 		}
 		names := strings.Split(namesString, ";")
 		e := HostEntry{IP: ip, Names: names}
