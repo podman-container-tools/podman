@@ -326,15 +326,25 @@ func BeEmpty() types.GomegaMatcher {
 	return &matchers.BeEmptyMatcher{}
 }
 
-// HaveLen succeeds if actual has the passed-in length.  Actual must be of type string, array, map, chan, or slice.
-func HaveLen(count int) types.GomegaMatcher {
+// HaveLen succeeds if actual has the passed-in length.  Actual must be of type string, array, map, chan, slice, or iterator.
+//
+// count can be any integer type, or a matcher that is applied to the (int) length:
+//
+//	Expect([]int{1, 2, 3}).To(HaveLen(3))
+//	Expect([]int{1, 2, 3}).To(HaveLen(BeNumerically(">=", 2)))
+func HaveLen(count any) types.GomegaMatcher {
 	return &matchers.HaveLenMatcher{
 		Count: count,
 	}
 }
 
 // HaveCap succeeds if actual has the passed-in capacity.  Actual must be of type array, chan, or slice.
-func HaveCap(count int) types.GomegaMatcher {
+//
+// count can be any integer type, or a matcher that is applied to the (int) capacity:
+//
+//	Expect(make([]int, 0, 10)).To(HaveCap(10))
+//	Expect(make([]int, 0, 10)).To(HaveCap(BeNumerically(">", 5)))
+func HaveCap(count any) types.GomegaMatcher {
 	return &matchers.HaveCapMatcher{
 		Count: count,
 	}
@@ -483,6 +493,19 @@ func HaveKeyWithValue(key any, value any) types.GomegaMatcher {
 	return &matchers.HaveKeyWithValueMatcher{
 		Key:   key,
 		Value: value,
+	}
+}
+
+// ContainMap succeeds if actual is a map or iter.Seq2 that has every key:value pair in expected
+// (also a map or iter.Seq2).  Actual may have additional entries.  Each expected entry is checked as
+// HaveKeyWithValue would check it, and every failure is reported together.  Keys and values are compared
+// with Equal() unless a matcher is passed in instead (which requires an interface key or value type):
+//
+//	Expect(map[string]int{"a": 1, "b": 2, "c": 3}).Should(ContainMap(map[string]int{"a": 1, "b": 2}))
+//	Expect(map[string]int{"a": 1, "b": 2}).Should(ContainMap(map[string]any{"a": BeNumerically(">", 0)}))
+func ContainMap(expected any) types.GomegaMatcher {
+	return &matchers.ContainMapMatcher{
+		Expected: expected,
 	}
 }
 
