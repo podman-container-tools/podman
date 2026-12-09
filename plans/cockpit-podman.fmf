@@ -29,8 +29,9 @@ prepare:
 
 discover:
     how: fmf
-    url: https://github.com/cockpit-project/cockpit-podman
-    ref: "main"
+    # FIXME: CHANGE THIS BACK!!!
+    url: https://github.com/LecrisUT/cockpit-podman
+    ref: fix/tmt
 
 execute:
     how: tmt
