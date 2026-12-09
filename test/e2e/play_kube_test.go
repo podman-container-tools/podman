@@ -5145,7 +5145,12 @@ invalid kube kind
 			withPVCAnnotations(util.VolumeDeviceAnnotation, volDevice),
 			withPVCAnnotations(util.VolumeTypeAnnotation, volType),
 			withPVCAnnotations(util.VolumeMountOptsAnnotation, volOpts))
-		err = generateKubeYaml("persistentVolumeClaim", pvc, kubeYaml)
+		pvcYaml, err := getKubeYaml("persistentVolumeClaim", pvc)
+		Expect(err).ToNot(HaveOccurred())
+		pod := getPod(withVolume(getPersistentVolumeClaimVolume(volName)))
+		podYaml, err := getKubeYaml("pod", pod)
+		Expect(err).ToNot(HaveOccurred())
+		err = generateMultiDocKubeYaml([]string{pvcYaml, podYaml}, kubeYaml)
 		Expect(err).ToNot(HaveOccurred())
 
 		podmanTest.PodmanExitCleanly("kube", "play", kubeYaml)
@@ -5158,7 +5163,7 @@ invalid kube kind
 		// Removing a 2nd should succeed as well even if no volume matches
 		podmanTest.PodmanExitCleanly("kube", "play", "--down", "--force", kubeYaml)
 
-		// volume should not be deleted on teardown
+		// volume should be deleted on teardown with --force
 		exists := podmanTest.Podman([]string{"volume", "exists", volName})
 		exists.WaitWithDefaultTimeout()
 		Expect(exists).To(ExitWithError(1, ""))
