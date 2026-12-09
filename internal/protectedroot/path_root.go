@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 
 	securejoin "github.com/cyphar/filepath-securejoin"
 )
@@ -67,6 +68,20 @@ func (pr PathRoot) Join(pathToJoin string) (string, error) {
 	pr.ensureInitialized()
 
 	return securejoin.SecureJoin(pr.path, pathToJoin)
+}
+
+// OpenOSRoot opens the os.Root of given directory. In
+// contrast to other confined methods on PathRoot,
+// which have the RESOLVE_IN_ROOT semantics of openat2,
+// os.Root implements RESOLVE_BENEATH, and it therefore
+// rejects traversal outside of the root, so paths such as
+// "/../../../../etc/passwd" or "/etc/passwd" are rejected,
+// rather than treated as "/path/to/root/etc/passwd".
+// The caller must close the returned root.
+func (pr PathRoot) OpenOSRoot() (*os.Root, error) {
+	pr.ensureInitialized()
+
+	return os.OpenRoot(pr.path)
 }
 
 // PathWithoutProtection returns the underlying path as a plain string.
