@@ -139,6 +139,56 @@ func ParseImageEnvs(imageEnvs []string) (map[string]string, error) {
 	return envs, nil
 }
 
+// hasLogOpt reports whether opts already sets key, ignoring case.
+func hasLogOpt(opts map[string]string, key string) bool {
+	for k := range opts {
+		if strings.EqualFold(k, key) {
+			return true
+		}
+	}
+	return false
+}
+
+// applyContainersConfLogging fills logging defaults from containers.conf.
+// Explicit driver, path, tag, and syslog options already set on s are kept.
+// Syslog address and facility are applied only when the effective driver is
+// syslog and the configured value is non-empty.
+func applyContainersConfLogging(s *specgen.SpecGenerator, containers *config.ContainersConfig) {
+	if s.LogConfiguration == nil {
+		s.LogConfiguration = &specgen.LogConfig{}
+	}
+	if len(s.LogConfiguration.Driver) < 1 {
+		s.LogConfiguration.Driver = containers.LogDriver
+	}
+	// syslog has no local log file; do not inherit containers.conf log_path.
+	if len(s.LogConfiguration.Path) < 1 && s.LogConfiguration.Driver != define.SyslogLogging {
+		s.LogConfiguration.Path = containers.LogPath
+	}
+	if len(containers.LogTag) > 0 {
+		if s.LogConfiguration.Options == nil {
+			s.LogConfiguration.Options = make(map[string]string)
+		}
+		if _, exists := s.LogConfiguration.Options["tag"]; !exists {
+			s.LogConfiguration.Options["tag"] = containers.LogTag
+		}
+	}
+	if s.LogConfiguration.Driver != define.SyslogLogging {
+		return
+	}
+	if containers.SyslogAddress != "" && !hasLogOpt(s.LogConfiguration.Options, "syslog-address") {
+		if s.LogConfiguration.Options == nil {
+			s.LogConfiguration.Options = make(map[string]string)
+		}
+		s.LogConfiguration.Options["syslog-address"] = containers.SyslogAddress
+	}
+	if containers.SyslogFacility != "" && !hasLogOpt(s.LogConfiguration.Options, "syslog-facility") {
+		if s.LogConfiguration.Options == nil {
+			s.LogConfiguration.Options = make(map[string]string)
+		}
+		s.LogConfiguration.Options["syslog-facility"] = containers.SyslogFacility
+	}
+}
+
 // Fill any missing parts of the spec generator (e.g. from the image).
 // Returns a set of warnings or any fatal error that occurred.
 func CompleteSpec(ctx context.Context, r *libpod.Runtime, s *specgen.SpecGenerator) ([]string, error) {
@@ -352,25 +402,7 @@ func CompleteSpec(ctx context.Context, r *libpod.Runtime, s *specgen.SpecGenerat
 	// If caller did not specify Pids Limits load default
 	s.InitResourceLimits(rtc)
 
-	if s.LogConfiguration == nil {
-		s.LogConfiguration = &specgen.LogConfig{}
-	}
-	// set log-driver from common if not already set
-	if len(s.LogConfiguration.Driver) < 1 {
-		s.LogConfiguration.Driver = rtc.Containers.LogDriver
-	}
-	// syslog has no local log file; do not inherit containers.conf log_path.
-	if len(s.LogConfiguration.Path) < 1 && s.LogConfiguration.Driver != define.SyslogLogging {
-		s.LogConfiguration.Path = rtc.Containers.LogPath
-	}
-	if len(rtc.Containers.LogTag) > 0 {
-		if s.LogConfiguration.Options == nil {
-			s.LogConfiguration.Options = make(map[string]string)
-		}
-		if _, exists := s.LogConfiguration.Options["tag"]; !exists {
-			s.LogConfiguration.Options["tag"] = rtc.Containers.LogTag
-		}
-	}
+	applyContainersConfLogging(s, &rtc.Containers)
 
 	resourceWarnings, err := verifyContainerResources(s)
 	if err != nil {
