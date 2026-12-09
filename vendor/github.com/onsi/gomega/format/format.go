@@ -180,6 +180,10 @@ func truncateAndFormat(str string, index int) string {
 	leftPadding := `...`
 	rightPadding := `...`
 
+	// index counts characters, not bytes (see findFirstMismatch), so slice by
+	// character to keep multi-byte characters intact
+	chars := strings.Split(str, "")
+
 	start := index - int(CharactersAroundMismatchToInclude)
 	if start < 0 {
 		start = 0
@@ -189,12 +193,14 @@ func truncateAndFormat(str string, index int) string {
 	// slice index must include the mis-matched character
 	lengthOfMismatchedCharacter := 1
 	end := index + int(CharactersAroundMismatchToInclude) + lengthOfMismatchedCharacter
-	if end > len(str) {
-		end = len(str)
+	if end > len(chars) {
+		end = len(chars)
 		rightPadding = ""
 
 	}
-	return fmt.Sprintf("\"%s\"", leftPadding+str[start:end]+rightPadding)
+	// the mismatch can lie past the end of str when str is a prefix of the other string
+	start = min(start, end)
+	return fmt.Sprintf("\"%s\"", leftPadding+strings.Join(chars[start:end], "")+rightPadding)
 }
 
 func findFirstMismatch(a, b string) int {
@@ -210,8 +216,8 @@ func findFirstMismatch(a, b string) int {
 		}
 	}
 
-	if len(b) > len(a) {
-		return len(a) + 1
+	if len(bSlice) > len(aSlice) {
+		return len(aSlice) + 1
 	}
 
 	return 0
@@ -442,15 +448,18 @@ func formatSlice(v reflect.Value, indentation uint, visited map[uintptr]struct{}
 }
 
 func formatMap(v reflect.Value, indentation uint, visited map[uintptr]struct{}) string {
-	l := v.Len()
-	result := make([]string, l)
+	// size the result from MapKeys() rather than v.Len(): if the caller mutates the map concurrently
+	// (a data race in caller code) the two can disagree, and indexing by v.Len() would panic
+	keys := v.MapKeys()
+	result := make([]string, 0, len(keys))
 
 	longest := 0
-	for i, key := range v.MapKeys() {
+	for _, key := range keys {
 		value := v.MapIndex(key)
-		result[i] = fmt.Sprintf("%s: %s", formatValue(key, indentation+1, false, visited), formatValue(value, indentation+1, false, visited))
-		if len(result[i]) > longest {
-			longest = len(result[i])
+		entry := fmt.Sprintf("%s: %s", formatValue(key, indentation+1, false, visited), formatValue(value, indentation+1, false, visited))
+		result = append(result, entry)
+		if len(entry) > longest {
+			longest = len(entry)
 		}
 	}
 
