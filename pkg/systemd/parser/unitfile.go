@@ -811,7 +811,7 @@ func (f *UnitFile) LookupAllStrv(groupName string, key string) []string {
 	for _, value := range values {
 		res, _ = splitStringAppend(res, value, WhitespaceSeparators, SplitRetainEscape|SplitUnquote)
 	}
-	return res
+	return slices.DeleteFunc(res, func(word string) bool { return word == "" })
 }
 
 // Look up every instance of the named key in the group, and for each, split space
@@ -859,6 +859,9 @@ func (f *UnitFile) LookupAllKeyVal(groupName string, key string) (map[string]*st
 			continue
 		}
 		for _, assign := range assigns {
+			if assign == "" {
+				continue
+			}
 			key, value, found := strings.Cut(assign, "=")
 			if found {
 				res[key] = &value
