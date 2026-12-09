@@ -15,3 +15,6 @@ CI:
   - changed-files:
     - any-glob-to-any-file: .github/**
     - any-glob-to-any-file: hack/ci/**
+kind/design-doc:
+  - changed-files:
+    - any-glob-to-any-file: contrib/design-docs/**
