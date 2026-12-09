@@ -13,16 +13,21 @@ import (
 	"golang.org/x/tools/go/ast/inspector"
 )
 
-const (
-	// ginkgoImportPath is the well-known ginkgo import path
-	ginkgoImportPath = "github.com/onsi/ginkgo/v2"
-)
+const ginkgoImportPath = "github.com/onsi/ginkgo/v2"
+
+var errMissingGinkgoImport = fmt.Errorf("file does not import %q", ginkgoImportPath)
 
 // FromASTFile returns an outline for a Ginkgo test source file
 func FromASTFile(fset *token.FileSet, src *ast.File) (*outline, error) {
-	ginkgoPackageName := packageNameForImport(src, ginkgoImportPath)
-	if ginkgoPackageName == nil {
-		return nil, fmt.Errorf("file does not import %q", ginkgoImportPath)
+	if !importsGinkgoModule(src) {
+		return nil, errMissingGinkgoImport
+	}
+	// A file that imports only other packages of the Ginkgo module (internal helpers,
+	// say) has an empty outline rather than an error: editor integrations ask for the
+	// outline of arbitrary test files, and such a file is a valid one with no specs.
+	dsl := newDSLReferences(src)
+	if !dsl.importsDSL() {
+		return &outline{[]*ginkgoNode{}}, nil
 	}
 
 	root := ginkgoNode{}
@@ -37,7 +42,7 @@ func FromASTFile(fset *token.FileSet, src *ast.File) (*outline, error) {
 				// ast.CallExpr, this should never happen
 				panic(fmt.Errorf("node starting at %d, ending at %d is not an *ast.CallExpr", node.Pos(), node.End()))
 			}
-			gn, ok := ginkgoNodeFromCallExpr(fset, ce, ginkgoPackageName)
+			gn, ok := ginkgoNodeFromCallExpr(fset, ce, dsl)
 			if !ok {
 				// Node is not a Ginkgo spec or container, continue
 				return true
@@ -135,14 +140,27 @@ func (o *outline) StringIndent(width int) string {
 // the runtime behavior where each Entry generates a container with the specs
 // defined in the DescribeTableSubtree body.
 func expandSubtree(gn *ginkgoNode) {
-	if !strings.Contains(gn.Name, "DescribeTableSubtree") {
+	if !gn.isTableSubtree() {
 		return
 	}
 	subNodes, entries := splitSubtreeSubnodes(gn.Nodes)
 	gn.Nodes = entries
 	for _, entry := range entries {
-		entry.Nodes = subNodes
+		entry.Nodes = copyOutlineNodes(subNodes)
 	}
+}
+
+func copyOutlineNodes(nodes []*ginkgoNode) []*ginkgoNode {
+	if len(nodes) == 0 {
+		return nodes
+	}
+	copies := make([]*ginkgoNode, len(nodes))
+	for i, node := range nodes {
+		cloned := *node
+		cloned.Nodes = copyOutlineNodes(node.Nodes)
+		copies[i] = &cloned
+	}
+	return copies
 }
 
 // splitSubtreeSubnodes splits the child nodes of a DescribeTableSubtree into

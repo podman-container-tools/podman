@@ -26,6 +26,9 @@ type GinkgoFlag struct {
 
 	ExportAs     string
 	AlwaysExport bool
+
+	// hidden flags are accepted but not listed in usage or completion
+	hidden bool
 }
 
 type GinkgoFlags []GinkgoFlag
@@ -223,7 +226,7 @@ func (f GinkgoFlagSet) Completion(arg string) map[string]string {
 	}
 	result := make(map[string]string, len(f.flags))
 	for _, flag := range f.flags {
-		if flag.Name != "" && strings.HasPrefix(flag.Name, prefix) {
+		if flag.Name != "" && !flag.hidden && strings.HasPrefix(flag.Name, prefix) {
 			result[dash+flag.Name] = flag.Usage
 		}
 	}
@@ -293,7 +296,7 @@ func (f GinkgoFlagSet) Usage() string {
 		managedFlags[flag.Name] = true
 		managedFlags[flag.DeprecatedName] = true
 
-		if flag.Name == "" {
+		if flag.Name == "" || flag.hidden {
 			continue
 		}
 

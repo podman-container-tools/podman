@@ -122,8 +122,18 @@ func NewCodeLocationWithStackTrace(skip int) CodeLocation {
 	return cl
 }
 
+var ginkgoFrameRE = regexp.MustCompile(`^(created by )?(.*/vendor/)?github\.com/onsi/ginkgo/v2[./_]`)
+
+// IsGinkgoFunction reports whether function, a function line of a stack trace (with or without a
+// leading "created by " and its arguments), belongs to one of Ginkgo's own packages.  It goes by the
+// function's package, so it holds wherever Ginkgo's files are: a checkout, the module cache, a vendor
+// directory, or a build with -trimpath.
+func IsGinkgoFunction(function string) bool {
+	return ginkgoFrameRE.MatchString(function)
+}
+
 // PruneStack removes references to functions that are internal to Ginkgo
-// and the Go runtime from a stack string and a certain number of stack entries
+// from a stack string and a certain number of stack entries
 // at the beginning of the stack. The stack string has the format
 // as returned by runtime/debug.Stack. The leading goroutine information is
 // optional and always removed if present. Beware that runtime/debug.Stack
@@ -131,8 +141,7 @@ func NewCodeLocationWithStackTrace(skip int) CodeLocation {
 // entry.
 func PruneStack(fullStackTrace string, skip int) string {
 	stack := strings.Split(fullStackTrace, "\n")
-	// Ensure that the even entries are the method names and the
-	// odd entries the source code information.
+	// Frames are a function line followed by a source code line.
 	if len(stack) > 0 && strings.HasPrefix(stack[0], "goroutine ") {
 		// Ignore "goroutine 29 [running]:" line.
 		stack = stack[1:]
@@ -146,13 +155,20 @@ func PruneStack(fullStackTrace string, skip int) string {
 	if os.Getenv("GINKGO_PRUNE_STACK") == "FALSE" {
 		prunedStack = stack
 	} else {
-		re := regexp.MustCompile(`\/ginkgo\/|\/pkg\/testing\/|\/pkg\/runtime\/`)
-		for i := 0; i < len(stack)/2; i++ {
-			// We filter out based on the source code file name.
-			if !re.MatchString(stack[i*2+1]) {
-				prunedStack = append(prunedStack, stack[i*2])
-				prunedStack = append(prunedStack, stack[i*2+1])
+		if len(stack) > 0 && stack[len(stack)-1] == "" {
+			stack = stack[:len(stack)-1]
+		}
+		// A frame is a function line plus the tab-indented line after it; other lines, such as "...N frames elided...", are kept as they are.
+		for i := 0; i < len(stack); i++ {
+			if strings.HasPrefix(stack[i], "\t") || i+1 >= len(stack) || !strings.HasPrefix(stack[i+1], "\t") {
+				prunedStack = append(prunedStack, stack[i])
+				continue
 			}
+			// Ginkgo's frames are recognized by function name: the checkout directory can have any name and users' own paths can contain "ginkgo".
+			if !IsGinkgoFunction(stack[i]) {
+				prunedStack = append(prunedStack, stack[i], stack[i+1])
+			}
+			i++
 		}
 	}
 	return strings.Join(prunedStack, "\n")

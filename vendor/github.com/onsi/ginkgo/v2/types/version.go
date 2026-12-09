@@ -1,3 +1,3 @@
 package types
 
-const VERSION = "2.35.0"
+const VERSION = "2.36.0"

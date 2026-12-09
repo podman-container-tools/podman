@@ -72,40 +72,40 @@ type ginkgoTestingTProxy struct {
 // basic testing.T support
 
 func (t *ginkgoTestingTProxy) Cleanup(f func()) {
-	t.cleanup(f, internal.Offset(1))
+	t.cleanup(f, internal.Offset(t.offset))
 }
 
 func (t *ginkgoTestingTProxy) Setenv(key, value string) {
 	originalValue, exists := os.LookupEnv(key)
 	if exists {
-		t.cleanup(os.Setenv, key, originalValue, internal.Offset(1))
+		t.cleanup(os.Setenv, key, originalValue, internal.Offset(t.offset))
 	} else {
-		t.cleanup(os.Unsetenv, key, internal.Offset(1))
+		t.cleanup(os.Unsetenv, key, internal.Offset(t.offset))
 	}
 
 	err := os.Setenv(key, value)
 	if err != nil {
-		t.fail(fmt.Sprintf("Failed to set environment variable: %v", err), 1)
+		t.fail(fmt.Sprintf("Failed to set environment variable: %v", err), t.offset)
 	}
 }
 
 func (t *ginkgoTestingTProxy) Chdir(dir string) {
 	currentDir, err := os.Getwd()
 	if err != nil {
-		t.fail(fmt.Sprintf("Failed to get current directory: %v", err), 1)
+		t.fail(fmt.Sprintf("Failed to get current directory: %v", err), t.offset)
 	}
 
-	t.cleanup(os.Chdir, currentDir, internal.Offset(1))
+	t.cleanup(os.Chdir, currentDir, internal.Offset(t.offset))
 
 	err = os.Chdir(dir)
 	if err != nil {
-		t.fail(fmt.Sprintf("Failed to change directory: %v", err), 1)
+		t.fail(fmt.Sprintf("Failed to change directory: %v", err), t.offset)
 	}
 }
 
 func (t *ginkgoTestingTProxy) Context() context.Context {
 	ctx, cancel := context.WithCancel(context.Background())
-	t.cleanup(cancel, internal.Offset(1))
+	t.cleanup(cancel, internal.Offset(t.offset))
 	return ctx
 }
 
@@ -176,10 +176,10 @@ func (t *ginkgoTestingTProxy) Skipped() bool {
 func (t *ginkgoTestingTProxy) TempDir() string {
 	tmpDir, err := os.MkdirTemp("", "ginkgo")
 	if err != nil {
-		t.fail(fmt.Sprintf("Failed to create temporary directory: %v", err), 1)
+		t.fail(fmt.Sprintf("Failed to create temporary directory: %v", err), t.offset)
 		return ""
 	}
-	t.cleanup(os.RemoveAll, tmpDir)
+	t.cleanup(os.RemoveAll, tmpDir, internal.Offset(t.offset))
 
 	return tmpDir
 }
@@ -187,7 +187,7 @@ func (t *ginkgoTestingTProxy) TempDir() string {
 func (t *ginkgoTestingTProxy) ArtifactDir() string {
 	artifactDir, err := os.MkdirTemp("", "ginkgo")
 	if err != nil {
-		t.fail(fmt.Sprintf("Failed to create artifact directory: %v", err), 1)
+		t.fail(fmt.Sprintf("Failed to create artifact directory: %v", err), t.offset)
 		return ""
 	}
 	return artifactDir

@@ -3,7 +3,9 @@ package outline
 import (
 	"go/ast"
 	"go/token"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/onsi/ginkgo/v2/types"
 )
@@ -37,6 +39,10 @@ type ginkgoMetadata struct {
 type ginkgoNode struct {
 	ginkgoMetadata
 	Nodes []*ginkgoNode `json:"nodes"`
+}
+
+func (n *ginkgoNode) isTableSubtree() bool {
+	return strings.Contains(n.Name, "DescribeTableSubtree")
 }
 
 type walkFunc func(n *ginkgoNode)
@@ -104,26 +110,62 @@ func (n *ginkgoNode) BackpropagateUnfocus() {
 
 }
 
-func packageAndIdentNamesFromCallExpr(ce *ast.CallExpr) (string, string, bool) {
-	switch ex := ce.Fun.(type) {
-	case *ast.Ident:
-		return "", ex.Name, true
-	case *ast.SelectorExpr:
-		pkgID, ok := ex.X.(*ast.Ident)
-		if !ok {
-			return "", "", false
-		}
-		// A package identifier is top-level, so Obj must be nil
-		if pkgID.Obj != nil {
-			return "", "", false
-		}
-		if ex.Sel == nil {
-			return "", "", false
-		}
-		return pkgID.Name, ex.Sel.Name, true
-	default:
-		return "", "", false
+// dslReferences describes how a file refers to Ginkgo's DSL.
+type dslReferences struct {
+	// nodePackages and decoratorPackages hold the local names under which the file
+	// imports the packages exporting nodes (containers, specs and setup) and
+	// decorators. A dot import has the empty name.
+	nodePackages      []string
+	decoratorPackages []string
+	// shadowed holds the identifiers that refer to a local declaration.
+	shadowed map[*ast.Ident]struct{}
+}
+
+func newDSLReferences(f *ast.File) *dslReferences {
+	d := &dslReferences{
+		nodePackages:      packageNamesForImports(f, ginkgoImportPath, ginkgoImportPath+"/dsl/core", ginkgoImportPath+"/dsl/table"),
+		decoratorPackages: packageNamesForImports(f, ginkgoImportPath, ginkgoImportPath+"/dsl/decorators"),
 	}
+	if !d.importsDSL() {
+		return d
+	}
+	qualifiers := append(slices.Clone(d.nodePackages), d.decoratorPackages...)
+	d.shadowed = shadowedIdents(f, func(name string) bool {
+		return ast.IsExported(name) || slices.Contains(qualifiers, name)
+	})
+	return d
+}
+
+func (d *dslReferences) importsDSL() bool {
+	return len(d.nodePackages) > 0 || len(d.decoratorPackages) > 0
+}
+
+// resolve returns the name of the identifier expr refers to when that identifier
+// is exported by one of the given packages.
+//
+// A bare identifier is Ginkgo's when one of the packages was dot-imported and no
+// local declaration shadows the name; a package-level declaration cannot, since
+// the compiler rejects it. A qualified identifier is Ginkgo's when its qualifier
+// is the local name of one of the packages and no local declaration shadows the
+// qualifier.
+func (d *dslReferences) resolve(expr ast.Expr, packages []string) (string, bool) {
+	switch ex := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		return ex.Name, slices.Contains(packages, "") && !d.isShadowed(ex)
+	case *ast.SelectorExpr:
+		qualifier, ok := ex.X.(*ast.Ident)
+		if !ok {
+			return "", false
+		}
+		return ex.Sel.Name, slices.Contains(packages, qualifier.Name) && !d.isShadowed(qualifier)
+	default:
+		return "", false
+	}
+}
+
+func (d *dslReferences) isShadowed(id *ast.Ident) bool {
+	_, shadowed := d.shadowed[id]
+	return shadowed
 }
 
 // absoluteOffsetsForNode derives the absolute character offsets of the node start and
@@ -134,8 +176,8 @@ func absoluteOffsetsForNode(fset *token.FileSet, n ast.Node) (start, end int) {
 
 // ginkgoNodeFromCallExpr derives an outline entry from a go AST subtree
 // corresponding to a Ginkgo container or spec.
-func ginkgoNodeFromCallExpr(fset *token.FileSet, ce *ast.CallExpr, ginkgoPackageName *string) (*ginkgoNode, bool) {
-	packageName, identName, ok := packageAndIdentNamesFromCallExpr(ce)
+func ginkgoNodeFromCallExpr(fset *token.FileSet, ce *ast.CallExpr, dsl *dslReferences) (*ginkgoNode, bool) {
+	identName, ok := dsl.resolve(ce.Fun, dsl.nodePackages)
 	if !ok {
 		return nil, false
 	}
@@ -148,47 +190,47 @@ func ginkgoNodeFromCallExpr(fset *token.FileSet, ce *ast.CallExpr, ginkgoPackage
 	case "It", "Specify", "Entry":
 		n.Spec = true
 		n.Text = textOrAltFromCallExpr(ce, undefinedTextAlt)
-		n.Labels = labelFromCallExpr(ce)
-		n.Pending = pendingFromCallExpr(ce)
-		return &n, ginkgoPackageName != nil && *ginkgoPackageName == packageName
+		n.Labels = labelFromCallExpr(ce, dsl)
+		n.Pending = pendingFromCallExpr(ce, dsl)
+		return &n, true
 	case "FIt", "FSpecify", "FEntry":
 		n.Spec = true
 		n.Focused = true
 		n.Text = textOrAltFromCallExpr(ce, undefinedTextAlt)
-		n.Labels = labelFromCallExpr(ce)
-		return &n, ginkgoPackageName != nil && *ginkgoPackageName == packageName
+		n.Labels = labelFromCallExpr(ce, dsl)
+		return &n, true
 	case "PIt", "PSpecify", "XIt", "XSpecify", "PEntry", "XEntry":
 		n.Spec = true
 		n.Pending = true
 		n.Text = textOrAltFromCallExpr(ce, undefinedTextAlt)
-		n.Labels = labelFromCallExpr(ce)
-		return &n, ginkgoPackageName != nil && *ginkgoPackageName == packageName
+		n.Labels = labelFromCallExpr(ce, dsl)
+		return &n, true
 	case "Context", "Describe", "When", "DescribeTable", "DescribeTableSubtree":
 		n.Text = textOrAltFromCallExpr(ce, undefinedTextAlt)
-		n.Labels = labelFromCallExpr(ce)
-		n.Pending = pendingFromCallExpr(ce)
-		return &n, ginkgoPackageName != nil && *ginkgoPackageName == packageName
+		n.Labels = labelFromCallExpr(ce, dsl)
+		n.Pending = pendingFromCallExpr(ce, dsl)
+		return &n, true
 	case "FContext", "FDescribe", "FWhen", "FDescribeTable", "FDescribeTableSubtree":
 		n.Focused = true
 		n.Text = textOrAltFromCallExpr(ce, undefinedTextAlt)
-		n.Labels = labelFromCallExpr(ce)
-		return &n, ginkgoPackageName != nil && *ginkgoPackageName == packageName
+		n.Labels = labelFromCallExpr(ce, dsl)
+		return &n, true
 	case "PContext", "PDescribe", "PWhen", "XContext", "XDescribe", "XWhen", "PDescribeTable", "XDescribeTable", "PDescribeTableSubtree", "XDescribeTableSubtree":
 		n.Pending = true
 		n.Text = textOrAltFromCallExpr(ce, undefinedTextAlt)
-		n.Labels = labelFromCallExpr(ce)
-		return &n, ginkgoPackageName != nil && *ginkgoPackageName == packageName
+		n.Labels = labelFromCallExpr(ce, dsl)
+		return &n, true
 	case "By":
 		n.Text = textOrAltFromCallExpr(ce, undefinedTextAlt)
-		return &n, ginkgoPackageName != nil && *ginkgoPackageName == packageName
+		return &n, true
 	case "AfterEach", "BeforeEach":
-		return &n, ginkgoPackageName != nil && *ginkgoPackageName == packageName
+		return &n, true
 	case "JustAfterEach", "JustBeforeEach":
-		return &n, ginkgoPackageName != nil && *ginkgoPackageName == packageName
+		return &n, true
 	case "AfterSuite", "BeforeSuite":
-		return &n, ginkgoPackageName != nil && *ginkgoPackageName == packageName
+		return &n, true
 	case "SynchronizedAfterSuite", "SynchronizedBeforeSuite":
-		return &n, ginkgoPackageName != nil && *ginkgoPackageName == packageName
+		return &n, true
 	default:
 		return nil, false
 	}
@@ -228,24 +270,15 @@ func textFromCallExpr(ce *ast.CallExpr) (string, bool) {
 	}
 }
 
-func labelFromCallExpr(ce *ast.CallExpr) []string {
-
+func labelFromCallExpr(ce *ast.CallExpr, dsl *dslReferences) []string {
 	labels := []string{}
 	if len(ce.Args) < 2 {
 		return labels
 	}
-
 	for _, arg := range ce.Args[1:] {
-		switch expr := arg.(type) {
-		case *ast.CallExpr:
-			id, ok := expr.Fun.(*ast.Ident)
-			if !ok {
-				// to skip over cases where the expr.Fun. is actually *ast.SelectorExpr
-				continue
-			}
-			if id.Name == "Label" {
-				ls := extractLabels(expr)
-				labels = append(labels, ls...)
+		if call, ok := ast.Unparen(arg).(*ast.CallExpr); ok {
+			if name, ok := dsl.resolve(call.Fun, dsl.decoratorPackages); ok && name == "Label" {
+				labels = append(labels, extractLabels(call)...)
 			}
 		}
 	}
@@ -273,29 +306,17 @@ func extractLabels(expr *ast.CallExpr) []string {
 	return out
 }
 
-func pendingFromCallExpr(ce *ast.CallExpr) bool {
-
-	pending := false
+func pendingFromCallExpr(ce *ast.CallExpr, dsl *dslReferences) bool {
 	if len(ce.Args) < 2 {
-		return pending
+		return false
 	}
-
 	for _, arg := range ce.Args[1:] {
-		switch expr := arg.(type) {
-		case *ast.CallExpr:
-			id, ok := expr.Fun.(*ast.Ident)
-			if !ok {
-				// to skip over cases where the expr.Fun. is actually *ast.SelectorExpr
-				continue
-			}
-			if id.Name == "Pending" {
-				pending = true
-			}
-		case *ast.Ident:
-			if expr.Name == "Pending" {
-				pending = true
-			}
+		if call, ok := ast.Unparen(arg).(*ast.CallExpr); ok {
+			arg = call.Fun
+		}
+		if name, ok := dsl.resolve(arg, dsl.decoratorPackages); ok && name == "Pending" {
+			return true
 		}
 	}
-	return pending
+	return false
 }

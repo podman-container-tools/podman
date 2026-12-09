@@ -167,8 +167,7 @@ func FindSuites(args []string, cliConfig types.CLIConfig, allowPrecompiled bool)
 		suites = suitesInDir(".", cliConfig.Recurse)
 	}
 
-	if cliConfig.SkipPackage != "" {
-		skipFilters := strings.Split(cliConfig.SkipPackage, ",")
+	if skipFilters := SplitSkipPackage(cliConfig.SkipPackage); len(skipFilters) > 0 {
 		for idx := range suites {
 			for _, skipFilter := range skipFilters {
 				if strings.Contains(suites[idx].Path, skipFilter) {
@@ -180,6 +179,18 @@ func FindSuites(args []string, cliConfig types.CLIConfig, allowPrecompiled bool)
 	}
 
 	return suites
+}
+
+// SplitSkipPackage splits a --skip-package value on commas, trimming each entry and dropping empty ones:
+// an empty filter would match every package.
+func SplitSkipPackage(value string) []string {
+	var filters []string
+	for _, entry := range strings.Split(value, ",") {
+		if entry = strings.TrimSpace(entry); entry != "" {
+			filters = append(filters, entry)
+		}
+	}
+	return filters
 }
 
 func precompiledTestSuite(path string) (TestSuite, error) {

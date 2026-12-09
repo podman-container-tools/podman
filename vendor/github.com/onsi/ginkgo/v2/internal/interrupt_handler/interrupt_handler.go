@@ -70,6 +70,7 @@ type InterruptHandler struct {
 	stop              chan any
 	signals           []os.Signal
 	requestAbortCheck chan any
+	stopOnce          sync.Once
 }
 
 func NewInterruptHandler(client parallel_support.Client, signals ...os.Signal) *InterruptHandler {
@@ -89,7 +90,7 @@ func NewInterruptHandler(client parallel_support.Client, signals ...os.Signal) *
 }
 
 func (handler *InterruptHandler) Stop() {
-	close(handler.stop)
+	handler.stopOnce.Do(func() { close(handler.stop) })
 }
 
 func (handler *InterruptHandler) registerForInterrupts() {
