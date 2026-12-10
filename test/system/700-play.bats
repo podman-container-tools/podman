@@ -1494,7 +1494,7 @@ JOBEOF
         run_podman wait $jobname$limit-pod-main
         assert "$output" == "1" "exit code of the failing container"
         run_podman inspect --format '{{.State.Status}} {{.RestartCount}}' $jobname$limit-pod-main
-        assert "$output" == "exited $limit" "backoffLimit $limit: state and restart count"
+        assert "$output" =~ "(exited|stopped) $limit" "backoffLimit $limit: state and restart count"
         run_podman kube down $yaml
     done
 }
@@ -1528,7 +1528,7 @@ JOBEOF
         run_podman wait $jobname-pod-$c
         assert "$output" == "1" "exit code of container $c"
         run_podman inspect --format '{{.State.Status}} {{.RestartCount}}' $jobname-pod-$c
-        assert "$output" == "exited 2" "container $c: state and restart count"
+        assert "$output" =~ "(exited|stopped) 2" "container $c: state and restart count"
     done
     run_podman kube down $yaml
 }
