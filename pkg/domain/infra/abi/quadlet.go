@@ -695,11 +695,13 @@ func (ic *ContainerEngine) QuadletRemove(ctx context.Context, quadlets []string,
 
 		// delete an application
 		if len(applications[applicationName]) == 0 {
-			return nil, fmt.Errorf("no such application %q", applicationName)
+			report.Errors[quadlet] = fmt.Errorf("quadlet %q belongs to application %q which does not exist", quadlet, applicationName)
+			continue
 		}
 
 		if !options.Recursive {
-			return nil, fmt.Errorf("refusing to remove application %q: recursive option is not set", applicationName)
+			report.Errors[quadlet] = fmt.Errorf("refusing to remove application %q: recursive option is not set", applicationName)
+			continue
 		}
 
 		removeFailed := false

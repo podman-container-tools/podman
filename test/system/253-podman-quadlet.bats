@@ -246,7 +246,7 @@ EOF
 
 @test "quadlet verb - install multiple files from directory and remove by app name" {
     # Create a directory for multiple quadlet files
-    local app_name="test-app-$(safe_name)"
+    local app_name="test-app-$(safename)"
     local quadlet_dir="$PODMAN_TMPDIR/$app_name"
     mkdir -p $quadlet_dir
 
@@ -325,7 +325,7 @@ EOF
 
 @test "quadlet verb - install multiple files from directory and remove by file" {
     # Create a directory for multiple quadlet files
-    local app_name="test-app-$(safe_name)"
+    local app_name="test-app-$(safename)"
     local quadlet_dir="$PODMAN_TMPDIR/$app_name"
     mkdir -p $quadlet_dir
 
@@ -418,7 +418,7 @@ EOF
 @test "quadlet verb - install from URL" {
     # Create a directory for multiple quadlet files
     echo READY > $PODMAN_TMPDIR/ready
-    local quadlet_dir="$PODMAN_TMPDIR/quadlet_diri_$(safe_name)"
+    local quadlet_dir="$PODMAN_TMPDIR/quadlet_diri_$(safename)"
     mkdir -p $quadlet_dir
 
     cat > $quadlet_dir/basic.container <<EOF
@@ -813,7 +813,7 @@ Exec=sh -c "echo STARTED STANDALONE; trap 'exit' SIGTERM; while :; do sleep 0.1;
 EOF
 
     # An application made of two quadlets
-    local app_name="rm-all-app-$(safe_name)"
+    local app_name="rm-all-app-$(safename)"
     local app_dir="$PODMAN_TMPDIR/$app_name"
     mkdir -p $app_dir
     cat > $app_dir/one.container <<EOF
