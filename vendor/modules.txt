@@ -467,9 +467,10 @@ github.com/moby/sys/capability
 # github.com/moby/sys/devices v0.1.1
 ## explicit; go 1.24
 github.com/moby/sys/devices
-# github.com/moby/sys/mountinfo v0.7.4
-## explicit; go 1.18
+# github.com/moby/sys/mountinfo v0.8.0
+## explicit; go 1.24
 github.com/moby/sys/mountinfo
+github.com/moby/sys/mountinfo/internal/sys
 # github.com/moby/sys/sequential v0.7.0
 ## explicit; go 1.24.0
 github.com/moby/sys/sequential

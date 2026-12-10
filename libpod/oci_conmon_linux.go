@@ -10,9 +10,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
-	"sync"
 
+	"github.com/moby/sys/mountinfo"
 	runcconfig "github.com/opencontainers/cgroups"
 	devices "github.com/opencontainers/cgroups/devices/config"
 	spec "github.com/opencontainers/runtime-spec/specs-go"
@@ -20,7 +19,6 @@ import (
 	"github.com/sirupsen/logrus"
 	"go.podman.io/common/pkg/cgroups"
 	"go.podman.io/podman/v6/pkg/errorhandling"
-	pmount "go.podman.io/storage/pkg/mount"
 	"golang.org/x/sys/unix"
 )
 
@@ -59,38 +57,15 @@ func (r *ConmonOCIRuntime) createRootlessContainer(ctr *Container, restoreOption
 				}
 			}()
 
-			getMounts := sync.OnceValues(pmount.GetMounts)
-
 			// bind mount the containers' mount path to the path where the OCI runtime expects it to be
 			// if the container is already mounted at the expected path, do not cover the mountpoint.
 			if filepath.Clean(ctr.state.Mountpoint.PathWithoutProtection()) != filepath.Clean(rootPath.PathWithoutProtection()) {
-				mounts, err := getMounts()
+				m, err := mountinfo.MountOf(filepath.Dir(rootPath.PathWithoutProtection()))
 				if err != nil {
-					return 0, err
+					return 0, fmt.Errorf("cannot find mountpoint for the root path: %w", err)
 				}
-
-				byMountpoint := make(map[string]*pmount.Info)
-				for _, m := range mounts {
-					byMountpoint[m.Mountpoint] = m
-				}
-				isShared := false
-				var parentMount string
-				for dir := filepath.Dir(rootPath.PathWithoutProtection()); ; dir = filepath.Dir(dir) {
-					if m, found := byMountpoint[dir]; found {
-						parentMount = dir
-						for o := range strings.SplitSeq(m.Optional, ",") {
-							opt := strings.Split(o, ":")
-							if opt[0] == "shared" {
-								isShared = true
-								break
-							}
-						}
-						break
-					}
-					if dir == "/" {
-						return 0, fmt.Errorf("cannot find mountpoint for the root path")
-					}
-				}
+				parentMount := m.Mountpoint
+				_, isShared := m.PeerGroup()
 
 				// do not propagate the bind mount on the parent mount namespace
 				if err := unix.Mount("", parentMount, "", unix.MS_SLAVE, ""); err != nil {
@@ -116,14 +91,11 @@ func (r *ConmonOCIRuntime) createRootlessContainer(ctr *Container, restoreOption
 				if err != nil {
 					return 0, fmt.Errorf("cannot make /sys slave: %w", err)
 				}
-				mounts, err := getMounts()
+				mounts, err := mountinfo.Submounts("/sys/kernel")
 				if err != nil {
 					return 0, err
 				}
 				for _, m := range mounts {
-					if !strings.HasPrefix(m.Mountpoint, "/sys/kernel") {
-						continue
-					}
 					err = unix.Unmount(m.Mountpoint, 0)
 					if err != nil && !errors.Is(err, fs.ErrNotExist) {
 						return 0, fmt.Errorf("cannot unmount %s: %w", m.Mountpoint, err)
