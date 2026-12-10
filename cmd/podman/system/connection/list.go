@@ -48,7 +48,7 @@ func init() {
 	initFlags := func(cmd *cobra.Command) {
 		cmd.Flags().StringP("format", "f", "", "Custom Go template for printing connections")
 		_ = cmd.RegisterFlagCompletionFunc("format", common.AutocompleteFormat(&config.Connection{}))
-		cmd.Flags().BoolP("quiet", "q", false, "Custom Go template for printing connections")
+		cmd.Flags().BoolP("quiet", "q", false, "Only show connection names")
 	}
 
 	registry.Commands = append(registry.Commands, registry.CliCommand{
