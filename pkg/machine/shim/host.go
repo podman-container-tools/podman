@@ -530,7 +530,7 @@ func Start(mc *vmconfigs.MachineConfig, mp vmconfigs.VMProvider, opts machine.St
 		//   - defer mcunlock()
 		//   - defer callbackFuncs.CleanIfErr()
 		var mcUnlockOnce sync.Once
-		mcunlock := func() error { //nolint: unparam
+		mcunlock := func() error {
 			mcUnlockOnce.Do(func() {
 				logrus.Debug("unlocking machine config")
 				mc.Unlock()
@@ -595,7 +595,7 @@ func startLocked(mc *vmconfigs.MachineConfig, mp vmconfigs.VMProvider, dirs *mac
 		//   - defer startLockUnlock()
 		//   - defer callbackFuncs.CleanIfErr()
 		var startLockOnce sync.Once
-		startLockUnlock := func() error { //nolint: unparam
+		startLockUnlock := func() error {
 			startLockOnce.Do(startLock.Unlock)
 			return nil
 		}

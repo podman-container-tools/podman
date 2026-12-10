@@ -189,11 +189,13 @@ func errorBlobMiddleware(status int, code, message string) blobMiddleware {
 			if code != "" {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(status)
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"errors": []map[string]string{
+				if err := json.NewEncoder(w).Encode(map[string][]map[string]string{
+					"errors": {
 						{"code": code, "message": message},
 					},
-				})
+				}); err != nil {
+					return
+				}
 			} else {
 				w.WriteHeader(status)
 			}
