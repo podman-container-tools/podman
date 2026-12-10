@@ -233,3 +233,66 @@ EOF
 
     run_podman volume rm $volname
 }
+
+function _rootless_netns_refcount() {
+    cat "$1" 2>/dev/null || echo "gone"
+}
+
+# Wait until the ref-count file contains the expected value.
+function _wait_rootless_netns_refcount() {
+    local file=$1
+    local want=$2
+    local tries=20
+    while [[ $tries -gt 0 ]]; do
+        if [[ "$(_rootless_netns_refcount "$file")" == "$want" ]]; then
+            return 0
+        fi
+        sleep 0.5
+        tries=$((tries - 1))
+    done
+    die "rootless netns ref-count: expected $want, got $(_rootless_netns_refcount "$file")"
+}
+
+# CANNOT BE PARALLELIZED: checks the ref-count of the shared rootless netns
+@test "podman rootless netns survives SIGKILL of the userns container that created it" {
+    # https://github.com/containers/podman/issues/30454
+    skip_if_not_rootless
+    skip_if_remote "rootless netns is local to the podman process"
+
+    local netname="net-$(safename)"
+    local creator="creator-$(safename)"
+    local sibling="sibling-$(safename)"
+
+    run_podman info --format '{{.Store.RunRoot}}'
+    local refcount_file="$output/networks/rootless-netns/ref-count"
+
+    local base=0
+    if [[ -e $refcount_file ]]; then
+        base=$(< "$refcount_file")
+    fi
+
+    run_podman network create $netname
+
+    # The current user is not mapped in the userns of these containers,
+    # conmon is started in an intermediate mount namespace.
+    run_podman run -d --name $creator --network $netname \
+        --uidmap 0:1:1000 --gidmap 0:1:1000 $IMAGE top
+    run_podman run -d --name $sibling --network $netname \
+        --uidmap 0:1:1000 --gidmap 0:1:1000 $IMAGE top
+    _wait_rootless_netns_refcount "$refcount_file" $((base + 2))
+
+    run_podman inspect --format '{{.State.Pid}}' $creator
+    kill -9 $output
+
+    # The cleanup process started by conmon must only drop its own reference.
+    _wait_rootless_netns_refcount "$refcount_file" $((base + 1))
+
+    run_podman container inspect --format '{{.State.Running}}' $sibling
+    assert "$output" == "true" "sibling container is still running"
+
+    run_podman stop -t 0 $sibling
+    assert "$output" == "$sibling" "stopping the sibling works without network errors"
+
+    run_podman rm -f -t 0 $creator $sibling
+    run_podman network rm -f $netname
+}

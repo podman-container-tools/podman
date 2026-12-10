@@ -20,6 +20,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"go.podman.io/common/pkg/cgroups"
 	"go.podman.io/podman/v6/pkg/errorhandling"
+	"go.podman.io/podman/v6/pkg/rootless"
 	pmount "go.podman.io/storage/pkg/mount"
 	"golang.org/x/sys/unix"
 )
@@ -44,6 +45,17 @@ func (r *ConmonOCIRuntime) createRootlessContainer(ctr *Container, restoreOption
 				return 0, err
 			}
 
+			// The rootless netns is mounted in the parent mount namespace, possibly after
+			// conmon was started.  It must be visible to conmon and to the exit command it
+			// spawns, so make the mount it is created on shared.
+			var runRootMount string
+			if rootless.IsRootless() {
+				runRootMount, err = shareRunRootMount(ctr.runtime.storageConfig.RunRoot)
+				if err != nil {
+					return 0, err
+				}
+			}
+
 			// create a new mountns on the current thread
 			if err = unix.Unshare(unix.CLONE_NEWNS); err != nil {
 				return 0, err
@@ -58,6 +70,13 @@ func (r *ConmonOCIRuntime) createRootlessContainer(ctr *Container, restoreOption
 					logrus.Errorf("Unable to reset the previous mount namespace: %q", err)
 				}
 			}()
+
+			if runRootMount != "" {
+				// receive the mounts done in the parent, but do not propagate ours back
+				if err := unix.Mount("", runRootMount, "", unix.MS_SLAVE, ""); err != nil {
+					return 0, fmt.Errorf("failed to make %s slave: %w", runRootMount, err)
+				}
+			}
 
 			getMounts := sync.OnceValues(pmount.GetMounts)
 
@@ -139,6 +158,35 @@ func (r *ConmonOCIRuntime) createRootlessContainer(ctr *Container, restoreOption
 	}()
 	res := <-ch
 	return res.restoreDuration, res.err
+}
+
+// shareRunRootMount makes the mount that contains the given path shared and
+// returns its mount point.  Mounts created below it afterwards are propagated
+// to the mount namespaces cloned from the current one.
+func shareRunRootMount(path string) (string, error) {
+	path, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	mounts, err := pmount.GetMounts()
+	if err != nil {
+		return "", err
+	}
+	byMountpoint := make(map[string]struct{}, len(mounts))
+	for _, m := range mounts {
+		byMountpoint[m.Mountpoint] = struct{}{}
+	}
+	for dir := path; ; dir = filepath.Dir(dir) {
+		if _, found := byMountpoint[dir]; found {
+			if err := unix.Mount("", dir, "", unix.MS_SHARED, ""); err != nil {
+				return "", fmt.Errorf("failed to make %s shared: %w", dir, err)
+			}
+			return dir, nil
+		}
+		if dir == "/" {
+			return "", fmt.Errorf("cannot find mountpoint for %s", path)
+		}
+	}
 }
 
 // Run the closure with the container's socket label set
