@@ -81,6 +81,14 @@ type VMProvider interface { //nolint:interfacebloat
 	GetRosetta(mc *MachineConfig) (bool, error)
 }
 
+// APIForwardingRecoverer is an optional interface implemented by providers
+// that can restart a running machine's host API forwarding process when it
+// has exited unexpectedly (for example, when an upgrade replaced the
+// forwarding binary while the VM kept running).
+type APIForwardingRecoverer interface {
+	RecoverAPIForwarding(mc *MachineConfig) error
+}
+
 // HostUser describes the host user
 type HostUser struct {
 	// Whether this machine should run in a rootful or rootless manner
