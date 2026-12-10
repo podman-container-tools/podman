@@ -1031,6 +1031,11 @@ components:
                   description: |-
                     Name of the logging driver used for the container or "none"
                     if logging is disabled.
+
+                    The logging drivers that are available depend on the platform
+                    and on how the daemon was built. The `Plugins.Log` field of
+                    the [`/info`](#operation/SystemInfo) response lists the
+                    logging drivers that are available.
                   type: "string"
                   enum:
                     - "local"
@@ -5347,6 +5352,14 @@ components:
           format: "dateTime"
         Spec:
           $ref: "#/components/schemas/ServiceSpec"
+        PreviousSpec:
+          description: |
+            The spec the service had before its most recent update.
+            This is the spec that is restored when rolling back the service
+            (see the `rollback` parameter of `POST /services/{id}/update`).
+
+            This field is omitted if the service has not been updated.
+          $ref: "#/components/schemas/ServiceSpec"
         Endpoint:
           type: "object"
           properties:
@@ -5375,6 +5388,9 @@ components:
                 - "updating"
                 - "paused"
                 - "completed"
+                - "rollback_started"
+                - "rollback_paused"
+                - "rollback_completed"
             StartedAt:
               type: "string"
               format: "dateTime"
@@ -6746,15 +6762,14 @@ components:
           items:
             type: "string"
           example:
-            Titles:
-              - "UID"
-              - "PID"
-              - "PPID"
-              - "C"
-              - "STIME"
-              - "TTY"
-              - "TIME"
-              - "CMD"
+            - "UID"
+            - "PID"
+            - "PPID"
+            - "C"
+            - "STIME"
+            - "TTY"
+            - "TIME"
+            - "CMD"
         Processes:
           description: |-
             Each process running in the container, where each process
@@ -6765,25 +6780,24 @@ components:
             items:
               type: "string"
           example:
-            Processes:
-              -
-                - "root"
-                - "13642"
-                - "882"
-                - "0"
-                - "17:03"
-                - "pts/0"
-                - "00:00:00"
-                - "/bin/bash"
-              -
-                - "root"
-                - "13735"
-                - "13642"
-                - "0"
-                - "17:06"
-                - "pts/0"
-                - "00:00:00"
-                - "sleep 10"
+            -
+              - "root"
+              - "13642"
+              - "882"
+              - "0"
+              - "17:03"
+              - "pts/0"
+              - "00:00:00"
+              - "/bin/bash"
+            -
+              - "root"
+              - "13735"
+              - "13642"
+              - "0"
+              - "17:06"
+              - "pts/0"
+              - "00:00:00"
+              - "sleep 10"
 
     ContainerWaitResponse:
       description: "OK response to ContainerWait operation"
@@ -7484,7 +7498,11 @@ components:
             type: "string"
           example: ["img-authz-plugin", "hbm"]
         Log:
-          description: "Names of available logging-drivers, and logging-driver plugins."
+          description: |
+            Names of available logging-drivers, and logging-driver plugins.
+
+            The list of logging-drivers depends on the platform and on how the
+            daemon was built.
           type: "array"
           items:
             type: "string"
