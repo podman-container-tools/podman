@@ -59,8 +59,8 @@ func SystemPrune(w http.ResponseWriter, r *http.Request) {
 }
 
 func DiskUsage(w http.ResponseWriter, r *http.Request) {
-	// Options are only used by the CLI
-	options := entities.SystemDfOptions{}
+	// Return full per-item details for libpod API callers and remote CLI.
+	options := entities.SystemDfOptions{Verbose: true}
 	runtime := r.Context().Value(api.RuntimeKey).(*libpod.Runtime)
 	ic := abi.ContainerEngine{Libpod: runtime}
 	response, err := ic.SystemDf(r.Context(), options)

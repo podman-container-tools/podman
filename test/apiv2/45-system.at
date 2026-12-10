@@ -8,7 +8,10 @@ t POST 'libpod/system/prune?volumes=true&all=true' params='' 200
 
 ## podman system df
 t GET system/df 200 '{"LayersSize":0,"Images":[],"Containers":[],"Volumes":[],"BuildCache":[]}'
-t GET /v1.52/system/df 200 '{"ImageUsage":{},"ContainerUsage":{},"VolumeUsage":{},"BuildCacheUsage":{}}'
+t GET /v1.52/system/df 200 '{"LayersSize":0,"Images":[],"Containers":[],"Volumes":[],"BuildCache":[],"ImageUsage":{},"ContainerUsage":{},"VolumeUsage":{},"BuildCacheUsage":{}}'
+t GET '/v1.52/system/df?verbose=1' 200 '{"ImageUsage":{},"ContainerUsage":{},"VolumeUsage":{},"BuildCacheUsage":{}}'
+t GET /v1.53/system/df 200 '{"ImageUsage":{},"ContainerUsage":{},"VolumeUsage":{},"BuildCacheUsage":{}}'
+t GET /system/df 200 '{"ImageUsage":{},"ContainerUsage":{},"VolumeUsage":{},"BuildCacheUsage":{}}'
 t GET libpod/system/df 200 '{"ImagesSize":0,"Images":[],"Containers":[],"Volumes":[]}'
 
 # Create volume. We expect df to report this volume next invocation of system/df
@@ -41,6 +44,21 @@ cid=$(jq -r '.Id' <<<"$output")
 # Verify image takes size
 t GET system/df 200 '.LayersSize=12180391'
 t GET libpod/system/df 200 '.ImagesSize=12180391'
+
+# API v1.52 returns legacy + usage without verbose, and usage + Items with verbose=1; v1.53+/unversioned drop legacy
+t GET /v1.52/system/df 200 \
+    .LayersSize=12180391 '.Images|length=1' \
+    .ImageUsage.TotalSize=12180391 .ImageUsage.TotalCount=1 .ImageUsage.ActiveCount=1 '.ImageUsage|has("Items")=false' \
+    .ContainerUsage.TotalCount=1 '.ContainerUsage|has("Items")=false' \
+    .VolumeUsage.TotalCount=1 .VolumeUsage.ActiveCount=1 '.VolumeUsage|has("Items")=false'
+t GET '/v1.52/system/df?verbose=1' 200 \
+    'has("LayersSize")=false' '.ImageUsage.Items|length=1' '.ContainerUsage.Items|length=1' '.VolumeUsage.Items|length=1'
+t GET /v1.53/system/df 200 \
+    'has("LayersSize")=false' .ImageUsage.TotalCount=1 '.ImageUsage|has("Items")=false'
+t GET '/v1.53/system/df?verbose=1' 200 \
+    'has("LayersSize")=false' '.ImageUsage.Items|length=1' '.ContainerUsage.Items|length=1' '.VolumeUsage.Items|length=1'
+t GET /system/df 200 'has("LayersSize")=false' '.ImageUsage|has("Items")=false'
+t GET '/system/df?verbose=1' 200 'has("LayersSize")=false' '.ImageUsage.Items|length=1'
 
 # VirtualSize was computed (somehow) in v1.43 so we need to
 # build an image to test that the value is returned
