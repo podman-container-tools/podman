@@ -5,13 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	metadata "github.com/checkpoint-restore/checkpointctl/lib"
 	"github.com/checkpoint-restore/go-criu/v8/stats"
 	"github.com/opencontainers/selinux/go-selinux/label"
+	"github.com/sirupsen/logrus"
 	"go.podman.io/podman/v6/internal/protectedroot"
 	"go.podman.io/storage/pkg/archive"
 	"go.podman.io/storage/pkg/chrootarchive"
@@ -135,25 +138,40 @@ func CRCreateRootFsDiffTar(changes *[]archive.Change, mountPoint protectedroot.P
 
 	var rootfsIncludeFiles []string
 	var deletedFiles []string
+	var root *os.Root
 
 	rootfsDiffPath := filepath.Join(destination, metadata.RootFsDiffTar)
 
-	for _, file := range *changes {
-		if file.Kind == archive.ChangeAdd {
-			rootfsIncludeFiles = append(rootfsIncludeFiles, file.Path)
-			continue
-		}
-		if file.Kind == archive.ChangeDelete {
-			deletedFiles = append(deletedFiles, file.Path)
-			continue
-		}
-		fileName, err := os.Stat(file.Path)
-		if err != nil {
-			continue
-		}
-		if !fileName.IsDir() && file.Kind == archive.ChangeModify {
-			rootfsIncludeFiles = append(rootfsIncludeFiles, file.Path)
-			continue
+	for _, change := range *changes {
+		switch change.Kind {
+		case archive.ChangeAdd:
+			rootfsIncludeFiles = append(rootfsIncludeFiles, change.Path)
+		case archive.ChangeDelete:
+			deletedFiles = append(deletedFiles, change.Path)
+		case archive.ChangeModify:
+			if root == nil {
+				root, err = mountPoint.OpenOSRoot()
+				if err != nil {
+					return nil, fmt.Errorf("opening container mountpoint %q: %w", mountPoint, err)
+				}
+				defer root.Close()
+			}
+			// Trim the leading slash so that os.Root does not refuse it.
+			fileName := strings.TrimPrefix(change.Path, "/")
+			info, err := root.Lstat(fileName)
+			if err != nil {
+				// The container might still be running (for example if the
+				// cgroup could not be frozen), so a file listed as modified
+				// can be deleted before we stat it. Skip it in that case.
+				if errors.Is(err, fs.ErrNotExist) {
+					logrus.Warnf("Skipping modified file %q in mountpoint %q as it no longer exists: %v", change.Path, mountPoint, err)
+					continue
+				}
+				return nil, fmt.Errorf("failed to stat file %q in mountpoint %q: %w", change.Path, mountPoint, err)
+			}
+			if !info.IsDir() {
+				rootfsIncludeFiles = append(rootfsIncludeFiles, change.Path)
+			}
 		}
 	}
 

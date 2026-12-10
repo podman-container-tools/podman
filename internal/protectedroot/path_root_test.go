@@ -79,6 +79,11 @@ func TestJoinPanicsOnUninitializedValue(t *testing.T) {
 	assert.Panics(t, func() { _, _ = pr.Join("a") })
 }
 
+func TestOpenOSRootPanicsOnUninitializedValue(t *testing.T) {
+	var pr PathRoot
+	assert.Panics(t, func() { _, _ = pr.OpenOSRoot() })
+}
+
 func TestPathWithoutProtection(t *testing.T) {
 	path := "/var/lib/containers/storage/overlay/abc/merged"
 	pr, err := NewPathRoot(path)
