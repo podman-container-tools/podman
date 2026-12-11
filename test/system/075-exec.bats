@@ -59,6 +59,9 @@ load helpers
 
     for i in {1..3}; do
         run_podman exec $cid /bin/true
+        run_podman exec --no-session $cid /bin/true
+        run_podman exec -t --no-session $cid /bin/true
+        run_podman 127 exec --no-session $cid /no/such/command
     done
 
     is "$(find_exec_pid_files)" "" "there isn't any exec pid hash file leak"
@@ -77,22 +80,36 @@ load helpers
     run_podman run -d $IMAGE top
     cid="$output"
 
-    echo_string=$(random_string 20)
-    run_podman exec -i $cid cat < <(echo $echo_string)
-    is "$output" "$echo_string" "output read back from 'exec cat'"
-
     # #5046 - large file content gets lost via exec
     # Generate a large file with random content; get a hash of its content
     local bigfile=${PODMAN_TMPDIR}/bigfile
     dd if=/dev/urandom of=$bigfile bs=1024 count=1500
     expect=$(sha512sum $bigfile | awk '{print $1}')
-    # Transfer it to container, via exec, make sure correct #bytes are sent
-    run_podman exec -i $cid dd of=/tmp/bigfile bs=512 <$bigfile
-    is "${lines[0]}" "3000+0 records in"  "dd: number of records in"
-    is "${lines[1]}" "3000+0 records out" "dd: number of records out"
-    # Verify sha. '% *' strips off the path, keeping only the SHA
-    run_podman exec $cid sha512sum /tmp/bigfile
-    is "${output% *}" "$expect " "SHA of file in container"
+
+    local exec_modes=("")
+    if ! is_remote; then
+        exec_modes+=("--no-session")
+    fi
+    for mode in "${exec_modes[@]}"; do
+        echo_string=$(random_string 20)
+        run_podman exec -i $mode $cid cat < <(echo $echo_string)
+        is "$output" "$echo_string" "output read back from 'exec $mode cat'"
+
+        # Transfer it to container, via exec, make sure correct #bytes are sent
+        run_podman exec -i $mode $cid dd of=/tmp/bigfile bs=512 <$bigfile
+        is "${lines[0]}" "3000+0 records in"  "dd $mode: number of records in"
+        is "${lines[1]}" "3000+0 records out" "dd $mode: number of records out"
+        # Verify sha. '% *' strips off the path, keeping only the SHA
+        run_podman exec $cid sha512sum /tmp/bigfile
+        is "${output% *}" "$expect " "SHA of file in container ($mode)"
+        run_podman exec $cid rm /tmp/bigfile
+    done
+
+    # Without -i, STDIN is not attached
+    if ! is_remote; then
+        run_podman exec --no-session $cid cat < <(echo $echo_string)
+        is "$output" "" "exec --no-session without -i does not read STDIN"
+    fi
 
     # Clean up
     run_podman rm -f -t0 $cid
@@ -184,7 +201,13 @@ load helpers
             cname="c-${run_opt_t}-${run_term_env}-$(safename)"
             run_podman run -d $run_opt_t $run_opt_env --name $cname $IMAGE top
 
+            local exec_modes=("")
+            if ! is_remote; then
+                exec_modes+=("--no-session")
+            fi
+
             # Inner loops: different variations on EXEC
+            for exec_mode in "${exec_modes[@]}"; do
             for exec_opt_t in "" "-t"; do
                 for exec_term_env in "" "explicit_EXEC_term"; do
                     # What to expect.
@@ -204,10 +227,11 @@ load helpers
                         exec_opt_env="--env=TERM=$exec_term_env"
                     fi
 
-                    local desc="run $run_opt_t $run_opt_env, exec $exec_opt_t $exec_opt_env"
-                    TERM=exec-term run_podman exec $exec_opt_t $exec_opt_env $cname sh -c 'echo -n $TERM'
+                    local desc="run $run_opt_t $run_opt_env, exec $exec_mode $exec_opt_t $exec_opt_env"
+                    TERM=exec-term run_podman exec $exec_mode $exec_opt_t $exec_opt_env $cname sh -c 'echo -n $TERM'
                     assert "$output" = "$expected" "$desc"
                 done
+            done
             done
 
             run_podman rm -f -t0 $cname
@@ -231,6 +255,39 @@ load helpers
     run_podman rm -f -t0 $cid
 }
 
+# bats test_tags=ci:parallel
+@test "podman exec --no-session" {
+    skip_if_remote "--no-session is not supported over remote"
+
+    run_podman run -d $IMAGE top
+    cid="$output"
+
+    run_podman 3 exec --no-session $cid sh -c 'echo out; echo err >&2; exit 3'
+    assert "$output" = $'out\nerr' "output and exit code from exec --no-session"
+
+    # The command's own errors must not be mistaken for runtime errors (127)
+    run_podman 1 exec --no-session $cid cat /no/such/file
+    assert "$output" =~ "No such file or directory" "cat error"
+    assert "$output" !~ "OCI runtime" "command error is not reported as a runtime error"
+
+    # ...but actual runtime launch failures still are
+    run_podman 127 exec --no-session $cid /no/such/command
+    assert "$output" =~ "OCI runtime attempted to invoke a command that was not found"
+    run_podman 127 exec -t --no-session $cid /no/such/command
+    assert "$output" =~ "OCI runtime attempted to invoke a command that was not found"
+
+    run_podman 4 exec -t --no-session $cid sh -c 'tty; exit 4'
+    assert "$output" =~ "^/dev/pts/[0-9]+" "exec -t --no-session allocates a TTY"
+
+    run_podman 125 exec --no-session -d $cid true
+    assert "$output" =~ "--no-session cannot be used with --detach or --detach-keys"
+
+    run_podman inspect --format "{{len .ExecIDs}}" $cid
+    assert "$output" = "0" "--no-session creates no exec sessions"
+
+    run_podman rm -f -t0 $cid
+}
+
 # 'exec --preserve-fd' passes a list of additional file descriptors into the container
 # bats test_tags=ci:parallel
 @test "podman exec --preserve-fd" {
@@ -247,11 +304,13 @@ load helpers
     content=$(random_string 20)
     echo "$content" > $PODMAN_TMPDIR/tempfile
 
-    # /proc/self/fd will have 0 1 2, possibly 3 & 4, but no 2-digit fds other than 40
-    run_podman exec --preserve-fd=9,40 $cid sh -c '/bin/ls -C -w999 /proc/self/fd; cat <&9; cat <&40' 9<<<"fd9" 10</dev/null 40<$PODMAN_TMPDIR/tempfile
-    assert "${lines[0]}" !~ [123][0-9] "/proc/self/fd must not contain 10-39"
-    assert "${lines[1]}" = "fd9"       "cat from fd 9"
-    assert "${lines[2]}" = "$content"  "cat from fd 40"
+    for mode in "" "--no-session"; do
+        # /proc/self/fd will have 0 1 2, possibly 3 & 4, but no 2-digit fds other than 40
+        run_podman exec $mode --preserve-fd=9,40 $cid sh -c '/bin/ls -C -w999 /proc/self/fd; cat <&9; cat <&40' 9<<<"fd9" 10</dev/null 40<$PODMAN_TMPDIR/tempfile
+        assert "${lines[0]}" !~ [123][0-9] "$mode: /proc/self/fd must not contain 10-39"
+        assert "${lines[1]}" = "fd9"       "$mode: cat from fd 9"
+        assert "${lines[2]}" = "$content"  "$mode: cat from fd 40"
+    done
 
     run_podman rm -f -t0 $cid
 }

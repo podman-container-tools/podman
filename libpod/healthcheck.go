@@ -3,7 +3,6 @@
 package libpod
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -69,7 +68,6 @@ func (c *Container) runHealthCheck(ctx context.Context, isStartup bool) (define.
 		// there is a start-period we need to honor; we add startPeriod to container start time
 		startPeriodTime := c.state.StartedTime.Add(c.HealthCheckConfig().StartPeriod)
 		c.lock.Unlock()
-		// Do not stay locked here, in healthCheckExec it will lock again.
 
 		if timeStart.Before(startPeriodTime) {
 			// we are still in the start period, flip the inStartPeriod bool
@@ -112,12 +110,10 @@ func (c *Container) runHealthCheck(ctx context.Context, isStartup bool) (define.
 	streams := new(define.AttachStreams)
 	output := &bytes.Buffer{}
 
-	streams.InputStream = bufio.NewReader(os.Stdin)
 	streams.OutputStream = output
 	streams.ErrorStream = output
 	streams.AttachOutput = true
 	streams.AttachError = true
-	streams.AttachInput = true
 
 	logrus.Debugf("executing health check command %s for %s", strings.Join(newCommand, " "), c.ID())
 	hcResult := define.HealthCheckSuccess
