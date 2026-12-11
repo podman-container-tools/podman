@@ -297,6 +297,10 @@ Suppress output information when pulling images
 
 Tears down the pods created by a previous run of `kube play` and recreates the pods. This option is used to keep the existing pods up to date based upon the Kubernetes YAML.
 
+#### **--replace-volumes**
+
+Remove and recreate the volumes linked to PersistentVolumeClaims as part of **--replace**. This option requires the **--replace** option and may result in data loss.
+
 #### **--seccomp-profile-root**=*path*
 
 Directory path for seccomp profiles (default: "/var/lib/kubelet/seccomp"). (This option is not available with the remote Podman client, including Mac and Windows (excluding WSL2) machines)
