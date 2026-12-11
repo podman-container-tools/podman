@@ -200,6 +200,7 @@ type ContainerCreateOptions struct {
 	MemorySwappiness     int64
 	Name                 string `json:"container_name"`
 	NoHealthCheck        bool
+	OCIRuntime           string
 	OOMKillDisable       bool
 	OOMScoreAdj          *int
 	Arch                 string

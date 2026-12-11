@@ -565,7 +565,7 @@ json-file | f
 # run with --runtime should preserve the named runtime
 # bats test_tags=ci:parallel
 @test "podman run : full path to --runtime is preserved" {
-    skip_if_remote "podman-remote does not support --runtime option"
+    skip_if_remote "remote --runtime uses a configured runtime name"
 
     # Get configured runtime
     run_podman info --format '{{.Host.OCIRuntime.Path}}'
@@ -584,6 +584,12 @@ json-file | f
     run_podman wait $cid
     run_podman rm $cid
     rm -f $new_runtime
+}
+
+# bats test_tags=ci:parallel
+@test "podman run rejects an unknown --runtime" {
+    run_podman 125 run --runtime nonexistent-runtime --rm $IMAGE true
+    assert "$output" =~ "OCI runtime .*nonexistent-runtime"
 }
 
 # bats test_tags=ci:parallel

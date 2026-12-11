@@ -374,6 +374,8 @@ container is using it. Implies --rm on the new container. The default is *false*
 
 @@option rootfs
 
+@@option runtime.container
+
 @@option sdnotify
 
 @@option seccomp-policy
