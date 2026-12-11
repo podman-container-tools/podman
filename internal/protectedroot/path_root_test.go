@@ -84,6 +84,112 @@ func TestOpenOSRootPanicsOnUninitializedValue(t *testing.T) {
 	assert.Panics(t, func() { _, _ = pr.OpenOSRoot() })
 }
 
+func TestOpenRacy(t *testing.T) {
+	root := t.TempDir()
+	pr, err := NewPathRoot(root)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "a/b"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "a/b/c"), []byte("contents"), 0o600))
+	expected, err := os.Stat(filepath.Join(root, "a/b/c"))
+	require.NoError(t, err)
+
+	f, err := pr.OpenRacy("a/b/c")
+	require.NoError(t, err)
+	defer f.Close()
+
+	info, err := f.Stat()
+	require.NoError(t, err)
+	assert.True(t, os.SameFile(expected, info))
+}
+
+func TestOpenRacyConfinesLexicalEscape(t *testing.T) {
+	root := t.TempDir()
+	pr, err := NewPathRoot(root)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "etc"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "etc/passwd"), []byte("re-rooted"), 0o600))
+	expected, err := os.Stat(filepath.Join(root, "etc/passwd"))
+	require.NoError(t, err)
+
+	f, err := pr.OpenRacy("../../../../etc/passwd")
+	require.NoError(t, err)
+	defer f.Close()
+
+	info, err := f.Stat()
+	require.NoError(t, err)
+	assert.True(t, os.SameFile(expected, info))
+}
+
+func TestOpenRacyConfinesSymlinkEscape(t *testing.T) {
+	root := t.TempDir()
+	pr, err := NewPathRoot(root)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "etc"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "etc/passwd"), []byte("re-rooted"), 0o600))
+	symlinkTarget, err := filepath.Abs("/etc")
+	require.NoError(t, err)
+	require.NoError(t, os.Symlink(symlinkTarget, filepath.Join(root, "escape")))
+	expected, err := os.Stat(filepath.Join(root, "etc/passwd"))
+	require.NoError(t, err)
+
+	f, err := pr.OpenRacy("/escape/passwd")
+	require.NoError(t, err)
+	defer f.Close()
+
+	info, err := f.Stat()
+	require.NoError(t, err)
+	assert.True(t, os.SameFile(expected, info))
+}
+
+func TestOpenRacyPanicsOnUninitializedValue(t *testing.T) {
+	var pr PathRoot
+	assert.Panics(t, func() { _, _ = pr.OpenRacy("a") })
+}
+
+func TestReadFileRacy(t *testing.T) {
+	root := t.TempDir()
+	pr, err := NewPathRoot(root)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "a/b"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "a/b/c"), []byte("contents"), 0o600))
+
+	contents, err := pr.ReadFileRacy("a/b/c")
+	assert.NoError(t, err)
+	assert.Equal(t, []byte("contents"), contents)
+}
+
+func TestReadFileRacyConfinesLexicalEscape(t *testing.T) {
+	root := t.TempDir()
+	pr, err := NewPathRoot(root)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "etc"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "etc/passwd"), []byte("re-rooted"), 0o600))
+
+	contents, err := pr.ReadFileRacy("../../../../etc/passwd")
+	assert.NoError(t, err)
+	assert.Equal(t, []byte("re-rooted"), contents)
+}
+
+func TestReadFileRacyConfinesSymlinkEscape(t *testing.T) {
+	root := t.TempDir()
+	pr, err := NewPathRoot(root)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "etc"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "etc/passwd"), []byte("re-rooted"), 0o600))
+	symlinkTarget, err := filepath.Abs("/etc")
+	require.NoError(t, err)
+	require.NoError(t, os.Symlink(symlinkTarget, filepath.Join(root, "escape")))
+
+	contents, err := pr.ReadFileRacy("/escape/passwd")
+	assert.NoError(t, err)
+	assert.Equal(t, []byte("re-rooted"), contents)
+}
+
+func TestReadFileRacyPanicsOnUninitializedValue(t *testing.T) {
+	var pr PathRoot
+	assert.Panics(t, func() { _, _ = pr.ReadFileRacy("a") })
+}
+
 func TestPathWithoutProtection(t *testing.T) {
 	path := "/var/lib/containers/storage/overlay/abc/merged"
 	pr, err := NewPathRoot(path)

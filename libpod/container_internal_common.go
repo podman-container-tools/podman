@@ -3070,13 +3070,9 @@ func (c *Container) generatePasswdAndGroup() (string, string, error) {
 		switch {
 		case ro && needsWrite:
 			logrus.Debugf("Making /etc/passwd for container %s", c.ID())
-			originPasswdFile, err := c.state.Mountpoint.Join("/etc/passwd")
-			if err != nil {
-				return "", "", fmt.Errorf("creating path to container %s /etc/passwd: %w", c.ID(), err)
-			}
-			orig, err := os.ReadFile(originPasswdFile)
+			orig, err := c.state.Mountpoint.ReadFileRacy("/etc/passwd")
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
-				return "", "", err
+				return "", "", fmt.Errorf("reading container %s /etc/passwd: %w", c.ID(), err)
 			}
 			passwdFile, err := c.writeStringToStaticDir("passwd", string(orig)+passwdEntry)
 			if err != nil {
@@ -3116,13 +3112,9 @@ func (c *Container) generatePasswdAndGroup() (string, string, error) {
 		switch {
 		case ro && needsWrite:
 			logrus.Debugf("Making /etc/group for container %s", c.ID())
-			originGroupFile, err := c.state.Mountpoint.Join("/etc/group")
-			if err != nil {
-				return "", "", fmt.Errorf("creating path to container %s /etc/group: %w", c.ID(), err)
-			}
-			orig, err := os.ReadFile(originGroupFile)
+			orig, err := c.state.Mountpoint.ReadFileRacy("/etc/group")
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
-				return "", "", err
+				return "", "", fmt.Errorf("reading container %s /etc/group: %w", c.ID(), err)
 			}
 			groupFile, err := c.writeStringToStaticDir("group", string(orig)+groupEntry)
 			if err != nil {
