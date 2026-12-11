@@ -350,6 +350,13 @@ func SpecGenToOCI(_ context.Context, s *specgen.SpecGenerator, rt *libpod.Runtim
 		g.SetProcessOOMScoreAdj(*s.OOMScoreAdj)
 	}
 
+	if s.SchedPolicy != "" {
+		// The names accepted by specgen map to the OCI runtime
+		// configuration values by prefix, e.g. "ext" is "SCHED_EXT".
+		policy := spec.LinuxSchedulerPolicy("SCHED_" + strings.ToUpper(s.SchedPolicy))
+		g.Config.Process.Scheduler = &spec.Scheduler{Policy: policy}
+	}
+
 	setProcOpts(s, &g)
 	roFS := false
 	if s.ReadOnlyFilesystem != nil {
