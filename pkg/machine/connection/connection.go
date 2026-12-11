@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 
+	"github.com/sirupsen/logrus"
 	"go.podman.io/common/pkg/config"
 	"go.podman.io/podman/v6/pkg/machine/define"
 )
@@ -93,10 +94,7 @@ func RemoveConnections(machines map[string]bool, names ...string) error {
 	var service string
 
 	if err := config.EditConnectionConfig(func(cfg *config.ConnectionsFile) error {
-		err := setNewDefaultConnection(cfg, &dest, &service, names...)
-		if err != nil {
-			return err
-		}
+		setNewDefaultConnection(cfg, &dest, &service, names...)
 
 		rootful, ok := machines[service]
 		if dest.IsMachine && ok {
@@ -112,15 +110,17 @@ func RemoveConnections(machines map[string]bool, names ...string) error {
 
 // setNewDefaultConnection iterates through the available system connections and
 // sets the first available connection as the new default
-func setNewDefaultConnection(cfg *config.ConnectionsFile, dest *config.Destination, service *string, names ...string) error {
+func setNewDefaultConnection(cfg *config.ConnectionsFile, dest *config.Destination, service *string, names ...string) {
 	// delete the connection associated with the names and if that connection is
 	// the default, reset the default connection
 	for _, name := range names {
-		if _, ok := cfg.Connection.Connections[name]; ok {
-			delete(cfg.Connection.Connections, name)
-		} else {
-			return fmt.Errorf("unable to find connection named %q", name)
+		if _, ok := cfg.Connection.Connections[name]; !ok {
+			// A machine created with a custom ignition file has no system
+			// connections, and the user may have removed them already.
+			logrus.Debugf("System connection %q not found, nothing to remove", name)
+			continue
 		}
+		delete(cfg.Connection.Connections, name)
 
 		if cfg.Connection.Default == name {
 			cfg.Connection.Default = ""
@@ -132,7 +132,7 @@ func setNewDefaultConnection(cfg *config.ConnectionsFile, dest *config.Destinati
 		cfg.Connection.Default = define.DefaultMachineName
 		*dest = c
 		*service = define.DefaultMachineName
-		return nil
+		return
 	}
 
 	// set the new default system connection to the first in the map
@@ -142,7 +142,6 @@ func setNewDefaultConnection(cfg *config.ConnectionsFile, dest *config.Destinati
 		*service = con
 		break
 	}
-	return nil
 }
 
 // makeSSHURL creates a URL from the given input
