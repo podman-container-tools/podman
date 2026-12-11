@@ -16,9 +16,9 @@ if you are using different images that share some layers.
 ## OPTIONS
 #### **--format**=*format*
 
-Pretty-print images using a Go template or JSON. This flag is not allowed in combination with **--verbose**
+Pretty-print disk usage using a Go template or JSON.
 
-Valid placeholders for the Go template are listed below:
+Without **--verbose**, valid placeholders for the Go template are listed below:
 
 | **Placeholder**           | **Description**                                  |
 | ------------------------- | ------------------------------------------------ |
@@ -30,6 +30,49 @@ Valid placeholders for the Go template are listed below:
 | .Total                    | Total items for each type                        |
 | .Type                     | Type of data                                     |
 
+With **--verbose**, the template receives one detailed report instead of individual
+summary rows. Sizes are in bytes, and IDs are not truncated. **--format=json** and
+**--format='{{json .}}'** output a single JSON object containing the detailed report.
+Valid placeholders for the Go template are listed below:
+
+| **Placeholder**           | **Description**                                            |
+| ------------------------- | ---------------------------------------------------------- |
+| `.Containers`             | Container records, for use with `range`                    |
+| `.Images`                 | Image records, for use with `range`                        |
+| `.ImagesSize`             | Total size of all images                                   |
+| `.Volumes`                | Volume records, for use with `range`                       |
+
+Each image record in `.Images` exposes:
+
+| **Placeholder**           | **Description**                                            |
+| ------------------------- | ---------------------------------------------------------- |
+| `.ID`                     | Image ID with the `sha256:` prefix (Docker compatible)     |
+| `.ImageID`                | Image ID                                                   |
+| `.Repository`             | Image repository                                           |
+| `.SharedSize`             | Size shared with other images                              |
+| `.Size`                   | Image size                                                 |
+| `.Tag`                    | Image tag                                                  |
+| `.UniqueSize`             | Size used only by this image                               |
+| `.VirtualSize`            | Image size (human-readable, Docker compatible)             |
+
+Each container record in `.Containers` exposes:
+
+| **Placeholder**           | **Description**                                            |
+| ------------------------- | ---------------------------------------------------------- |
+| `.ContainerID`            | Container ID                                               |
+| `.Names`                  | Container name                                             |
+| `.RWSize`                 | Size of the container's writable layer                     |
+
+Each volume record in `.Volumes` exposes:
+
+| **Placeholder**           | **Description**                                            |
+| ------------------------- | ---------------------------------------------------------- |
+| `.Links`                  | Number of containers using the volume                      |
+| `.Size`                   | Volume size                                                |
+| `.VolumeName`             | Volume name                                                |
+
+Other than `.ID` and `.VirtualSize`, fields use Podman's native names and numeric
+sizes rather than Docker's human-readable per-resource formatting.
 
 #### **--verbose**, **-v**
 Show detailed information on space usage
@@ -75,6 +118,16 @@ Images          1
 Containers      5
 Local Volumes   1
 ```
+Show detailed disk usage as a single JSON object:
+```
+$ podman system df --verbose --format json
+```
+
+Show the unique size of each image in bytes:
+```
+$ podman system df --verbose --format '{{range .Images}}{{.Repository}}:{{.Tag}} {{.UniqueSize}}{{"\n"}}{{end}}'
+```
+
 Show disk usage in JSON format:
 ```
 $ podman system df --format json
