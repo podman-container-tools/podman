@@ -799,13 +799,33 @@ EOF
     assert $status -eq 4 "systemd unit 3 should not exist after --all removal"
 
     # Test quadlet rm --ignore behavior
-    # Try to remove non-existent quadlets without --ignore (should fail)
-    run_podman 125 quadlet rm non-existent.container
+    # Try to remove non-existent quadlets without --ignore (should fail with exit code 1)
+    run_podman 1 quadlet rm non-existent.container
     assert "$output" =~ "some quadlets could not be removed" "should fail to remove non-existent quadlet without --ignore"
 
+    # Try to remove a non-existent application without --ignore (should fail with exit code 1)
+    run_podman 1 quadlet rm non-existent-application
+    assert "$output" =~ "some quadlets could not be removed" "should fail to remove non-existent application without --ignore"
+
     # Try to remove non-existent quadlets with --ignore (should succeed)
+    # and print nothing for them
     run_podman quadlet rm --ignore non-existent1.container non-existent2.container
     assert $status -eq 0 "quadlet rm --ignore should succeed even for non-existent quadlets"
+    assert "$output" == "" "quadlet rm --ignore should not print non-existent quadlets as removed"
+
+    # --ignore should also apply to non-existent applications
+    run_podman quadlet rm --ignore non-existent-application
+    assert $status -eq 0 "quadlet rm --ignore should succeed even for non-existent applications"
+    assert "$output" == "" "quadlet rm --ignore should not print non-existent applications as removed"
+
+    # --force implies --ignore, so non-existent quadlets should be silently skipped
+    run_podman quadlet rm --force non-existent3.container
+    assert $status -eq 0 "quadlet rm --force should ignore non-existent quadlets"
+    assert "$output" == "" "quadlet rm --force should not print non-existent quadlets as removed"
+
+    # --all must not be combined with quadlet names
+    run_podman 125 quadlet rm --all non-existent.container
+    assert "$output" =~ "no arguments are needed with --all" "quadlet rm --all should fail when quadlet names are passed"
 }
 
 @test "podman quadlet install --replace" {

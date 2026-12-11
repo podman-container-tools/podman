@@ -433,9 +433,8 @@ t DELETE "libpod/quadlets/nonexistent.container" 404 \
     .cause='no such quadlet'
 
 t DELETE "libpod/quadlets/nonexistent.container?ignore=true" 200 \
-    '.Removed|length=1' \
-    '.Errors|length=0' \
-    '.Removed[0]=nonexistent.container'
+    '.Removed|length=0' \
+    '.Errors|length=0'
 
 # Scenario: install a quadlet, then remove it with --force
 quadlet_2=quadlet-test-2-$(cat /proc/sys/kernel/random/uuid).container

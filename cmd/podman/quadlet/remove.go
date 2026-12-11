@@ -8,6 +8,7 @@ import (
 	"go.podman.io/podman/v6/cmd/podman/common"
 	"go.podman.io/podman/v6/cmd/podman/registry"
 	"go.podman.io/podman/v6/cmd/podman/utils"
+	"go.podman.io/podman/v6/libpod/define"
 	"go.podman.io/podman/v6/pkg/domain/entities"
 )
 
@@ -19,6 +20,7 @@ var (
 		Short:             "Remove Quadlets",
 		Long:              quadletRmDescription,
 		RunE:              rm,
+		Args:              rmArgs,
 		ValidArgsFunction: common.AutocompleteQuadlets,
 		Example: `podman quadlet rm test.container
 podman quadlet rm --force mysql.container
@@ -39,6 +41,22 @@ func rmFlags(cmd *cobra.Command) {
 	flags.BoolVar(&removeOptions.Recursive, "recursive", false, "Remove all Quadlets belonging to the specified application and its directory")
 }
 
+// rmArgs validates the arguments of `podman quadlet rm`. Like other removal
+// commands, --all must not be combined with Quadlet or application names, and
+// at least one name is required otherwise.
+func rmArgs(_ *cobra.Command, args []string) error {
+	if removeOptions.All {
+		if len(args) > 0 {
+			return errors.New("no arguments are needed with --all")
+		}
+		return nil
+	}
+	if len(args) < 1 {
+		return errors.New("at least one quadlet file must be selected")
+	}
+	return nil
+}
+
 func init() {
 	registry.Commands = append(registry.Commands, registry.CliCommand{
 		Command: quadletRmCmd,
@@ -48,9 +66,11 @@ func init() {
 }
 
 func rm(cmd *cobra.Command, args []string) error {
-	if len(args) < 1 && !removeOptions.All {
-		return errors.New("at least one quadlet file must be selected")
+	// Consistent with other removal commands, --force implies --ignore.
+	if removeOptions.Force {
+		removeOptions.Ignore = true
 	}
+
 	var errs utils.OutputErrors
 	removeReport, err := registry.ContainerEngine().QuadletRemove(cmd.Context(), args, removeOptions)
 	if err != nil {
@@ -62,6 +82,11 @@ func rm(cmd *cobra.Command, args []string) error {
 			fmt.Println(rq)
 		}
 		for quadlet, quadletErr := range removeReport.Errors {
+			// Consistent with other removal commands, removing a
+			// non-existent Quadlet or application exits with code 1.
+			if errors.Is(quadletErr, define.ErrNoSuchQuadlet) {
+				registry.SetExitCode(1)
+			}
 			errs = append(errs, fmt.Errorf("unable to remove Quadlet %s: %w", quadlet, quadletErr))
 		}
 		if err == nil && len(removeReport.Errors) > 0 {
