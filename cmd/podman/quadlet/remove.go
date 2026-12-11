@@ -34,7 +34,7 @@ podman quadlet rm --recursive app`,
 func rmFlags(cmd *cobra.Command) {
 	flags := cmd.Flags()
 
-	flags.BoolVarP(&removeOptions.Force, "force", "f", false, "Remove running quadlets")
+	flags.BoolVarP(&removeOptions.Force, "force", "f", false, "Remove active quadlets")
 	flags.BoolVarP(&removeOptions.All, "all", "a", false, "Remove all Quadlets for the current user")
 	flags.BoolVarP(&removeOptions.Ignore, "ignore", "i", false, "Do not error for Quadlets that do not exist")
 	flags.BoolVar(&removeOptions.ReloadSystemd, "reload-systemd", true, "Reload systemd after removal")

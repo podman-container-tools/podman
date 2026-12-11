@@ -232,10 +232,30 @@ func getAllQuadlets(ctx context.Context, conn *dbus.Conn) ([]*entities.ListQuadl
 	return reports, nil
 }
 
+// isUnitActive returns true if a systemd unit in the given ActiveState
+// is considered active, meaning it is running or is in the process of
+// starting, stopping or reloading. Units in any of these states must be
+// stopped before the Quadlet they were created from can be removed.
+func isUnitActive(activeState string) bool {
+	switch activeState {
+	case "active", "activating", "deactivating", "reloading":
+		return true
+	}
+	return false
+}
+
+// quadletUnitActive returns true if the systemd unit created from the
+// Quadlet is in an active state. The unitStatus is the systemd
+// "ActiveState/SubState" string reported by `podman quadlet list`.
+func quadletUnitActive(unitStatus string) bool {
+	activeState, _, _ := strings.Cut(unitStatus, "/")
+	return isUnitActive(activeState)
+}
+
 func removeQuadlet(ctx context.Context, conn *dbus.Conn, quadlet *entities.ListQuadlet, force bool) error {
-	if quadlet.Status == "active/running" {
+	if quadletUnitActive(quadlet.Status) {
 		if !force {
-			return fmt.Errorf("quadlet %s is running and force is not set, refusing to remove: %w", quadlet.Name, define.ErrQuadletRunning)
+			return fmt.Errorf("quadlet %s is active (%s) and force is not set, refusing to remove: %w", quadlet.Name, quadlet.Status, define.ErrQuadletRunning)
 		}
 		logrus.Debugf("Going to stop systemd unit %s (Quadlet %s)", quadlet.Name, quadlet.Path)
 
@@ -297,7 +317,7 @@ func stopLoadedTemplateInstances(ctx context.Context, conn *dbus.Conn, quadlet *
 			continue
 		}
 
-		if instanceStatus.ActiveState == "active" {
+		if isUnitActive(instanceStatus.ActiveState) {
 			if !force {
 				runningInstanceErrors = append(runningInstanceErrors, fmt.Errorf("template %q has running instance %q and force is not set, refusing to remove: %w", quadlet.Name, instanceStatus.Name, define.ErrQuadletRunning))
 				continue
