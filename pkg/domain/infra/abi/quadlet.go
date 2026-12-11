@@ -670,10 +670,11 @@ func (ic *ContainerEngine) QuadletRemove(ctx context.Context, quadlets []string,
 		if isUnit {
 			unit := files[quadlet]
 			if unit == nil {
-				if options.Ignore {
-					report.Removed = append(report.Removed, quadlet)
-				} else {
-					report.Errors[quadlet] = fmt.Errorf("no such quadlet")
+				// The quadlet does not exist. If --ignore is set,
+				// silently skip it; it was not removed, so do not
+				// report it as such.
+				if !options.Ignore {
+					report.Errors[quadlet] = define.ErrNoSuchQuadlet
 				}
 				continue
 			}
@@ -698,7 +699,12 @@ func (ic *ContainerEngine) QuadletRemove(ctx context.Context, quadlets []string,
 
 		// delete an application
 		if len(applications[applicationName]) == 0 {
-			report.Errors[quadlet] = fmt.Errorf("quadlet %q belongs to application %q which does not exist", quadlet, applicationName)
+			// Neither a Quadlet nor an application by this name
+			// exists. If --ignore is set, silently skip it.
+			if options.Ignore {
+				continue
+			}
+			report.Errors[quadlet] = fmt.Errorf("%w or application %q", define.ErrNoSuchQuadlet, quadlet)
 			continue
 		}
 

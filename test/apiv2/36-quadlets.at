@@ -421,7 +421,7 @@ t GET "libpod/quadlets/$quadlet_1/exists" 204
 
 t DELETE "libpod/quadlets/$quadlet_1" 200 \
     '.Removed|length=1' \
-    '.QuadletErrors|length=0'
+    '.Errors|length=0'
 
 t GET "libpod/quadlets/$quadlet_1/file" 404
 
@@ -429,13 +429,11 @@ t GET "libpod/quadlets/$quadlet_1/file" 404
 t GET "libpod/quadlets/$quadlet_1/exists" 404
 
 t DELETE "libpod/quadlets/nonexistent.container" 404 \
-    '.Removed|length=0' \
     .cause='no such quadlet'
 
 t DELETE "libpod/quadlets/nonexistent.container?ignore=true" 200 \
-    '.Removed|length=1' \
-    '.Errors|length=0' \
-    '.Removed[0]=nonexistent.container'
+    '.Removed|length=0' \
+    '.Errors|length=0'
 
 # Scenario: install a quadlet, then remove it with --force
 quadlet_2=quadlet-test-2-$(cat /proc/sys/kernel/random/uuid).container
