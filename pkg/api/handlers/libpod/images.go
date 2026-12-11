@@ -123,9 +123,12 @@ func PruneImages(w http.ResponseWriter, r *http.Request) {
 	runtime := r.Context().Value(api.RuntimeKey).(*libpod.Runtime)
 	decoder := r.Context().Value(api.DecoderKey).(*schema.Decoder)
 	query := struct {
-		All        bool `schema:"all"`
-		External   bool `schema:"external"`
-		BuildCache bool `schema:"buildcache"`
+		All           bool  `schema:"all"`
+		External      bool  `schema:"external"`
+		BuildCache    bool  `schema:"buildcache"`
+		ReservedSpace int64 `schema:"reservedspace"`
+		MaxUsedSpace  int64 `schema:"maxusedspace"`
+		MinFreeSpace  int64 `schema:"minfreespace"`
 	}{
 		// override any golang type defaults
 	}
@@ -140,6 +143,15 @@ func PruneImages(w http.ResponseWriter, r *http.Request) {
 	if err := decoder.Decode(&query, r.URL.Query()); err != nil {
 		utils.Error(w, http.StatusInternalServerError,
 			fmt.Errorf("failed to parse parameters for %s: %w", r.URL.String(), err))
+		return
+	}
+
+	if err := utils.ValidatePruneSpaceLimits(query.ReservedSpace, query.MaxUsedSpace, query.MinFreeSpace); err != nil {
+		utils.Error(w, http.StatusBadRequest, err)
+		return
+	}
+	if query.BuildCache && (query.ReservedSpace != 0 || query.MaxUsedSpace != 0 || query.MinFreeSpace != 0) {
+		utils.Error(w, http.StatusBadRequest, errors.New("pruning the build cache cannot be combined with space limits"))
 		return
 	}
 
@@ -163,10 +175,13 @@ func PruneImages(w http.ResponseWriter, r *http.Request) {
 	imageEngine := abi.ImageEngine{Libpod: runtime}
 
 	pruneOptions := entities.ImagePruneOptions{
-		All:        query.All,
-		External:   query.External,
-		Filter:     libpodFilters,
-		BuildCache: query.BuildCache,
+		All:           query.All,
+		External:      query.External,
+		Filter:        libpodFilters,
+		BuildCache:    query.BuildCache,
+		ReservedSpace: query.ReservedSpace,
+		MaxUsedSpace:  query.MaxUsedSpace,
+		MinFreeSpace:  query.MinFreeSpace,
 	}
 	imagePruneReports, err := imageEngine.Prune(r.Context(), pruneOptions)
 	if err != nil {
