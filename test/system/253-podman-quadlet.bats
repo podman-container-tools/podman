@@ -567,6 +567,46 @@ EOF
     run_podman quadlet rm reload-test-install.container
 }
 
+# https://github.com/podman-container-tools/podman/issues/30441
+@test "quadlet verb - install with --reload-systemd=false does not need systemd" {
+    # Rootless podman finds systemd via $XDG_RUNTIME_DIR/systemd/private,
+    # which this test hides by changing its value.
+    skip_if_not_rootless "test hides systemd via XDG_RUNTIME_DIR, rootless only"
+
+    local install_dir=$(get_quadlet_install_dir)
+    local quadlet_name=qnosystemd-$(safename).container
+    local quadlet_file=$PODMAN_TMPDIR/$quadlet_name
+    cat > $quadlet_file <<EOF
+[Container]
+Image=$IMAGE
+EOF
+
+    # Same runtime dir as usual (symlinks, so podman state is shared)
+    # but without systemd's socket, as in a container image build.
+    local tmp_run=$PODMAN_TMPDIR/run-nosystemd
+    mkdir $tmp_run
+    for f in $XDG_RUNTIME_DIR/*; do
+        if [[ $(basename $f) != "systemd" ]]; then
+            ln -s $f $tmp_run/
+        fi
+    done
+
+    # A reload needs systemd, so this must fail before installing anything
+    XDG_RUNTIME_DIR=$tmp_run run_podman 125 quadlet install --reload-systemd=true $quadlet_file
+    assert "$output" =~ "connecting to systemd dbus" "install with --reload-systemd=true needs systemd"
+    if [[ -e "$install_dir/$quadlet_name" ]]; then
+        die "$quadlet_name should not be installed when systemd is unreachable"
+    fi
+
+    # Without a reload, systemd is not needed
+    XDG_RUNTIME_DIR=$tmp_run run_podman quadlet install --reload-systemd=false $quadlet_file
+    assert "$output" =~ "$quadlet_name" "install output should contain quadlet name"
+    run_podman quadlet print $quadlet_name
+    assert "$output" == "$(<$quadlet_file)" "installed quadlet matches quadlet file"
+
+    run_podman quadlet rm $quadlet_name
+}
+
 
 @test "quadlet verb - remove with --reload-systemd option" {
     # Create a test quadlet file
