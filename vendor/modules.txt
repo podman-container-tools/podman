@@ -698,8 +698,8 @@ github.com/ulikunitz/xz/lzma
 ## explicit; go 1.21
 github.com/varlink/go/varlink
 github.com/varlink/go/varlink/internal/ctxio
-# github.com/vbatts/tar-split v0.12.3
-## explicit; go 1.22.0
+# github.com/vbatts/tar-split v0.12.5
+## explicit; go 1.23
 github.com/vbatts/tar-split/archive/tar
 github.com/vbatts/tar-split/tar/asm
 github.com/vbatts/tar-split/tar/storage
@@ -812,7 +812,7 @@ go.podman.io/buildah/pkg/tmpdir
 go.podman.io/buildah/pkg/util
 go.podman.io/buildah/pkg/volumes
 go.podman.io/buildah/util
-# go.podman.io/common v0.70.1-0.20261205053309-67e03cef1ddb
+# go.podman.io/common v0.70.1-0.20261205053309-67e03cef1ddb => github.com/hihry/container-libs/common v0.0.0-20261209053757-c5905dcb8c53
 ## explicit; go 1.26.0
 go.podman.io/common/internal
 go.podman.io/common/libimage
@@ -1273,3 +1273,4 @@ tags.cncf.io/container-device-interface/pkg/parser
 # tags.cncf.io/container-device-interface/specs-go v1.1.1
 ## explicit; go 1.19
 tags.cncf.io/container-device-interface/specs-go
+# go.podman.io/common => github.com/hihry/container-libs/common v0.0.0-20261209053757-c5905dcb8c53

@@ -1,7 +1,9 @@
 package etchosts
 
 import (
+	"maps"
 	"net"
+	"slices"
 	"sync"
 
 	"github.com/sirupsen/logrus"
@@ -12,7 +14,7 @@ import (
 	"go.podman.io/storage/pkg/unshare"
 )
 
-// HostContainersInternalOptions contains the options for GetHostContainersInternalIP().
+// HostContainersInternalOptions contains the options for GetHostContainersInternalIPs().
 type HostContainersInternalOptions struct {
 	// Conf is the containers.Conf, must not be nil
 	Conf *config.Config
@@ -33,93 +35,152 @@ type HostContainersInternalOptions struct {
 	HostNetwork bool
 }
 
-func gvProxyHostIP() string {
+// deduplicateIPs returns unique, non-empty IP strings in their original order.
+func deduplicateIPs[T string | net.IP](rawIPs []T) []string {
+	if len(rawIPs) == 0 {
+		return nil
+	}
+	ips := make([]string, 0, len(rawIPs))
+	for _, rawIP := range rawIPs {
+		var ip string
+		switch v := any(rawIP).(type) {
+		case string:
+			ip = v
+		case net.IP:
+			if len(v) > 0 {
+				ip = v.String()
+			}
+		}
+		if ip != "" && !slices.Contains(ips, ip) {
+			ips = append(ips, ip)
+		}
+	}
+	if len(ips) == 0 {
+		return nil
+	}
+	return ips
+}
+
+func gvProxyHostIPs() []string {
 	var errMsg string
 	addrs, err := net.LookupIP(HostContainersInternal)
 	if err == nil {
-		if len(addrs) > 0 {
-			return addrs[0].String()
+		if ips := deduplicateIPs(addrs); len(ips) > 0 {
+			return ips
 		}
 		errMsg = "lookup result is empty"
 	} else {
 		errMsg = err.Error()
 	}
 	logrus.Warnf("Failed to resolve %s for the host entry ip address: %s", HostContainersInternal, errMsg)
-	return ""
+	return nil
 }
 
 // Lookup "host.containers.internal" dns name so we can add it to /etc/hosts when running inside podman machine.
-var machineHostContainersInternalIP = sync.OnceValue(func() string {
+var machineHostContainersInternalIPs = sync.OnceValue(func() []string {
 	// If machine using gvproxy we let the gvproxy dns server handle resolve the name and then use that ip.
 	if machine.IsGvProxyBased() {
-		return gvProxyHostIP()
+		return gvProxyHostIPs()
 	}
-	return wslHostIP()
+	if ip := wslHostIP(); ip != "" {
+		return []string{ip}
+	}
+	return nil
 })
 
-// GetHostContainersInternalIP returns the host.containers.internal ip.
-func GetHostContainersInternalIP(opts HostContainersInternalOptions) string {
+// GetHostContainersInternalIPs returns the host.containers.internal ips.
+func GetHostContainersInternalIPs(opts HostContainersInternalOptions) []string {
 	switch opts.Conf.Containers.HostContainersInternalIP {
 	case "":
 		if machine.IsPodmanMachine() {
-			return machineHostContainersInternalIP()
+			return slices.Clone(machineHostContainersInternalIPs())
 		}
 	case "none":
-		return ""
+		return nil
 	default:
-		return opts.Conf.Containers.HostContainersInternalIP
+		return []string{opts.Conf.Containers.HostContainersInternalIP}
 	}
 
 	if opts.HostNetwork {
-		return "127.0.0.1"
+		return []string{"127.0.0.1"}
 	}
 
 	// caller has a specific ip it prefers
 	if opts.PreferIP != "" {
-		return opts.PreferIP
+		return []string{opts.PreferIP}
 	}
 
-	ip := ""
 	// Only use the bridge ip when root, as rootless the interfaces are created
 	// inside the special netns and not the host so we cannot use them.
 	if unshare.IsRootless() {
-		return util.GetLocalIPExcluding(opts.Exclude)
+		if ip := util.GetLocalIPExcluding(opts.Exclude); ip != "" {
+			return []string{ip}
+		}
+		return nil
 	}
-	for net, status := range opts.NetStatus {
-		network, err := opts.NetworkInterface.NetworkInspect(net)
+	if ips := getBridgeGatewayIPs(opts.NetStatus, opts.NetworkInterface); len(ips) > 0 {
+		return ips
+	}
+	if ip := util.GetLocalIPExcluding(opts.Exclude); ip != "" {
+		return []string{ip}
+	}
+	return nil
+}
+
+// getBridgeGatewayIPs returns all unique gateway IPs from bridge networks in netStatus,
+// ordered deterministically with IPv4 addresses before IPv6 addresses.
+func getBridgeGatewayIPs(netStatus map[string]types.StatusBlock, networkInterface types.ContainerNetwork) []string {
+	var ipv4s, ipv6s []net.IP
+	for _, netName := range slices.Sorted(maps.Keys(netStatus)) {
+		status := netStatus[netName]
+		network, err := networkInterface.NetworkInspect(netName)
 		// only add the host entry for bridge networks
 		// ip/macvlan gateway is normally not on the host
 		if err != nil || network.Driver != types.BridgeNetworkDriver {
 			continue
 		}
-		for _, netInt := range status.Interfaces {
+		for _, ifName := range slices.Sorted(maps.Keys(status.Interfaces)) {
+			netInt := status.Interfaces[ifName]
 			for _, netAddress := range netInt.Subnets {
-				if netAddress.Gateway != nil {
-					if util.IsIPv4(netAddress.Gateway) {
-						return netAddress.Gateway.String()
-					}
-					// ipv6 address but keep looking since we prefer to use ipv4
-					ip = netAddress.Gateway.String()
+				if len(netAddress.Gateway) == 0 {
+					continue
+				}
+				if util.IsIPv4(netAddress.Gateway) {
+					ipv4s = append(ipv4s, netAddress.Gateway)
+				} else {
+					ipv6s = append(ipv6s, netAddress.Gateway)
 				}
 			}
 		}
 	}
-	if ip != "" {
-		return ip
-	}
-	return util.GetLocalIPExcluding(opts.Exclude)
+	return deduplicateIPs(append(ipv4s, ipv6s...))
 }
 
-// GetHostContainersInternalIPExcluding returns the host.containers.internal ip
+// GetHostContainersInternalIP returns the host.containers.internal ip.
+//
+// Deprecated: Use GetHostContainersInternalIPs instead.
+func GetHostContainersInternalIP(opts HostContainersInternalOptions) string {
+	if ips := GetHostContainersInternalIPs(opts); len(ips) > 0 {
+		return ips[0]
+	}
+	return ""
+}
+
+// GetHostContainersInternalIPExcluding returns the host.containers.internal ip.
 // Exclude are ips that should not be returned, this is useful to prevent returning the same ip as in the container.
 // if netStatus is not nil then networkInterface also must be non nil otherwise this function panics.
+//
+// Deprecated: Use GetHostContainersInternalIPs instead.
 func GetHostContainersInternalIPExcluding(conf *config.Config, netStatus map[string]types.StatusBlock, networkInterface types.ContainerNetwork, exclude []net.IP) string {
-	return GetHostContainersInternalIP(HostContainersInternalOptions{
+	if ips := GetHostContainersInternalIPs(HostContainersInternalOptions{
 		Conf:             conf,
 		NetStatus:        netStatus,
 		NetworkInterface: networkInterface,
 		Exclude:          exclude,
-	})
+	}); len(ips) > 0 {
+		return ips[0]
+	}
+	return ""
 }
 
 // GetNetworkHostEntries returns HostEntries for all ips in the network status
