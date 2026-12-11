@@ -404,4 +404,16 @@ var _ = Describe("Podman commit", func() {
 		Expect(images).To(HaveLen(1))
 		Expect(images[0].Config.ExposedPorts).To(HaveKey("80/tcp"))
 	})
+
+	It("podman commit emits create event", func() {
+		podmanTest.PodmanExitCleanly("run", "-d", "--name", "commit-test", ALPINE, "top")
+		session := podmanTest.PodmanExitCleanly("commit", "-q", "commit-test", "test-commit-event")
+		imageID := session.OutputToString()
+
+		result := podmanTest.PodmanExitCleanly("events", "--stream=false", "--since", "1m", "--filter", "type=image", "--filter", "event=create", "--format", "{{.ID}}")
+		events := result.OutputToStringArray()
+
+		Expect(events).To(HaveLen(1), "number of image create events")
+		Expect(events[0]).To(Equal(imageID), "create event includes image id")
+	})
 })
