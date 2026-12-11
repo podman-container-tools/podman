@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,12 +57,20 @@ type BuildResponse struct {
 	Aux          json.RawMessage `json:"aux,omitempty"`
 }
 
+// secretTarFile is a build secret to embed in a tar without writing it under the
+// user's build context (#29687).
+type secretTarFile struct {
+	Name string
+	Data []byte
+}
+
 // BuildFilePaths contains the file paths and exclusion patterns for the build context.
 type BuildFilePaths struct {
 	tarContent        []string
 	newContainerFiles []string // dockerfile paths, relative to context dir, ToSlash()ed
 	dontexcludes      []string
 	excludes          []string
+	secretFiles       []secretTarFile
 }
 
 // RequestParts contains the components of an HTTP request for the build API.
@@ -662,39 +671,43 @@ func prepareContainerFiles(containerFiles []string, contextDir string, stdinDest
 	return &out, nil
 }
 
-// prepareSecrets processes build secrets by creating temporary files for them.
-// It moves secrets to the context directory and modifies the secret configuration
-// to use relative paths suitable for remote builds.
-// WARNING: Caller must ensure tempManager.Cleanup() is called to remove any temporary files created.
-func prepareSecrets(secrets []string, contextDir string, tempManager *remote_build_helpers.TempFileManager) ([]string, []string, error) {
+// prepareSecrets resolves build secrets into memory and assigns tar member names.
+// Secrets are never written under the user's build context (#29687); callers ship
+// them in the request tar (remote) or a secrets-only tar body (local API).
+func prepareSecrets(secrets []string) ([]string, []secretTarFile, error) {
 	if len(secrets) == 0 {
 		return nil, nil, nil
 	}
-
-	secretsForRemote := []string{}
-	tarContent := []string{}
 
 	parsed, err := parse.Secrets(secrets)
 	if err != nil {
 		return nil, nil, err
 	}
 
+	secretsForRemote := make([]string, 0, len(parsed))
+	secretFiles := make([]secretTarFile, 0, len(parsed))
 	for _, secret := range parsed {
 		contents, err := secret.ResolveValue()
 		if err != nil {
 			return nil, nil, err
 		}
-
-		tmpSecret, err := tempManager.CreateTempFileFromReader(contextDir, "podman-build-secret-*", bytes.NewReader(contents))
+		name, err := newSecretTarName()
 		if err != nil {
 			return nil, nil, err
 		}
-
-		tarContent = append(tarContent, tmpSecret)
-		secretsForRemote = append(secretsForRemote, fmt.Sprintf("id=%s,src=%s", secret.ID, filepath.Base(tmpSecret)))
+		secretFiles = append(secretFiles, secretTarFile{Name: name, Data: contents})
+		secretsForRemote = append(secretsForRemote, fmt.Sprintf("id=%s,src=%s", secret.ID, name))
 	}
 
-	return secretsForRemote, tarContent, nil
+	return secretsForRemote, secretFiles, nil
+}
+
+func newSecretTarName() (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("generating secret name: %w", err)
+	}
+	return fmt.Sprintf("podman-build-secret-%x", b), nil
 }
 
 // prepareRemoteRequestBody creates the request body for the build API call.
@@ -702,7 +715,7 @@ func prepareSecrets(secrets []string, contextDir string, tempManager *remote_bui
 // additional build contexts, supporting URLs, images, and local directories.
 // WARNING: Caller must close request body.
 func prepareRemoteRequestBody(ctx context.Context, requestParts *RequestParts, buildFilePaths *BuildFilePaths, options types.BuildOptions) (*RequestParts, error) {
-	tarfile, err := nTar(append(buildFilePaths.excludes, buildFilePaths.dontexcludes...), buildFilePaths.tarContent...)
+	tarfile, err := nTar(append(buildFilePaths.excludes, buildFilePaths.dontexcludes...), buildFilePaths.tarContent, buildFilePaths.secretFiles)
 	if err != nil {
 		logrus.Errorf("Cannot tar container entries %v error: %v", buildFilePaths.tarContent, err)
 		return nil, err
@@ -860,7 +873,7 @@ func prepareRemoteRequestBody(ctx context.Context, requestParts *RequestParts, b
 				}
 				file.Close()
 			} else {
-				tarContent, err := nTar(nil, context.Value)
+				tarContent, err := nTar(nil, []string{context.Value}, nil)
 				if err != nil {
 					pw.CloseWithError(fmt.Errorf("creating tar content %q: %w", name, err))
 					return
@@ -963,8 +976,10 @@ func processBuildResponse(response *bindings.APIResponse, stdout io.Writer, save
 
 // prepareLocalRequestBody prepares HTTP request parameters for local build API calls.
 // It sets up local context directory and additional build contexts using already translated paths.
-func prepareLocalRequestBody(_ context.Context, requestParts *RequestParts, _ *BuildFilePaths, options types.BuildOptions) (*RequestParts, error) {
-	// ContextDirectory is the client's path (build() creates secret and stdin files under it); the
+// When secrets are present, they are sent as a small application/x-tar body and unpacked on the
+// server under the builder scratch directory — never written into the user's context (#29687).
+func prepareLocalRequestBody(_ context.Context, requestParts *RequestParts, buildFilePaths *BuildFilePaths, options types.BuildOptions) (*RequestParts, error) {
+	// ContextDirectory is the client's path (stdin temp files may still be created under it); the
 	// server's path is in RemoteContextDirectory when localapi translated it, and empty when the
 	// caller already passed a server path as ContextDirectory.
 	remoteContextDir := options.ContextDirectory
@@ -983,6 +998,18 @@ func prepareLocalRequestBody(_ context.Context, requestParts *RequestParts, _ *B
 			requestParts.Params.Add("additionalbuildcontexts", fmt.Sprintf("%s=localpath:%s", name, context.Value))
 		}
 	}
+
+	if buildFilePaths != nil && len(buildFilePaths.secretFiles) > 0 {
+		if requestParts.Headers == nil {
+			requestParts.Headers = make(http.Header)
+		}
+		tarfile, err := nTar(nil, nil, buildFilePaths.secretFiles)
+		if err != nil {
+			return nil, err
+		}
+		requestParts.Headers.Set("Content-Type", "application/x-tar")
+		requestParts.Body = tarfile
+	}
 	return requestParts, nil
 }
 
@@ -992,9 +1019,9 @@ func prepareLocalRequestBody(_ context.Context, requestParts *RequestParts, _ *B
 // rather than uploading build contexts. The containerFiles and options parameters should contain
 // already translated paths pointing to files on the remote server, making it suitable for scenarios
 // where build contexts already exist on the server (e.g., shared filesystems, mounted volumes).
-// options.ContextDirectory stays the client's path to the shared context directory, where secret
-// and stdin files are written; options.RemoteContextDirectory, when set, is the path the request
-// sends for it.
+// options.ContextDirectory stays the client's path to the shared context directory (stdin temp
+// files may still be written there); options.RemoteContextDirectory, when set, is the path the
+// request sends for it. Build secrets are sent in the request body, not written under the context.
 //
 // The context directory and containerFiles paths must be accessible on the remote server.
 // Missing paths will result in build errors.
@@ -1079,9 +1106,9 @@ func build(ctx context.Context, containerFiles []string, options types.BuildOpti
 		}
 	}
 
-	// build secrets are usually absolute host path or relative to context dir on host
-	// in any case move secret to current context and ship the tar.
-	secretsForRemote, secretsTarContent, err := prepareSecrets(options.CommonBuildOpts.Secrets, options.ContextDirectory, tempManager)
+	// Resolve secrets in memory and ship them in the tar (remote) or a secrets-only body (local).
+	// Do not write podman-build-secret-* under the user's context directory (#29687).
+	secretsForRemote, secretFiles, err := prepareSecrets(options.CommonBuildOpts.Secrets)
 	if err != nil {
 		return nil, err
 	}
@@ -1092,7 +1119,7 @@ func build(ctx context.Context, containerFiles []string, options types.BuildOpti
 			return nil, err
 		}
 		requestParts.Params.Add("secrets", c)
-		buildFilePaths.tarContent = append(buildFilePaths.tarContent, secretsTarContent...)
+		buildFilePaths.secretFiles = secretFiles
 	}
 
 	// If ignorefile is outside the context directory, add it to tarball (same as containerfile)
@@ -1141,16 +1168,18 @@ func build(ctx context.Context, containerFiles []string, options types.BuildOpti
 
 // nTar builds a gzip-compressed tar of sources and returns it as a ReadCloser.
 // sources[0] is the build context directory (walked recursively). Remaining entries
-// are extra regular files (e.g. secrets) that are always archived; exclude patterns
-// apply only to the first source.
-func nTar(excludes []string, sources ...string) (io.ReadCloser, error) {
+// are extra regular files (e.g. Containerfiles outside the context) that are always
+// archived; exclude patterns apply only to the first source. secretFiles are written
+// as named members after the walk (no host temp file under the context). When only
+// secrets are needed (local build API body), sources may be empty.
+func nTar(excludes []string, sources []string, secretFiles []secretTarFile) (io.ReadCloser, error) {
+	if len(sources) == 0 && len(secretFiles) == 0 {
+		return nil, errors.New("no source(s) provided for build")
+	}
+
 	pm, err := fileutils.NewPatternMatcher(excludes)
 	if err != nil {
 		return nil, fmt.Errorf("processing excludes list %v: %w", excludes, err)
-	}
-
-	if len(sources) == 0 {
-		return nil, errors.New("no source(s) provided for build")
 	}
 
 	pr, pw := io.Pipe()
@@ -1207,12 +1236,11 @@ func nTar(excludes []string, sources ...string) (io.ReadCloser, error) {
 					if !dentry.Type().IsRegular() {
 						return fmt.Errorf("path %s must be a regular file", path)
 					}
-					// Additional sources are absolute host paths (Containerfiles passed by path, or
-					// temp files such as secrets placed under the context directory). Strip the
-					// resolved context directory so tar member names are relative to that root,
-					// like entries from the primary walk (i == 0). Using the raw absolute path would
-					// produce members that unpack as a spurious host path tree (e.g. Users/...)
-					// instead of files beside the Dockerfile.
+					// Additional sources are absolute host paths (Containerfiles passed by path).
+					// Strip the resolved context directory so tar member names are relative to
+					// that root, like entries from the primary walk (i == 0). Using the raw
+					// absolute path would produce members that unpack as a spurious host path
+					// tree (e.g. Users/...) instead of files beside the Dockerfile.
 					// https://github.com/containers/podman/issues/28334
 					after, _ := strings.CutPrefix(path, firstSourceAbs)
 					name = filepath.ToSlash(after)
@@ -1305,6 +1333,24 @@ func nTar(excludes []string, sources ...string) (io.ReadCloser, error) {
 				return nil
 			})
 			merr = multierror.Append(merr, err)
+			if err != nil {
+				return
+			}
+		}
+		for _, secret := range secretFiles {
+			hdr := &tar.Header{
+				Name: secret.Name,
+				Mode: 0o600,
+				Size: int64(len(secret.Data)),
+			}
+			if err := tw.WriteHeader(hdr); err != nil {
+				merr = multierror.Append(merr, err)
+				return
+			}
+			if _, err := tw.Write(secret.Data); err != nil {
+				merr = multierror.Append(merr, err)
+				return
+			}
 		}
 	}()
 	rc := ioutils.NewReadCloserWrapper(pr, func() error {

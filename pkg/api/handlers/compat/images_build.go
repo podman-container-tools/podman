@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -148,12 +149,19 @@ type BuildQuery struct {
 	SBOMMergeStrategy       string             `schema:"sbom-merge-strategy"`
 }
 
+// buildSecretsDirName is the subdirectory under the per-build scratch dir (anchorDir)
+// where secret files live so they stay outside the build context and are removed with
+// the scratch dir (#29687).
+const buildSecretsDirName = "build-secrets"
+
 // BuildContext represents processed build context and metadata for container image builds.
 type BuildContext struct {
 	ContextDirectory        string
 	AdditionalBuildContexts map[string]*buildahDefine.AdditionalBuildContext
 	ContainerFiles          []string
 	IgnoreFile              string
+	// AnchorDir is the per-build scratch directory (libpod_builder-*).
+	AnchorDir string
 }
 
 func (b *BuildContext) validateLocalAPIPaths() error {
@@ -360,47 +368,109 @@ func processBuildContext(query url.Values, r *http.Request, buildContext *BuildC
 	return buildContext, nil
 }
 
-// processSecrets processes build secrets for podman-remote operations.
-// Moves secrets outside build context to prevent accidental inclusion in images.
-func processSecrets(query *BuildQuery, contextDirectory string, queryValues url.Values) ([]string, error) {
+// processSecrets rewrites secret src paths to files under the builder secrets
+// scratch dir, outside the build context so COPY cannot pick them up. Secrets may
+// already live there (local API secrets tar) or still be in the context (remote
+// tar / legacy local clients); the latter are relocated. Never rename into the
+// parent of a user-supplied context (#29687). The secrets directory is created
+// only when secrets are present.
+func processSecrets(query *BuildQuery, contextDirectory, anchorDir string, queryValues url.Values) ([]string, error) {
 	secrets := []string{}
 	m := []string{}
 	if err := utils.ParseOptionalJSONField(query.Secrets, "secrets", queryValues, &m); err != nil {
 		return nil, err
 	}
+	if len(m) == 0 {
+		return secrets, nil
+	}
+	if anchorDir == "" {
+		return nil, fmt.Errorf("internal error: build secrets directory not set")
+	}
+	secretsDirectory, err := ensureSecretsDirectory(anchorDir)
+	if err != nil {
+		return nil, err
+	}
 
-	// for podman-remote all secrets must be picked from context director
-	// hence modify src so contextdir is added as prefix
 	for _, secret := range m {
 		secretOpt := strings.Split(secret, ",")
-		if len(secretOpt) > 0 {
-			modifiedOpt := []string{}
-			for _, token := range secretOpt {
-				key, val, hasVal := strings.Cut(token, "=")
-				if hasVal {
-					if key == "src" {
-						/* move secret away from contextDir */
-						/* to make sure we dont accidentally commit temporary secrets to image*/
-						builderDirectory, _ := filepath.Split(contextDirectory)
-						// following path is outside build context
-						newSecretPath := filepath.Join(builderDirectory, val)
-						oldSecretPath := filepath.Join(contextDirectory, val)
-						err := os.Rename(oldSecretPath, newSecretPath)
-						if err != nil {
-							return nil, err
-						}
-
-						modifiedSrc := fmt.Sprintf("src=%s", newSecretPath)
-						modifiedOpt = append(modifiedOpt, modifiedSrc)
-					} else {
-						modifiedOpt = append(modifiedOpt, token)
-					}
-				}
-			}
-			secrets = append(secrets, strings.Join(modifiedOpt, ","))
+		if len(secretOpt) == 0 {
+			continue
 		}
+		modifiedOpt := []string{}
+		for _, token := range secretOpt {
+			key, val, hasVal := strings.Cut(token, "=")
+			if !hasVal {
+				continue
+			}
+			if key != "src" {
+				modifiedOpt = append(modifiedOpt, token)
+				continue
+			}
+			if err := validateSecretSrcName(val); err != nil {
+				return nil, err
+			}
+			dest := filepath.Join(secretsDirectory, val)
+			switch {
+			case fileExists(dest):
+				// Already under scratch (local API secrets-only tar).
+			case fileExists(filepath.Join(contextDirectory, val)):
+				if err := relocateFile(filepath.Join(contextDirectory, val), dest); err != nil {
+					return nil, err
+				}
+			default:
+				return nil, fmt.Errorf("secret source %q not found", val)
+			}
+			modifiedOpt = append(modifiedOpt, fmt.Sprintf("src=%s", dest))
+		}
+		secrets = append(secrets, strings.Join(modifiedOpt, ","))
 	}
 	return secrets, nil
+}
+
+func validateSecretSrcName(name string) error {
+	if name == "" || name == "." || name == ".." || filepath.Base(name) != name {
+		return fmt.Errorf("invalid secret src %q", name)
+	}
+	return nil
+}
+
+func fileExists(path string) bool {
+	err := fileutils.Exists(path)
+	return err == nil
+}
+
+// relocateFile moves src to dst, copying when rename cannot cross devices.
+func relocateFile(src, dst string) error {
+	if err := os.Rename(src, dst); err == nil {
+		return nil
+	}
+	if err := copyFileContents(src, dst); err != nil {
+		return err
+	}
+	return os.Remove(src)
+}
+
+func copyFileContents(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(out, in)
+	closeErr := out.Close()
+	return errors.Join(copyErr, closeErr)
+}
+
+func ensureSecretsDirectory(anchorDir string) (string, error) {
+	dir := filepath.Join(anchorDir, buildSecretsDirName)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	return dir, nil
 }
 
 // createBuildOptions creates a buildah BuildOptions struct from query parameters and build context.
@@ -439,7 +509,7 @@ func createBuildOptions(query *BuildQuery, buildCtx *BuildContext, queryValues u
 		return nil, nil, utils.GetBadRequestError("dnssearch", query.DNSSearch, err)
 	}
 
-	secrets, err := processSecrets(query, buildCtx.ContextDirectory, queryValues)
+	secrets, err := processSecrets(query, buildCtx.ContextDirectory, buildCtx.AnchorDir, queryValues)
 	if err != nil {
 		return nil, nil, utils.GetBadRequestError("secrets", query.Secrets, err)
 	}
@@ -1072,10 +1142,23 @@ func handleLocalBuildContexts(ctx context.Context, query url.Values, anchorDir s
 
 // getLocalBuildContext processes build contexts from Local API HTTP request to a BuildContext struct.
 func getLocalBuildContext(r *http.Request, query url.Values, anchorDir string, _ bool) (*BuildContext, error) {
-	// Handle build contexts
+	// Validate localcontextdir before creating/extracting secrets so invalid
+	// requests fail without touching a secrets tar body.
 	buildContext, err := handleLocalBuildContexts(r.Context(), query, anchorDir)
 	if err != nil {
 		return nil, err
+	}
+	buildContext.AnchorDir = anchorDir
+
+	if requestMayHaveBuildSecrets(r, query) {
+		secretsDir, err := ensureSecretsDirectory(anchorDir)
+		if err != nil {
+			return nil, utils.GetInternalServerError(err)
+		}
+		// New clients send secrets as a small application/x-tar body (not under localcontextdir).
+		if err := maybeExtractSecretsTar(r, secretsDir); err != nil {
+			return nil, utils.GetInternalServerError(err)
+		}
 	}
 
 	// Process build context and container files
@@ -1092,6 +1175,40 @@ func getLocalBuildContext(r *http.Request, query url.Values, anchorDir string, _
 	}
 
 	return buildContext, nil
+}
+
+// requestMayHaveBuildSecrets reports whether the request carries build secrets
+// via the secrets query parameter or a secrets-only tar body.
+func requestMayHaveBuildSecrets(r *http.Request, query url.Values) bool {
+	if s := query.Get("secrets"); s != "" && s != "[]" && s != "null" {
+		return true
+	}
+	return isBuildSecretsTarContentType(r.Header.Get("Content-Type"))
+}
+
+func isBuildSecretsTarContentType(ct string) bool {
+	if ct == "" {
+		return false
+	}
+	contentType, _, err := mime.ParseMediaType(ct)
+	if err != nil {
+		return false
+	}
+	switch contentType {
+	case "application/x-tar", "application/tar":
+		return true
+	default:
+		return false
+	}
+}
+
+// maybeExtractSecretsTar unpacks a secrets-only tar body into secretsDir when the
+// local build request includes Content-Type application/x-tar.
+func maybeExtractSecretsTar(r *http.Request, secretsDir string) error {
+	if r.Body == nil || !isBuildSecretsTarContentType(r.Header.Get("Content-Type")) {
+		return nil
+	}
+	return chrootarchive.Untar(r.Body, secretsDir, nil)
 }
 
 // LocalBuildImage handles HTTP requests for building container images using the Local API.
@@ -1179,11 +1296,13 @@ func buildImage(w http.ResponseWriter, r *http.Request, getBuildContextFunc getB
 
 // getBuildContext processes build contexts from HTTP request to a BuildContext struct.
 func getBuildContext(r *http.Request, query url.Values, anchorDir string, multipart bool) (*BuildContext, error) {
-	// Handle build contexts (extract from tar/multipart)
+	// Handle build contexts (extract from tar/multipart). Secrets dir is created
+	// lazily in processSecrets only when the request includes secrets.
 	buildContext, err := handleBuildContexts(r, query, anchorDir, multipart)
 	if err != nil {
 		return nil, utils.GetInternalServerError(genSpaceErr(err))
 	}
+	buildContext.AnchorDir = anchorDir
 
 	// Process build context and container files
 	buildContext, err = processBuildContext(query, r, buildContext, anchorDir)

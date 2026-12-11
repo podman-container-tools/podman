@@ -787,11 +787,22 @@ func (s *APIServer) registerImagesHandlers(r *mux.Router) error {
 	//    description: |
 	//      output configuration TBD
 	//      (As of version 1.xx)
+	//  - in: query
+	//    name: secrets
+	//    type: string
+	//    description: |
+	//      JSON array of build secret options, e.g.
+	//      `["id=mysecret,src=podman-build-secret-<id>"]`.
+	//      `src` names members of the build-context tar body. Secret files are relocated
+	//      under the builder scratch directory before building.
 	//  - in: body
 	//    name: inputStream
 	//    description: |
 	//      A tar archive compressed with one of the following algorithms:
 	//      identity (no compression), gzip, bzip2, xz.
+	//      Build secrets may be included as tar members named `podman-build-secret-*`;
+	//      the server relocates those members outside the build context before building
+	//      so they are not left next to a user-supplied context directory.
 	//    schema:
 	//      type: string
 	//      format: binary
@@ -1694,7 +1705,11 @@ func (s *APIServer) registerImagesHandlers(r *mux.Router) error {
 	// tags:
 	//  - images
 	// summary: Build image
-	// description: Build an image from the given Dockerfile(s)
+	// description: |
+	//   Build an image from the given Dockerfile(s). The request body is a build-context
+	//   tar (or multipart with additional contexts). Build secrets may be included as tar
+	//   members named `podman-build-secret-*`; the server relocates those members outside
+	//   the build context before building.
 	// parameters:
 	//  - in: header
 	//    name: Content-Type
@@ -2036,6 +2051,14 @@ func (s *APIServer) registerImagesHandlers(r *mux.Router) error {
 	//    default:
 	//    description: |
 	//      Add the image to the specified manifest list. Creates a manifest list if it does not exist.
+	//  - in: query
+	//    name: secrets
+	//    type: string
+	//    description: |
+	//      JSON array of build secret options, e.g.
+	//      `["id=mysecret,src=podman-build-secret-<id>"]`.
+	//      `src` names members of the build-context tar body. Secret files are relocated
+	//      under the builder scratch directory before building.
 	// produces:
 	// - application/json
 	// responses:
@@ -2062,8 +2085,20 @@ func (s *APIServer) registerImagesHandlers(r *mux.Router) error {
 	// tags:
 	//  - images
 	// summary: Create image from local build context
-	// description: Build an image from a local build context directory without requiring tar archive upload. The build context must already exist on the server filesystem.
+	// description: |
+	//   Build an image from a local build context directory without requiring a context
+	//   tar upload. The build context must already exist on the server filesystem.
+	//   When build secrets are used, clients may optionally send a small secrets-only
+	//   tar in the request body (`Content-Type: application/x-tar`); secret members are
+	//   unpacked under the builder scratch directory, not under `localcontextdir`.
 	// parameters:
+	//  - in: header
+	//    name: Content-Type
+	//    type: string
+	//    enum: ["application/x-tar", "application/tar"]
+	//    description: |
+	//      When set to `application/x-tar` (or `application/tar`), the request body is a
+	//      secrets-only tar archive. Omit the header when not sending secrets in the body.
 	//  - in: header
 	//    name: X-Registry-Config
 	//    type: string
@@ -2403,6 +2438,29 @@ func (s *APIServer) registerImagesHandlers(r *mux.Router) error {
 	//    default:
 	//    description: |
 	//      Add the image to the specified manifest list. Creates a manifest list if it does not exist.
+	//  - in: query
+	//    name: secrets
+	//    type: string
+	//    description: |
+	//      JSON array of build secret options, e.g.
+	//      `["id=mysecret,src=podman-build-secret-<id>"]`.
+	//      For local builds, `src` names members of the optional secrets tar body
+	//      (or files under the context for older clients). Secret files are kept
+	//      under the builder scratch directory, outside `localcontextdir`.
+	//  - in: body
+	//    name: secretsTar
+	//    description: |
+	//      Optional gzip-compressed tar of build secret files. Member names should match the
+	//      `src=` values in the `secrets` query parameter (typically `podman-build-secret-*`).
+	//      Secrets are unpacked under the builder scratch directory, outside `localcontextdir`.
+	//      Only used when `Content-Type` is `application/x-tar` or `application/tar`.
+	//    schema:
+	//      type: string
+	//      format: binary
+	// consumes:
+	// - application/json
+	// - application/x-tar
+	// - application/tar
 	// produces:
 	// - application/json
 	// responses:
