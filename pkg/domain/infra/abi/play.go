@@ -1909,6 +1909,39 @@ func (ic *ContainerEngine) PlayKubeDown(ctx context.Context, body io.Reader, opt
 		return nil, err
 	}
 
+	type pvcIdentity struct {
+		namespace string
+		name      string
+	}
+	newPVCIdentity := func(namespace, name string) pvcIdentity {
+		if namespace == "" {
+			namespace = metav1.NamespaceDefault
+		}
+		return pvcIdentity{namespace: namespace, name: name}
+	}
+
+	// Collect explicitly declared PVCs first so Pod references to the same
+	// namespaced object do not add a second removal target.
+	declaredPVCs := make(map[pvcIdentity]struct{})
+	addedPVCs := make(map[pvcIdentity]struct{})
+	if options.Force {
+		for _, document := range documentList {
+			kind, err := getKubeKind(document)
+			if err != nil {
+				return nil, fmt.Errorf("unable to read as kube YAML: %w", err)
+			}
+			if kind != kubeKindPersistentVolumeClaim {
+				continue
+			}
+
+			var pvcYAML v1.PersistentVolumeClaim
+			if err := yaml.Unmarshal(document, &pvcYAML); err != nil {
+				return nil, fmt.Errorf("unable to read YAML as Kube PersistentVolumeClaim: %w", err)
+			}
+			declaredPVCs[newPVCIdentity(pvcYAML.Namespace, pvcYAML.Name)] = struct{}{}
+		}
+	}
+
 	// sort kube kinds
 	documentList, err = sortKubeKinds(documentList)
 	if err != nil {
@@ -1932,6 +1965,10 @@ func (ic *ContainerEngine) PlayKubeDown(ctx context.Context, body io.Reader, opt
 			for _, vol := range podYAML.Spec.Volumes {
 				switch vs := vol.VolumeSource; {
 				case vs.PersistentVolumeClaim != nil:
+					identity := newPVCIdentity(podYAML.Namespace, vs.PersistentVolumeClaim.ClaimName)
+					if _, explicitlyDeclared := declaredPVCs[identity]; explicitlyDeclared {
+						continue
+					}
 					volumeNames = append(volumeNames, vs.PersistentVolumeClaim.ClaimName)
 				case vs.ConfigMap != nil:
 					volumeNames = append(volumeNames, vs.ConfigMap.Name)
@@ -1987,7 +2024,11 @@ func (ic *ContainerEngine) PlayKubeDown(ctx context.Context, body io.Reader, opt
 			if err := yaml.Unmarshal(document, &pvcYAML); err != nil {
 				return nil, fmt.Errorf("unable to read YAML as Kube PersistentVolumeClaim: %w", err)
 			}
-			volumeNames = append(volumeNames, pvcYAML.Name)
+			identity := newPVCIdentity(pvcYAML.Namespace, pvcYAML.Name)
+			if _, added := addedPVCs[identity]; !added {
+				volumeNames = append(volumeNames, pvcYAML.Name)
+				addedPVCs[identity] = struct{}{}
+			}
 		case kubeKindSecret:
 			var secret v1.Secret
 			if err := yaml.Unmarshal(document, &secret); err != nil {
