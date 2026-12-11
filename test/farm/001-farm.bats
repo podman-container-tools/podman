@@ -146,6 +146,29 @@ EOF
     run_podman image prune -f
 }
 
+# https://github.com/containers/podman/issues/27586
+@test "farm - build with an equivalent --platforms name" {
+    run_podman info --format '{{.Host.Arch}}'
+    ARCH=$output
+    # Request the node's own platform under a different but equivalent name:
+    # arm64 nodes report linux/arm64/v8, and x86_64 is an alias of amd64.
+    case "$ARCH" in
+        amd64) platform=linux/x86_64 ;;
+        arm64) platform=linux/arm64 ;;
+        *)     skip "no equivalent platform name for $ARCH" ;;
+    esac
+
+    iname="test-image-7"
+    run_podman farm build --local=false --platforms $platform --authfile $AUTHFILE --tls-verify=false -t $REGISTRY/$iname $FARM_TMPDIR
+    assert "$output" =~ "Farm \"$FARMNAME\" ready"
+
+    run_podman manifest inspect $iname
+    assert "$output" =~ $ARCH
+
+    run_podman manifest rm $iname
+    run_podman image prune -f
+}
+
 # Test out podman-remote
 
 @test "farm - build on farm node only (podman-remote)" {

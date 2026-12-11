@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/containerd/platforms"
 	"github.com/hashicorp/go-multierror"
 	"github.com/sirupsen/logrus"
 	"go.podman.io/buildah/define"
@@ -175,16 +176,18 @@ func (f *Farm) Schedule(ctx context.Context, platforms []string) (Schedule, erro
 			infoMutex.Lock()
 			defer infoMutex.Unlock()
 			for _, n := range inspect.NativePlatforms {
-				if _, assigned := native[n]; !assigned {
-					native[n] = name
+				np := normalizePlatform(n)
+				if _, assigned := native[np]; !assigned {
+					native[np] = name
 				}
 				if name == entities.LocalFarmImageBuilderName {
 					localPlatform = n
 				}
 			}
 			for _, e := range inspect.EmulatedPlatforms {
-				if _, assigned := emulated[e]; !assigned {
-					emulated[e] = name
+				ep := normalizePlatform(e)
+				if _, assigned := emulated[ep]; !assigned {
+					emulated[ep] = name
 				}
 			}
 			return nil
@@ -199,23 +202,48 @@ func (f *Farm) Schedule(ctx context.Context, platforms []string) (Schedule, erro
 	// Assign a build to the first node that could build it natively, and
 	// if there isn't one, the first one that can build it with the help of
 	// emulation, and if there aren't any, error out.
+	// Platforms are compared in normalized form, so that e.g. "linux/arm64"
+	// matches a builder that reports "linux/arm64/v8".
+	requested := make(map[string]string) // normalized -> platform as requested
 	for _, platform := range platforms {
-		if builder, ok := native[platform]; ok {
+		np := normalizePlatform(platform)
+		if builder, ok := native[np]; ok {
 			platformBuilders[platform] = builder
-		} else if builder, ok := emulated[platform]; ok {
+		} else if builder, ok := emulated[np]; ok {
 			platformBuilders[platform] = builder
 		} else {
 			return Schedule{}, fmt.Errorf("no builder capable of building for platform %q available", platform)
 		}
+		requested[np] = platform
 	}
 	// If local is set, prioritize building on local
 	if localPlatform != "" {
+		// If the local platform was requested under a different spelling,
+		// use that one so the platform isn't scheduled twice.
+		if platform, ok := requested[normalizePlatform(localPlatform)]; ok {
+			localPlatform = platform
+		}
 		platformBuilders[localPlatform] = entities.LocalFarmImageBuilderName
 	}
 	schedule := Schedule{
 		platformBuilders: platformBuilders,
 	}
 	return schedule, nil
+}
+
+// normalizePlatform returns the normalized form of an os/arch[/variant]
+// platform string, so that equivalent spellings such as "linux/arm64",
+// "linux/arm64/v8" and "linux/aarch64" compare equal.
+func normalizePlatform(platform string) string {
+	// Without an architecture, Parse would fill in the local host's values.
+	if !strings.Contains(platform, "/") {
+		return platform
+	}
+	p, err := platforms.Parse(platform)
+	if err != nil {
+		return platform
+	}
+	return platforms.Format(platforms.Normalize(p))
 }
 
 // Build runs a build using the specified targetplatform:service map.  If all
