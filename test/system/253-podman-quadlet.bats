@@ -310,7 +310,7 @@ EOF
     local install_dir=$(get_quadlet_install_dir)
 
     # Verify the application folder should not exists in $install_dir
-    if [[ -f "$install_dir/foo" ]]; then
+    if [[ -d "$install_dir/foo" ]]; then
             die "application folder should not exist in install directory $install_dir after removal"
     fi
 
@@ -403,7 +403,7 @@ EOF
     local install_dir=$(get_quadlet_install_dir)
 
     # Verify the application folder should not exists in $install_dir
-    if [[ -f "$install_dir/foo" ]]; then
+    if [[ -d "$install_dir/foo" ]]; then
             die "application folder should not exist in install directory $install_dir after removal"
     fi
 
@@ -423,7 +423,7 @@ EOF
 
     cat > $quadlet_dir/basic.container <<EOF
 [Container]
-Image=$Image
+Image=$IMAGE
 EOF
 
     HOST_PORT=$(random_free_port)
