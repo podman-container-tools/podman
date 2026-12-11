@@ -156,7 +156,8 @@ default_capabilities = [
 #
 #label = true
 
-# Logging driver for the container. Available options: k8s-file and journald.
+# Logging driver for the container. Available options: k8s-file, journald, and syslog.
+# The syslog driver requires conmon-v3.
 #
 #log_driver = "k8s-file"
 
@@ -180,6 +181,30 @@ default_capabilities = [
 # Containers logs default to truncated container ID as a tag.
 #
 #log_tag = ""
+
+# syslog_address is the default address for the syslog log driver.
+# It accepts the same values as --log-opt syslog-address, for example
+# udp://127.0.0.1:514 or tcp://loghost.example.com:514.
+# When empty, the syslog driver keeps its own default.
+# An explicit --log-opt syslog-address overrides this value.
+# This setting is used only when the effective log driver is syslog.
+#
+#syslog_address = ""
+
+# syslog_facility is the default facility for the syslog log driver.
+# It accepts the same values as --log-opt syslog-facility, for example local0.
+# When empty, the syslog driver keeps its own default.
+# An explicit --log-opt syslog-facility overrides this value.
+# This setting is used only when the effective log driver is syslog.
+#
+#syslog_facility = ""
+
+# Example: send container logs to a remote syslog server. Requires conmon-v3.
+#
+# log_driver = "syslog"
+# log_tag = "{{.Name}}"
+# syslog_address = "udp://127.0.0.1:514"
+# syslog_facility = "local0"
 
 # Default way to create a NET namespace for the container.
 # The option is mapped to the **--network** argument for the podman commands, it accepts the same values as that option.

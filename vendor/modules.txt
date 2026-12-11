@@ -812,7 +812,7 @@ go.podman.io/buildah/pkg/tmpdir
 go.podman.io/buildah/pkg/util
 go.podman.io/buildah/pkg/volumes
 go.podman.io/buildah/util
-# go.podman.io/common v0.70.1-0.20261205053309-67e03cef1ddb
+# go.podman.io/common v0.70.1-0.20261205053309-67e03cef1ddb => github.com/jankaluza/container-libs/common v0.0.0-20261209064353-3131f8cc5f3b
 ## explicit; go 1.26.0
 go.podman.io/common/internal
 go.podman.io/common/libimage
@@ -1273,3 +1273,4 @@ tags.cncf.io/container-device-interface/pkg/parser
 # tags.cncf.io/container-device-interface/specs-go v1.1.1
 ## explicit; go 1.19
 tags.cncf.io/container-device-interface/specs-go
+# go.podman.io/common => github.com/jankaluza/container-libs/common v0.0.0-20261209064353-3131f8cc5f3b
