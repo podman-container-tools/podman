@@ -244,6 +244,61 @@ EOF
     assert "$output" !~ "$quadlet_name" "list should not contain removed template"
 }
 
+@test "quadlet verb - rm units that are active but not running" {
+    # A container quadlet whose unit is Type=oneshot with
+    # RemainAfterExit=yes stays in the "active/exited" state after the
+    # container exits. Such a unit is still active: `quadlet rm` without
+    # --force must refuse to remove it, and `quadlet rm --force` must stop
+    # it before removing the file.
+    local quadlet_name="exited-quadlet-$(safename).container"
+    local quadlet_unit_name
+    quadlet_unit_name=$(quadlet_to_service_name "$quadlet_name")
+    local quadlet_file=$PODMAN_TMPDIR/$quadlet_name
+    cat > "$quadlet_file" <<EOF
+[Container]
+Image=$IMAGE
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EOF
+
+    run_podman quadlet install "$quadlet_file"
+    assert "$output" =~ "$quadlet_name" "install output should contain quadlet name"
+
+    systemctl_start "$quadlet_unit_name"
+
+    # Wait for the unit to reach the active/exited state.
+    for _ in $(seq 1 30); do
+        run_podman quadlet list --filter "status=active/exited"
+        if [[ "$output" == *"$quadlet_name"* ]]; then
+            break
+        fi
+        sleep 1
+    done
+    assert "$output" =~ "$quadlet_name" "unit should be in active/exited state"
+
+    # Removing without --force must be refused, even though the unit is
+    # not in the active/running state.
+    run_podman 125 quadlet rm "$quadlet_name"
+    assert "$output" =~ "$quadlet_name" "error message should contain quadlet name"
+    assert "$output" =~ "refusing to remove" "error message should explain the refusal"
+    # Verify the quadlet was not removed
+    run_podman quadlet list
+    assert "$output" =~ "$quadlet_name" "list should contain quadlet after refused removal"
+
+    # Removing with --force must stop the unit and remove the quadlet.
+    run_podman quadlet rm --force "$quadlet_name"
+    assert "$output" =~ "$quadlet_name" "remove output should contain quadlet name"
+    # Verify the quadlet was removed
+    run_podman quadlet list
+    assert "$output" !~ "$quadlet_name" "list should not contain removed quadlet"
+
+    # Verify --force stopped the unit before removing it.
+    run systemctl is-active "$quadlet_unit_name"
+    assert "$output" != "active" "unit should no longer be active after forced removal"
+}
+
 @test "quadlet verb - install multiple files from directory and remove by app name" {
     # Create a directory for multiple quadlet files
     local app_name="test-app-$(safename)"
