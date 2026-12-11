@@ -32,6 +32,7 @@ import (
 	"go.podman.io/podman/v6/pkg/lookup"
 	"go.podman.io/podman/v6/pkg/namespaces"
 	"go.podman.io/podman/v6/pkg/specgen"
+	"go.podman.io/podman/v6/pkg/specgenutil"
 	"go.podman.io/podman/v6/pkg/util"
 )
 
@@ -649,6 +650,9 @@ func (p *Pod) podWithContainers(ctx context.Context, containers []*Container, po
 			}
 			// Convert auto-update labels into kube annotations
 			maps.Copy(podAnnotations, getAutoUpdateAnnotations(ctr.Name(), ctr.Labels()))
+			// Carry over this container's explicit device cgroup rules so
+			// kube play can restore them on the recreated container.
+			maps.Copy(podAnnotations, deviceCgroupRuleAnnotations(ctr))
 			isInit := ctr.IsInitCtr()
 			// Since hostname is only set at pod level, set the hostname to the hostname of the first container we encounter
 			if hostname == "" {
@@ -835,6 +839,12 @@ func simplePodWithV1Containers(ctx context.Context, ctrs []*Container, getServic
 				kubeAnnotations[define.UlimitAnnotation] = strings.Join(ulimitArr, ",")
 			}
 		}
+
+		// Regenerate device cgroup rule annotations from this container's
+		// own OCI spec. The rules live in Linux.Resources.Devices; the
+		// generated YAML uses the container-suffixed key so each container
+		// in a pod keeps its own rules.
+		maps.Copy(kubeAnnotations, deviceCgroupRuleAnnotations(ctr))
 
 		if !ctr.HostNetwork() {
 			hostNetwork = false
@@ -1544,4 +1554,71 @@ func getAutoUpdateAnnotations(ctrName string, ctrLabels map[string]string) map[s
 	}
 
 	return annotations
+}
+
+// deviceCgroupRuleAnnotations returns the kube annotations carrying the
+// explicitly configured device cgroup rules for the container. The rules
+// are read from the container's OCI spec (Linux.Resources.Devices) and
+// keyed with the container-suffixed annotation name so each container in
+// a pod keeps its own rules. It returns nil when the container has no
+// explicit rules.
+func deviceCgroupRuleAnnotations(ctr *Container) map[string]string {
+	rules := deviceCgroupRulesFromSpec(ctr.config.Spec)
+	deviceCgroupRuleStrs := make([]string, 0, len(rules))
+	for _, rule := range rules {
+		deviceCgroupRuleStrs = append(deviceCgroupRuleStrs, formatDeviceCgroupRule(rule))
+	}
+	if len(deviceCgroupRuleStrs) == 0 {
+		return nil
+	}
+	ctrDeviceCgroupRuleAnnotation := define.DeviceCgroupRuleAnnotation + "/" + removeUnderscores(ctr.Name())
+	return map[string]string{ctrDeviceCgroupRuleAnnotation: strings.Join(deviceCgroupRuleStrs, ",")}
+}
+
+// deviceCgroupRulesFromSpec returns the explicitly configured device
+// cgroup rules recorded in the container's OCI spec. Each device node in
+// the spec is accompanied by exactly one automatically generated allow
+// entry in Linux.Resources.Devices (added for --device and
+// containers.conf devices, before any explicit rules), so one matching
+// entry per node is consumed as automatic. Non-allow entries such as the
+// default wildcard deny rule are skipped, and explicit rules that happen
+// to overlap a device node are preserved.
+func deviceCgroupRulesFromSpec(spec *specs.Spec) []specs.LinuxDeviceCgroup {
+	if spec == nil || spec.Linux == nil || spec.Linux.Resources == nil {
+		return nil
+	}
+	autoRules := make(map[deviceNodeKey]int)
+	for _, dev := range spec.Linux.Devices {
+		autoRules[deviceNodeKey{typ: dev.Type, major: dev.Major, minor: dev.Minor}]++
+	}
+	var rules []specs.LinuxDeviceCgroup
+	for _, rule := range spec.Linux.Resources.Devices {
+		if !rule.Allow {
+			continue
+		}
+		if rule.Major != nil && rule.Minor != nil {
+			key := deviceNodeKey{typ: rule.Type, major: *rule.Major, minor: *rule.Minor}
+			if autoRules[key] > 0 {
+				autoRules[key]--
+				continue
+			}
+		}
+		rules = append(rules, rule)
+	}
+	return rules
+}
+
+// deviceNodeKey identifies a device node or concrete device cgroup rule
+// by type and major/minor numbers.
+type deviceNodeKey struct {
+	typ   string
+	major int64
+	minor int64
+}
+
+// formatDeviceCgroupRule serializes a device cgroup rule in the
+// "<type> <major>:<minor> <access>" form used by kube annotations and
+// inspect output. Nil major/minor are rendered as wildcards.
+func formatDeviceCgroupRule(rule specs.LinuxDeviceCgroup) string {
+	return fmt.Sprintf("%s %s:%s %s", rule.Type, specgenutil.FormatIntPtr(rule.Major), specgenutil.FormatIntPtr(rule.Minor), rule.Access)
 }
