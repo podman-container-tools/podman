@@ -407,7 +407,7 @@ func (g *group) run(specs Specs) {
 		g.suite.selectiveLock.Unlock()
 
 		g.suite.currentSpecReport.State, g.suite.currentSpecReport.Failure = g.evaluateSkipStatus(spec)
-		g.suite.reporter.WillRun(g.suite.currentSpecReport)
+		g.suite.willRun()
 		g.suite.reportEach(spec, types.NodeTypeReportBeforeEach)
 
 		skip := g.suite.config.DryRun || g.suite.currentSpecReport.State.Is(types.SpecStateFailureStates|types.SpecStateSkipped|types.SpecStatePending)

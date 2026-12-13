@@ -125,6 +125,16 @@ func FinalizeProfilesAndReportsForSuites(suites TestSuites, cliConfig types.CLIC
 		}
 	}
 
+	// Process 1 is the only process that writes a suite's report files, so when it vanishes the CLI writes them
+	for _, suite := range reportableSuites.WithState(TestSuiteStateFailed) {
+		if suite.ReportOfVanishedPrimaryProc == nil {
+			continue
+		}
+		for _, format := range reportFormats {
+			format.GenerateFunc(*suite.ReportOfVanishedPrimaryProc, AbsPathForGeneratedAsset(format.ReportName, suite, cliConfig, 0))
+		}
+	}
+
 	// Merge reports unless we've been asked to keep them separate
 	if !cliConfig.KeepSeparateReports {
 		for _, format := range reportFormats {

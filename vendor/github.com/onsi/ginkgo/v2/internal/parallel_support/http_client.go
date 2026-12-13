@@ -69,8 +69,8 @@ func (client *httpClient) poll(path string, data any) error {
 		if resp.StatusCode == http.StatusGone {
 			return ErrorGone
 		}
-		if resp.StatusCode == http.StatusFailedDependency {
-			return ErrorFailed
+		if resp.StatusCode == http.StatusConflict {
+			return ErrorTreeMismatch
 		}
 		if resp.StatusCode != http.StatusOK {
 			return fmt.Errorf("received unexpected status code %d", resp.StatusCode)
@@ -82,8 +82,12 @@ func (client *httpClient) poll(path string, data any) error {
 	}
 }
 
-func (client *httpClient) PostSuiteWillBegin(report types.Report) error {
-	return client.post("/suite-will-begin", report)
+func (client *httpClient) PostSuiteWillBegin(report types.Report, specIdentities []string) error {
+	return client.post("/suite-will-begin", SuiteWillBeginMessage{Report: report, SpecIdentities: specIdentities})
+}
+
+func (client *httpClient) PostSpecWillRun(msg SpecWillRun) {
+	go client.post("/spec-will-run", msg)
 }
 
 func (client *httpClient) PostDidRun(report types.SpecReport) error {
@@ -135,16 +139,13 @@ func (client *httpClient) BlockUntilNonprimaryProcsHaveFinished() error {
 func (client *httpClient) BlockUntilAggregatedNonprimaryProcsReport() (types.Report, error) {
 	var report types.Report
 	err := client.poll("/aggregated-nonprimary-procs-report", &report)
-	if err == ErrorGone {
-		return types.Report{}, types.GinkgoErrors.AggregatedReportUnavailableDueToNodeDisappearing()
-	}
 	return report, err
 }
 
 func (client *httpClient) FetchNextCounter() (int, error) {
-	var counter ParallelIndexCounter
+	var counter int
 	err := client.poll("/counter", &counter)
-	return counter.Index, err
+	return counter, err
 }
 
 func (client *httpClient) PostAbort() error {
@@ -158,9 +159,12 @@ func (client *httpClient) ShouldAbort() bool {
 
 func (client *httpClient) Write(p []byte) (int, error) {
 	resp, err := http.Post(client.serverHost+"/emit-output", "text/plain;charset=UTF-8 ", bytes.NewReader(p))
-	resp.Body.Close()
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return 0, fmt.Errorf("failed to emit output")
 	}
-	return len(p), err
+	return len(p), nil
 }

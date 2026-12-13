@@ -2,8 +2,10 @@ package internal
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -80,7 +82,8 @@ type Suite struct {
 	*/
 	selectiveLock *sync.Mutex
 
-	client parallel_support.Client
+	client      parallel_support.Client
+	numWillRuns int
 }
 
 func NewSuite() *Suite {
@@ -673,6 +676,26 @@ func (suite *Suite) isRunningInParallel() bool {
 	return suite.config.ParallelTotal > 1
 }
 
+// willRun announces that the current spec or suite node is about to run.  It must be followed by exactly one processCurrentSpecReport.
+func (suite *Suite) willRun() {
+	suite.reporter.WillRun(suite.currentSpecReport)
+	if suite.isRunningInParallel() {
+		suite.numWillRuns += 1
+		report := suite.currentSpecReport
+		leafLocation := report.LeafNodeLocation
+		leafLocation.FullStackTrace = ""
+		suite.client.PostSpecWillRun(parallel_support.SpecWillRun{
+			Proc:                    suite.config.ParallelProcess,
+			Seq:                     suite.numWillRuns,
+			ContainerHierarchyTexts: report.ContainerHierarchyTexts,
+			LeafNodeType:            report.LeafNodeType,
+			LeafNodeText:            report.LeafNodeText,
+			LeafNodeLocation:        leafLocation,
+			LeafNodeLabels:          report.LeafNodeLabels,
+		})
+	}
+}
+
 func (suite *Suite) processCurrentSpecReport() {
 	suite.reporter.DidRun(suite.currentSpecReport)
 	if suite.isRunningInParallel() {
@@ -711,7 +734,7 @@ func (suite *Suite) runSpecs(description string, suiteLabels Labels, suiteSemVer
 
 	suite.reporter.SuiteWillBegin(suite.report)
 	if suite.isRunningInParallel() {
-		suite.client.PostSuiteWillBegin(suite.report)
+		suite.client.PostSuiteWillBegin(suite.report, specIdentities(specs))
 	}
 
 	suite.report.SuiteSucceeded = true
@@ -732,7 +755,11 @@ func (suite *Suite) runSpecs(description string, suiteLabels Labels, suiteSemVer
 
 		for {
 			groupedSpecIdx, err := nextIndex()
-			if err != nil {
+			if errors.Is(err, parallel_support.ErrorTreeMismatch) {
+				suite.report.SpecialSuiteFailureReasons = append(suite.report.SpecialSuiteFailureReasons, "Parallel processes built different spec trees")
+				suite.report.SuiteSucceeded = false
+				break
+			} else if err != nil {
 				suite.report.SpecialSuiteFailureReasons = append(suite.report.SpecialSuiteFailureReasons, fmt.Sprintf("Failed to iterate over specs:\n%s", err.Error()))
 				suite.report.SuiteSucceeded = false
 				break
@@ -790,6 +817,17 @@ func (suite *Suite) runSpecs(description string, suiteLabels Labels, suiteSemVer
 	return suite.report.SuiteSucceeded
 }
 
+// specIdentities describes every spec by its full text and location, sorted so that processes can compare the specs they built as a multiset.
+// Insertion order inside an Ordered container may differ between processes (iterating over a map) and doesn't change how specs are shared.
+func specIdentities(specs Specs) []string {
+	identities := make([]string, len(specs))
+	for i := range specs {
+		identities[i] = specs[i].Text() + "  (" + specs[i].FirstNodeWithType(types.NodeTypeIt).CodeLocation.String() + ")"
+	}
+	sort.Strings(identities)
+	return identities
+}
+
 func (suite *Suite) runBeforeSuite(numSpecsThatWillBeRun int) {
 	beforeSuiteNode := suite.suiteNodes.FirstNodeWithType(types.NodeTypeBeforeSuite | types.NodeTypeSynchronizedBeforeSuite)
 	if !beforeSuiteNode.IsZero() && numSpecsThatWillBeRun > 0 {
@@ -802,7 +840,7 @@ func (suite *Suite) runBeforeSuite(numSpecsThatWillBeRun int) {
 		}
 		suite.selectiveLock.Unlock()
 
-		suite.reporter.WillRun(suite.currentSpecReport)
+		suite.willRun()
 		suite.runSuiteNode(beforeSuiteNode)
 		if suite.currentSpecReport.State.Is(types.SpecStateSkipped) {
 			suite.report.SpecialSuiteFailureReasons = append(suite.report.SpecialSuiteFailureReasons, "Suite skipped in BeforeSuite")
@@ -824,7 +862,7 @@ func (suite *Suite) runAfterSuiteCleanup(numSpecsThatWillBeRun int) {
 		}
 		suite.selectiveLock.Unlock()
 
-		suite.reporter.WillRun(suite.currentSpecReport)
+		suite.willRun()
 		suite.runSuiteNode(afterSuiteNode)
 		suite.processCurrentSpecReport()
 	}
@@ -841,7 +879,7 @@ func (suite *Suite) runAfterSuiteCleanup(numSpecsThatWillBeRun int) {
 			}
 			suite.selectiveLock.Unlock()
 
-			suite.reporter.WillRun(suite.currentSpecReport)
+			suite.willRun()
 			suite.runSuiteNode(cleanupNode)
 			suite.processCurrentSpecReport()
 		}
@@ -1020,7 +1058,7 @@ func (suite *Suite) runReportSuiteNodesIfNeedBe(nodeType types.NodeType) {
 		}
 		suite.selectiveLock.Unlock()
 
-		suite.reporter.WillRun(suite.currentSpecReport)
+		suite.willRun()
 		suite.runReportSuiteNode(node, suite.report)
 		suite.processCurrentSpecReport()
 	}

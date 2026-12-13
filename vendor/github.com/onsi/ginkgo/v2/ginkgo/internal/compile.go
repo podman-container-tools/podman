@@ -59,7 +59,11 @@ func CompileSuite(suite TestSuite, goFlagsConfig types.GoFlagsConfig, preserveSy
 		return suite
 	}
 
-	cmd := exec.Command("go", args...)
+	goBinary := os.Getenv("GINKGO_GOBINARY")
+	if goBinary == "" {
+		goBinary = "go"
+	}
+	cmd := exec.Command(goBinary, args...)
 	cmd.Dir = suite.Path
 	output, err := cmd.CombinedOutput()
 	if err != nil {
