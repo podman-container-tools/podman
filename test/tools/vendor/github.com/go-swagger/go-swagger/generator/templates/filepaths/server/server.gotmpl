@@ -1,0 +1,6 @@
+{{ define "target" }}{{/* The folder where serverServer renders. */}}
+{{ joinFilePath .Target (toPackagePath .ServerPackage) }}
+{{ end -}}
+{{ define "fileName" }}{{/* The written file name. */}}
+server.go
+{{ end -}}

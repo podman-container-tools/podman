@@ -17,7 +17,87 @@ import (
 // Its Layout is applied as a set of overrides on top of the default render plan
 // during [GenOpts.Prepare] (see resolveSections).
 type LanguageDefinition struct {
-	Layout SectionOpts `mapstructure:"layout"`
+	Layout     SectionOpts    `mapstructure:"layout"`
+	Formatting FormattingOpts `mapstructure:"formatting"`
+	Naming     NamingOpts     `mapstructure:"naming"`
+	Templates  TemplatesOpts  `mapstructure:"templates"`
+}
+
+// NamingOpts configures how names from the spec become go identifiers and file names.
+//
+// In a configuration file:
+//
+//	naming:
+//	  legacy: true
+//	  title_case_caps_runs: true
+type NamingOpts struct {
+	// Legacy names things as go-swagger did up to v0.36, with github.com/go-openapi/swag/mangling.
+	Legacy bool `mapstructure:"legacy"`
+
+	// TitleCaseCapsRuns title-cases a word written in upper case that is not a known initialism: "ACMEChallengeType"
+	// gives AcmeChallengeType. It has no effect with Legacy.
+	TitleCaseCapsRuns bool `mapstructure:"title_case_caps_runs"`
+}
+
+// TemplatesOpts configures the functions the templates may call.
+//
+// In a configuration file:
+//
+//	templates:
+//	  sprig: true
+type TemplatesOpts struct {
+	// Sprig adds the functions of github.com/Masterminds/sprig/v3. A go-swagger function of the same name wins.
+	Sprig bool `mapstructure:"sprig"`
+}
+
+// FormattingOpts configures how the generated go code is formatted.
+//
+// In a configuration file:
+//
+//	formatting:
+//	  gofumpt:
+//	    enabled: true
+//	    lang_version: go1.25
+//	    extra_rules: [group_params]
+type FormattingOpts struct {
+	GoFumpt GoFumptOpts `mapstructure:"gofumpt"`
+}
+
+// GoFumptOpts applies the rules of gofumpt (mvdan.cc/gofumpt) on top of gofmt.
+type GoFumptOpts struct {
+	Enabled bool `mapstructure:"enabled"`
+
+	// LangVersion is the go version the generated code targets, as in "go1.25". gofumpt holds back
+	// the rules that need a newer language. Empty means go1, which holds back all of them.
+	LangVersion string `mapstructure:"lang_version"`
+
+	// ExtraRules turns on rules gofumpt leaves off, as named by its -extra flag: "group_params",
+	// "clothe_returns", "balance_calls".
+	ExtraRules []string `mapstructure:"extra_rules"`
+}
+
+// DefaultConfig returns the settings a configuration file may hold, at their default values,
+// keyed as [ReadConfig] reads them.
+//
+// It leaves out the `layout:` section. A layout replaces the sections it names for every generate command,
+// so no single default fits: a server layout applied to "generate client" would render server templates.
+func DefaultConfig() map[string]any {
+	return map[string]any{
+		"formatting": map[string]any{
+			"gofumpt": map[string]any{
+				"enabled":      false,
+				"lang_version": "",
+				"extra_rules":  []string{},
+			},
+		},
+		"naming": map[string]any{
+			"legacy":               false,
+			"title_case_caps_runs": false,
+		},
+		"templates": map[string]any{
+			"sprig": false,
+		},
+	}
 }
 
 // LanguageConfig structure that is obtained from parsing a config file.

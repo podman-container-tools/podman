@@ -1,0 +1,14 @@
+{{- /* switches to the appropriate serializer for any given type */}}
+{{- if and .IsSubType (not .HasBaseType) }}
+  {{ template "subType" . }}
+{{- else if .IsTuple }}
+  {{ template "tuple" . }}
+{{- else if .HasBaseType }}
+  {{ template "subType" . }}
+{{- else if .IsAdditionalProperties }}
+  {{ template "additionalProperties" . }}
+{{- else if and (gt (len .AllOf) 0) (not .IsSubType ) }}
+  {{ template "allOf" . }}
+{{- else if and .IsComplexObject .StrictAdditionalProperties }}
+  {{ template "noAdditionalProperties" . }}
+{{- end }}

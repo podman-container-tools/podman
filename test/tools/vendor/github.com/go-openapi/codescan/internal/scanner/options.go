@@ -342,8 +342,7 @@ type Options struct {
 	//
 	// An interface method has no "natural" JSON serialization (Go's encoding/json cannot marshal
 	// embedded interface methods without a custom marshaler), so codescan invents a default property
-	// name by running the swag/mangling ToJSONName transform on the Go method name (`CreatedAt` →
-	// `createdAt`, `ID` → `id`).
+	// name by running mangling.GoMangler.JSONName on the Go method name (`CreatedAt` → `createdAt`, `ID` → `id`).
 	//
 	// This convention will not always match the author's intent — e.g. an interface already named
 	// for its JSON shape, or a codebase with its own canonical-name discipline.
@@ -374,6 +373,21 @@ type Options struct {
 	// everywhere.
 	// See go-swagger/go-swagger#2922.
 	SkipEnumDescriptions bool
+
+	// TitleCaseCapsRuns title-cases a word written in upper case that is not made of known initialisms, wherever
+	// codescan builds a name: a definition name prefixed with its package to resolve a collision, and the JSON name
+	// of an interface method.
+	//
+	//   - false (default): such a word keeps its case, as with github.com/go-openapi/swag/mangling:
+	//     APIACMEChallengeType, getACME.
+	//   - true: it is title-cased: APIAcmeChallengeType, getAcme. A name built this way gives the same name when built
+	//     again from itself.
+	//
+	// A known initialism keeps its case either way (APIHTTPClient), and the first word of an interface method's JSON
+	// name is lower-cased whole either way (ACMEChallenge gives acmeChallenge).
+	// Names taken from the source as written — a type name with no collision, a JSON tag, `swagger:name` — never
+	// change. See go-openapi/codescan#199.
+	TitleCaseCapsRuns bool
 
 	// NameConcatBudget tunes the readability cutoff used when the name-identity reduce stage
 	// deconflicts colliding definition names by concatenating package segments (b.Test / c.Test ->

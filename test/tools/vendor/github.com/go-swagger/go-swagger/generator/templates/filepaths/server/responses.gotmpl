@@ -1,0 +1,6 @@
+{{ define "target" }}{{/* The folder where serverResponses renders. */}}
+{{ if .UseTags }}{{ joinFilePath .Target (toPackagePath .ServerPackage) (toPackagePath .APIPackage) (toPackagePath .Package) }}{{ else }}{{ joinFilePath .Target (toPackagePath .ServerPackage) (toPackagePath .Package) }}{{ end }}
+{{ end -}}
+{{ define "fileName" }}{{/* The written file name. */}}
+{{ (snakize (pascalize .Name)) }}_responses.go
+{{ end -}}

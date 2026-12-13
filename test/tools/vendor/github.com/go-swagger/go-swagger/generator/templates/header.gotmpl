@@ -7,7 +7,15 @@
 package {{.Package}}
 
 import (
+{{- template "importsStdlib" }}
+
+{{- template "importsOpenapi" }}
+  "bytes"
+  "context"
+  "encoding/json"
   stderrors "errors"
+  "io"
+  "strconv"
 
   "github.com/go-openapi/strfmt"
 {{- if .DefaultImports }}

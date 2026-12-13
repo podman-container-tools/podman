@@ -4,59 +4,36 @@
 // Package validate provides methods to validate a swagger specification,
 // as well as tools to validate data against their schema.
 //
-// This package follows Swagger 2.0. specification (aka OpenAPI 2.0). Reference.
-// can be found here: https://github.com/OAI/OpenAPI-Specification/blob/master/versions/2.0.md.
+// This package follows the Swagger 2.0 specification (aka OpenAPI 2.0):
+// https://github.com/OAI/OpenAPI-Specification/blob/master/versions/2.0.md.
 //
 // # Validating a specification
 //
-// Validates a spec document (from JSON or YAML) against the JSON schema for swagger,
-// then checks a number of extra rules that can't be expressed in JSON schema.
+// [Spec] and [SpecValidator.Validate] check a spec document (from JSON or YAML) in six stages:
 //
-// The lists below hold the extra rules only. The meta-schema already settles a great deal on its
-// own, and where it does, no rule is repeated here: collectionFormat, say, must be one of csv, ssv,
-// tsv or pipes, widened with multi for a query or formData parameter, and a body parameter may not
-// carry one at all — all of that comes out of the meta-schema, at every location it applies to.
+//  1. the Swagger 2.0 JSON schema, which enforces most of the structure;
+//  2. references: every $ref must resolve;
+//  3. rules the JSON schema cannot express: paths and path parameters, parameters,
+//     unique operation ids, security requirements, discriminators, required properties,
+//     allOf ancestry and regular expressions;
+//  4. default values, which must validate against their schema;
+//  5. examples, which should validate against their schema;
+//  6. unused definitions, parameters and responses, dubious $ref locations and names with line breaks.
+//
+// Defaults that fail are errors. Examples that fail are warnings, as are the checks of stage 6.
+// A specification with warnings and no errors is valid.
+//
+// By default, validation stops after stage 1, 2 or 3 when that stage found errors.
+// Use [SetContinueOnErrors] or [Opts].ContinueOnErrors to run every stage.
+//
+// The full list of checks, with the message each one produces, is in
+// https://github.com/go-openapi/validate/blob/master/docs/SPEC_VALIDATION.md.
 //
 // Entry points:
 //
-//   - Spec()
-//   - [NewSpecValidator]()
-//   - [SpecValidator].Validate()
-//
-// Reported as errors:
-//
-//	[x] definition can't declare a property that's already defined by one of its ancestors
-//	[x] definition's ancestor can't be a descendant of the same model
-//	[x] path uniqueness: each api path should be non-verbatim (account for path param names) unique per method. Validation can be laxed by disabling StrictPathParamUniqueness.
-//	[x] each security reference should contain only unique scopes
-//	[x] each security scope in a security definition should be unique
-//	[x] a discriminator must name a property the schema defines and lists as required
-//	[x] each security requirement must name a scheme declared in securityDefinitions
-//	[x] only an oauth2 security requirement may list scopes: every other scheme type must list none
-//	[x] parameters in path must be unique
-//	[x] each path parameter must correspond to a parameter placeholder and vice versa
-//	[x] each referenceable definition must have references
-//	[x] each definition property listed in the required array must be defined in the properties of the model
-//	[x] each parameter should have a unique `name` and `type` combination
-//	[x] each operation should have only 1 parameter of type body
-//	[x] each reference must point to a valid object
-//	[x] every default value that is specified must validate against the schema for that property
-//	[x] items property is required for all schemas/definitions of type `array`
-//	[x] path parameters must be declared a required
-//	[x] headers must not contain $ref
-//	[x] schema and property examples provided must validate against their respective object's schema
-//	[x] examples provided must validate their schema
-//
-// Reported as warnings:
-//
-//	[x] path parameters should not contain any of [{,},\w]
-//	[x] empty path
-//	[x] unused definitions
-//	[x] unsupported validation of examples on non-JSON media types
-//	[x] examples in response without schema
-//	[x] readOnly properties should not be required
-//	[x] an oauth2 security requirement names a scope its security scheme does not declare
-//	[x] collectionFormat is written on a parameter, header or items whose type is not array
+//   - [Spec]
+//   - [NewSpecValidator]
+//   - [SpecValidator.Validate]
 //
 // # Validating a schema
 //
@@ -76,11 +53,11 @@
 //
 // With the current version of this package, the following aspects of swagger are not yet supported:
 //
-//	[ ] errors and warnings are not reported with key/line number in spec
-//	[ ] default values and examples on responses only support application/json producer type
-//	[ ] invalid numeric constraints (such as Minimum, etc..) are not checked except for default and example values
-//	[ ] valid js ECMA regexp not supported by Go regexp engine are considered invalid
-//	[ ] arbitrary large numbers are not supported: max is math.MaxFloat64
+//   - Errors and warnings are not reported with a line number in the spec.
+//   - Response examples are checked only for the application/json media type.
+//   - Invalid numeric constraints (such as minimum) are not checked, except on default and example values.
+//   - Patterns are compiled with Go regexp: a valid ECMA pattern that Go does not support is reported as invalid.
+//   - Numbers larger than math.MaxFloat64 are not supported.
 //
 // Left out by design, rather than pending: a discriminator value is not checked against the schema
 // names it may take. That clause of the swagger rule constrains an instance rather than the

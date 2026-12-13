@@ -14,10 +14,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/go-openapi/codegen/mangling"
 	ownpackages "github.com/go-openapi/codescan/internal/packages"
 	"github.com/go-openapi/codescan/internal/parsers"
 	"github.com/go-openapi/codescan/internal/parsers/grammar"
-	"github.com/go-openapi/swag/mangling"
 	"golang.org/x/tools/go/packages"
 )
 
@@ -100,11 +100,10 @@ type ScanCtx struct {
 	readBackFailed map[string]bool
 
 	// mangler is the shared name mangler used for godoc humanization (the CleanGoDoc option) and
-	// reusable by any builder needing swag-style name transforms.
+	// reusable by any builder needing name transforms.
 	//
-	// Constructed once per scan; its methods are pool-backed and safe to call across the (currently
-	// sequential) per-decl builds.
-	mangler *mangling.NameMangler
+	// Constructed once per scan. A GoMangler is an immutable value, safe for concurrent use.
+	mangler *mangling.GoMangler
 }
 
 // loadPackages resolves a scan's patterns into loaded, type-checked packages.
@@ -350,7 +349,7 @@ func NewScanCtx(opts *Options) (*ScanCtx, error) {
 		return nil, err
 	}
 
-	mangler := mangling.NewNameMangler()
+	mangler := NewMangler(opts.TitleCaseCapsRuns)
 
 	return &ScanCtx{
 		pkgs:           pkgs,
@@ -471,8 +470,8 @@ func (s *ScanCtx) CleanGoDoc() bool {
 	return s.opts.CleanGoDoc
 }
 
-// Mangler returns the scan's shared name mangler (swag-style name transforms).
-func (s *ScanCtx) Mangler() *mangling.NameMangler {
+// Mangler returns the scan's shared name mangler.
+func (s *ScanCtx) Mangler() *mangling.GoMangler {
 	return s.mangler
 }
 

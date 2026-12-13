@@ -39,10 +39,11 @@
 package security
 
 import (
+	"fmt"
 	"strings"
 
 	yamlparser "github.com/go-openapi/codescan/internal/parsers/yaml"
-	"go.yaml.in/yaml/v3"
+	"github.com/go-openapi/go-yaml/codec"
 )
 
 // Requirement is one Security Requirement Object: a map from scheme name to its scope list.
@@ -64,82 +65,74 @@ func Parse(body string) []Requirement {
 	// securityDefinitions / Tags bodies do.
 	normalised := strings.Join(yamlparser.RemoveIndent(strings.Split(body, "\n")), "\n")
 
-	var doc yaml.Node
-	if err := yaml.Unmarshal([]byte(normalised), &doc); err != nil {
-		return nil
-	}
-	if len(doc.Content) == 0 {
+	root, err := yamlparser.ParseOrdered(normalised)
+	if err != nil {
 		return nil
 	}
 
-	return fromRoot(doc.Content[0])
+	return fromRoot(root)
 }
 
-// fromRoot dispatches on the top-level YAML node shape.
-func fromRoot(root *yaml.Node) []Requirement {
-	switch root.Kind {
-	case yaml.SequenceNode:
+// fromRoot dispatches on the top-level YAML value shape.
+func fromRoot(root any) []Requirement {
+	switch root := root.(type) {
+	case []any:
 		// Canonical OpenAPI: a list of requirement objects (plus the bare-name shorthand).
 		// An empty list is the explicit opt-out, so the non-nil empty slice is intentional.
-		result := make([]Requirement, 0, len(root.Content))
-		for _, item := range root.Content {
+		result := make([]Requirement, 0, len(root))
+		for _, item := range root {
 			if req := requirementFromItem(item); req != nil {
 				result = append(result, req)
 			}
 		}
 		return result
-	case yaml.MappingNode:
+	case codec.MapSlice:
 		// Legacy shorthand: one single-scheme requirement per top-level key (OR).
 		return legacyMapping(root)
-	case yaml.ScalarNode:
+	default:
 		// A single bare scheme name with no scopes.
-		if name := strings.TrimSpace(root.Value); name != "" {
+		if name, ok := scalarText(root); ok && name != "" {
 			return []Requirement{{name: []string{}}}
 		}
-		return nil
-	default:
 		return nil
 	}
 }
 
 // requirementFromItem builds one Requirement from a sequence item: either a mapping (one or more AND-combined schemes)
 // or a bare scalar scheme name.
-func requirementFromItem(item *yaml.Node) Requirement {
-	switch item.Kind {
-	case yaml.ScalarNode:
-		name := strings.TrimSpace(item.Value)
-		if name == "" {
-			return nil
-		}
-		return Requirement{name: []string{}}
-	case yaml.MappingNode:
+func requirementFromItem(item any) Requirement {
+	if mapping, ok := item.(codec.MapSlice); ok {
 		req := Requirement{}
-		for i := 0; i+1 < len(item.Content); i += 2 {
-			name := strings.TrimSpace(item.Content[i].Value)
+		for key, value := range mapping.All() {
+			name, _ := scalarText(key)
 			if name == "" {
 				continue
 			}
-			req[name] = coerceScopes(item.Content[i+1])
+			req[name] = coerceScopes(value)
 		}
 		if len(req) == 0 {
 			return nil
 		}
 		return req
-	default:
+	}
+
+	name, ok := scalarText(item)
+	if !ok || name == "" {
 		return nil
 	}
+	return Requirement{name: []string{}}
 }
 
 // legacyMapping turns a bare top-level mapping into one single-scheme requirement per key, in document order (OR
 // semantics).
-func legacyMapping(node *yaml.Node) []Requirement {
+func legacyMapping(mapping codec.MapSlice) []Requirement {
 	var result []Requirement
-	for i := 0; i+1 < len(node.Content); i += 2 {
-		name := strings.TrimSpace(node.Content[i].Value)
+	for key, value := range mapping.All() {
+		name, _ := scalarText(key)
 		if name == "" {
 			continue
 		}
-		result = append(result, Requirement{name: coerceScopes(node.Content[i+1])})
+		result = append(result, Requirement{name: coerceScopes(value)})
 	}
 	return result
 }
@@ -148,26 +141,36 @@ func legacyMapping(node *yaml.Node) []Requirement {
 // items; a scalar value is treated as the legacy comma-separated list; null/empty yields no scopes.
 //
 // The result is always non-nil so an empty scope list marshals as `[]`.
-func coerceScopes(node *yaml.Node) []string {
+func coerceScopes(value any) []string {
 	scopes := []string{}
-	if node == nil {
+	if items, ok := value.([]any); ok {
+		for _, item := range items {
+			if v, _ := scalarText(item); v != "" {
+				scopes = append(scopes, v)
+			}
+		}
 		return scopes
 	}
-	switch node.Kind {
-	case yaml.SequenceNode:
-		for _, s := range node.Content {
-			if v := strings.TrimSpace(s.Value); v != "" {
-				scopes = append(scopes, v)
-			}
+
+	text, _ := scalarText(value)
+	for part := range strings.SplitSeq(text, ",") {
+		if v := strings.TrimSpace(part); v != "" {
+			scopes = append(scopes, v)
 		}
-	case yaml.ScalarNode:
-		for part := range strings.SplitSeq(node.Value, ",") {
-			if v := strings.TrimSpace(part); v != "" {
-				scopes = append(scopes, v)
-			}
-		}
-	default:
-		// MappingNode / AliasNode / DocumentNode are not valid scope shapes.
 	}
 	return scopes
+}
+
+// scalarText returns a decoded scalar as trimmed text, and false for a sequence or a mapping. A null is the empty text.
+func scalarText(value any) (string, bool) {
+	switch value := value.(type) {
+	case nil:
+		return "", true
+	case string:
+		return strings.TrimSpace(value), true
+	case []any, codec.MapSlice:
+		return "", false
+	default:
+		return fmt.Sprint(value), true
+	}
 }

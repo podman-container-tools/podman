@@ -13,12 +13,14 @@ import (
 
 	"github.com/go-openapi/analysis"
 	"github.com/go-openapi/spec"
+	"github.com/go-swagger/go-swagger/generator/internal/extensions"
 )
 
-// GenCommon contains common properties needed across
-// definitions, app and operations
-// TargetImportPath may be used by templates to import other (possibly
-// generated) packages in the generation path (e.g. relative to GOPATH).
+// GenCommon contains common properties needed across definitions, app and operations.
+//
+// TargetImportPath may be used by templates to import other (possibly generated) packages in the generation path
+// (e.g. relative to GOPATH).
+//
 // TargetImportPath is NOT used by standard templates.
 type GenCommon struct {
 	Copyright        string
@@ -26,8 +28,7 @@ type GenCommon struct {
 	RootedErrorPath  bool // wants array and map types to have a path corresponding to their type in reported errors
 }
 
-// GenDefinition contains all the properties to generate a
-// definition from a swagger spec.
+// GenDefinition contains all the properties to generate a definition from a swagger spec.
 type GenDefinition struct {
 	GenCommon
 	GenSchema
@@ -41,8 +42,9 @@ type GenDefinition struct {
 	External       bool
 }
 
-// GenDefinitions represents a list of operations to generate
-// this implements a sort by operation id.
+// GenDefinitions represents a list of operations to generate.
+//
+// It supports sorting by definition name.
 type GenDefinitions []GenDefinition
 
 func (g GenDefinitions) Len() int           { return len(g) }
@@ -117,7 +119,7 @@ func (g GenSchema) PrintTags() string {
 	tags := make(map[string]string, sensibleDefaultTagsAlloc)
 	orderedTags := make([]string, 0, sensibleDefaultTagsAlloc)
 
-	tags["json"] = g.renderMarshalTag()
+	tags["json"] = g.renderMarshalTag(g.IsJSONString)
 	orderedTags = append(orderedTags, "json")
 
 	if len(g.XMLName) > 0 {
@@ -130,7 +132,10 @@ func (g GenSchema) PrintTags() string {
 	}
 
 	// Add extra struct tags, only if the tag hasn't already been set, i.e. example.
-	// Extra struct tags have the same value has the `json` tag.
+	//
+	// Extra struct tags have the same value as the `json` tag, without the ",string" option
+	// set by x-go-json-string: only encoding/json knows it, and yaml.v3 panics on it.
+	extraTag := g.renderMarshalTag(false)
 	for _, tag := range g.StructTags {
 		if _, exists := tags[tag]; exists {
 			// dedupe
@@ -144,7 +149,7 @@ func (g GenSchema) PrintTags() string {
 		case tag == "description" && len(g.Description) > 0:
 			tags["description"] = g.Description
 		default:
-			tags[tag] = tags["json"]
+			tags[tag] = extraTag
 		}
 
 		orderedTags = append(orderedTags, tag)
@@ -204,7 +209,25 @@ func (g GenSchema) ToString() string {
 	return g.resolvedType.ToString(g.ValueExpression)
 }
 
-func (g GenSchema) renderMarshalTag() string {
+// ErrPath returns a quoted error location.
+func (g GenSchema) ErrPath() string {
+	pth := g.Path
+
+	if pth == "" {
+		if g.WantsRootedErrorPath && (g.IsArray || g.IsMap) {
+			return strconv.Quote("[" + g.Name + "]")
+		}
+
+		return `""`
+	}
+
+	return pth
+}
+
+// renderMarshalTag renders the value of the json tag, and of the extra tags copied from it.
+//
+// withJSONString adds the ",string" option.
+func (g GenSchema) renderMarshalTag(withJSONString bool) string {
 	if g.HasBaseType {
 		return "-"
 	}
@@ -217,7 +240,7 @@ func (g GenSchema) renderMarshalTag() string {
 		result.WriteString(",omitempty")
 	}
 
-	if g.IsJSONString {
+	if withJSONString {
 		result.WriteString(",string")
 	}
 
@@ -227,8 +250,8 @@ func (g GenSchema) renderMarshalTag() string {
 func (g GenSchemaList) Len() int      { return len(g) }
 func (g GenSchemaList) Swap(i, j int) { g[i], g[j] = g[j], g[i] }
 func (g GenSchemaList) Less(i, j int) bool {
-	a, okA := g[i].Extensions[xOrder].(float64)
-	b, okB := g[j].Extensions[xOrder].(float64)
+	a, okA := g[i].Extensions[extensions.Order].(float64)
+	b, okB := g[j].Extensions[extensions.Order].(float64)
 
 	// If both properties have x-order defined, then the one with lower x-order is smaller
 	if okA && okB {
@@ -289,6 +312,15 @@ type GenResponse struct {
 	ReturnErrors     bool
 }
 
+// ErrPath returns a quoted error location.
+func (g GenResponse) ErrPath() string {
+	if g.Path == "" {
+		return `""`
+	}
+
+	return g.Path
+}
+
 // GenResponseExamples is a sortable collection []GenResponseExample.
 type GenResponseExamples []GenResponseExample
 
@@ -343,6 +375,15 @@ func (h *GenHeader) ItemsDepth() string {
 // ToString returns a string conversion expression for the header.
 func (h GenHeader) ToString() string {
 	return h.resolvedType.ToString(h.ValueExpression)
+}
+
+// ErrPath returns a quoted error location.
+func (h GenHeader) ErrPath() string {
+	if h.Path == "" {
+		return `""`
+	}
+
+	return h.Path
 }
 
 // GenHeaders is a sorted collection of headers for codegen.
@@ -466,12 +507,33 @@ func (g GenParameter) ToString() string {
 	return g.resolvedType.ToString(g.ValueExpression)
 }
 
+// ErrPath returns a quoted error location.
+func (g GenParameter) ErrPath() string {
+	if g.Path == "" {
+		return `""`
+	}
+
+	return g.Path
+}
+
 // GenParameters represents a sorted parameter collection.
 type GenParameters []GenParameter
 
-func (g GenParameters) Len() int           { return len(g) }
-func (g GenParameters) Less(i, j int) bool { return g[i].Name < g[j].Name }
-func (g GenParameters) Swap(i, j int)      { g[i], g[j] = g[j], g[i] }
+func (g GenParameters) Len() int { return len(g) }
+
+// Less sorts parameters by name, then by location.
+//
+// Parameters may share a name in different locations (e.g. "path" in path and in query).
+// The location breaks the tie, so the order does not depend on the order of the input.
+func (g GenParameters) Less(i, j int) bool {
+	if g[i].Name != g[j].Name {
+		return g[i].Name < g[j].Name
+	}
+
+	return g[i].Location < g[j].Location
+}
+
+func (g GenParameters) Swap(i, j int) { g[i], g[j] = g[j], g[i] }
 
 // HasSomeDefaults returns true is at least one parameter has a default value set.
 func (g GenParameters) HasSomeDefaults() bool {
@@ -528,6 +590,15 @@ func (g GenItems) UnderlyingType() string {
 // ToString returns a string conversion expression for the item.
 func (g GenItems) ToString() string {
 	return g.resolvedType.ToString(g.ValueExpression)
+}
+
+// ErrPath returns a quoted error location.
+func (g GenItems) ErrPath() string {
+	if g.Path == "" {
+		return `""`
+	}
+
+	return g.Path
 }
 
 // GenOperationGroup represents a named (tagged) group of operations.
@@ -673,6 +744,16 @@ type GenOperation struct {
 	ExternalDocs     *spec.ExternalDocumentation
 	Produces         []string // original produces for operation (for doc)
 	Consumes         []string // original consumes for operation (for doc)
+	GenOpts          *GenOpts
+}
+
+// ErrPath returns a quoted error location.
+func (g GenOperation) ErrPath() string {
+	if g.Path == "" {
+		return `""`
+	}
+
+	return g.Path
 }
 
 // GenOperations represents a list of operations to generate

@@ -7,6 +7,9 @@
 package {{ toPackageName .CliPackage }}
 
 import (
+{{- template "importsStdlib" }}
+
+{{- template "importsOpenapi" }}
   "encoding/json"
   "fmt"
 

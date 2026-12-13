@@ -1,5 +1,3 @@
-{{ define "propertyValidationDocString" }}
-
 {{- if .Required }}
 // Required: true
 {{- end }}
@@ -9,15 +7,15 @@
 {{- end }}
 
 {{- if .Maximum }}
-// Maximum: {{ if .ExclusiveMaximum }}< {{ end }}{{ .Maximum }}
+// Maximum: {{ if .ExclusiveMaximum }}< {{ end }}{{ formatNumber .Maximum }}
 {{- end }}
 
 {{- if .Minimum }}
-// Minimum: {{ if .ExclusiveMinimum }}> {{ end }}{{ .Minimum }}
+// Minimum: {{ if .ExclusiveMinimum }}> {{ end }}{{ formatNumber .Minimum }}
 {{- end }}
 
 {{- if .MultipleOf }}
-// Multiple Of: {{ .MultipleOf }}
+// Multiple Of: {{ formatNumber .MultipleOf }}
 {{- end }}
 
 {{- if .MaxLength }}
@@ -51,4 +49,3 @@
 {{- if .Enum }}
 // Enum: {{ json .Enum }}
 {{- end }}
-{{- end}}

@@ -11,13 +11,21 @@ import (
 	"maps"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
+
+	"golang.org/x/sync/errgroup"
 
 	"github.com/go-openapi/analysis"
 	"github.com/go-openapi/loads"
 	"github.com/go-openapi/runtime"
 	"github.com/go-openapi/spec"
+	"github.com/go-swagger/go-swagger/generator/internal/extensions"
+	"github.com/go-swagger/go-swagger/generator/internal/goident"
+	"github.com/go-swagger/go-swagger/generator/internal/naming"
+	"github.com/go-swagger/go-swagger/generator/internal/pkgnames"
+	"github.com/go-swagger/go-swagger/generator/internal/specs"
 )
 
 const (
@@ -65,7 +73,7 @@ func GenerateServerOperation(operationNames []string, opts *GenOpts) error {
 		return err
 	}
 
-	specDoc, analyzed, err := newSpecAnalyzer(opts).analyzeSpec()
+	specDoc, analyzed, err := analyzeSpec(opts)
 	if err != nil {
 		return err
 	}
@@ -75,18 +83,22 @@ func GenerateServerOperation(operationNames []string, opts *GenOpts) error {
 		return errors.New("no operations were selected")
 	}
 
-	for operationName, opRef := range ops {
-		method, path, operation := opRef.Method, opRef.Path, opRef.Op
-		serverPackage := opts.LanguageOpts.ManglePackagePath(opts.ServerPackage, defaultServerTarget)
+	// Building an operation may add anonymous structs to the shared spec (see makeNewStruct),
+	// so operations are built one at a time, in a stable order which keeps the names of these structs stable.
+	// Only rendering runs in parallel.
+	serverPackage := opts.LanguageOpts.ManglePackagePath(opts.ServerPackage, defaultServerTarget)
+	built := make([]GenOperation, 0, len(ops))
+	for _, operationName := range slices.Sorted(maps.Keys(ops)) {
+		opRef := ops[operationName]
 		generator := operationGenerator{
 			Name:                 operationName,
-			Method:               method,
-			Path:                 path,
+			Method:               opRef.Method,
+			Path:                 opRef.Path,
 			BasePath:             specDoc.BasePath(),
 			ServerPackage:        serverPackage,
-			Operation:            *operation,
-			SecurityRequirements: analyzed.SecurityRequirementsFor(operation),
-			SecurityDefinitions:  analyzed.SecurityDefinitionsFor(operation),
+			Operation:            *opRef.Op,
+			SecurityRequirements: analyzed.SecurityRequirementsFor(opRef.Op),
+			SecurityDefinitions:  analyzed.SecurityDefinitionsFor(opRef.Op),
 			Target:               filepath.Join(opts.Target, filepath.FromSlash(serverPackage)),
 			Doc:                  specDoc,
 			Analyzed:             analyzed,
@@ -94,13 +106,41 @@ func GenerateServerOperation(operationNames []string, opts *GenOpts) error {
 		// injects inherited global options into the generator.
 		generator.applyOptions(opts)
 
-		// build the data model and render the operation.
-		if err := generator.Generate(); err != nil {
+		op, err := generator.Build()
+		if err != nil {
 			return err
 		}
+
+		if opts.DumpData {
+			// dump the data model for debugging or introspection purpose
+			// (e.g. for users trying to construct custom templates).
+			if err := dumpOperations(GenOperations{op}); err != nil {
+				return err
+			}
+
+			continue
+		}
+
+		built = append(built, op)
 	}
 
-	return nil
+	if opts.DumpData {
+		return nil
+	}
+
+	limit := max(opts.Parallel, 1)
+	log.Printf("rendering %d operations (parallel: %d)", len(built), limit)
+
+	var genGroup errgroup.Group
+	genGroup.SetLimit(limit)
+	for i := range built {
+		op := &built[i]
+		genGroup.Go(func() error {
+			return newRenderer(opts).renderOperation(op)
+		})
+	}
+
+	return genGroup.Wait()
 }
 
 type operationGenerator struct {
@@ -134,11 +174,13 @@ type operationGenerator struct {
 	GenOpts              *GenOpts
 }
 
-// Generate a single operation.
-func (o *operationGenerator) Generate() error {
+// Build the data model of a single operation.
+//
+// Build may add definitions to the shared spec: do not call it concurrently.
+func (o *operationGenerator) Build() (GenOperation, error) {
 	defaultImports, err := newImportsBuilder(o.GenOpts).defaultImports()
 	if err != nil {
-		return err
+		return GenOperation{}, err
 	}
 
 	apiPackage := o.GenOpts.LanguageOpts.ManglePackagePath(o.GenOpts.APIPackage, defaultOperationsTarget)
@@ -146,13 +188,13 @@ func (o *operationGenerator) Generate() error {
 		filepath.Join(o.GenOpts.LanguageOpts.ManglePackagePath(o.GenOpts.ServerPackage, defaultServerTarget), apiPackage),
 	)
 	if err != nil {
-		return err
+		return GenOperation{}, err
 	}
 
-	if err = ensureDedupedImports(defaultImports, imports); err != nil {
+	if err = pkgnames.EnsureDedupedImports(defaultImports, imports); err != nil {
 		// check the imports map against internal mistakes, e.g. 2 aliases pointing to the same package, same alias
 		// pointing to different package. Errors detected here are necessarily go-swagger bugs.
-		return err
+		return GenOperation{}, err
 	}
 
 	bldr := codeGenOpBuilder{
@@ -165,29 +207,12 @@ func (o *operationGenerator) Generate() error {
 
 	op, err := bldr.MakeOperation()
 	if err != nil {
-		return err
+		return GenOperation{}, err
 	}
 
 	op.Tags = tags
-	operations := make(GenOperations, 0, 1)
-	operations = append(operations, op)
-	sort.Sort(operations)
 
-	if o.GenOpts.DumpData {
-		// short-circuit when dumping the data model for debugging or introspection purpose
-		// (e.g. for users trying to construct custom templates).
-		return dumpOperations(operations)
-	}
-
-	renderer := newRenderer(o.GenOpts)
-	for _, pp := range operations {
-		op := pp
-		if err := renderer.renderOperation(&op); err != nil {
-			return err
-		}
-	}
-
-	return nil
+	return op, nil
 }
 
 // applyOptions propagates all relevant top-level options to the generator.
@@ -195,7 +220,7 @@ func (o *operationGenerator) applyOptions(opts *GenOpts) {
 	o.APIPackage = opts.LanguageOpts.ManglePackagePath(opts.APIPackage, defaultOperationsTarget)
 	o.ModelsPackage = opts.LanguageOpts.ManglePackagePath(opts.ModelPackage, defaultModelsTarget)
 	o.ClientPackage = opts.LanguageOpts.ManglePackagePath(opts.ClientPackage, defaultClientTarget)
-	o.Principal = principalAlias(opts.Principal)
+	o.Principal = pkgnames.PrincipalAlias(opts.Principal)
 	o.Base = opts.Target
 	o.Tags = opts.Tags
 	o.IncludeHandler = opts.IncludeHandler
@@ -281,14 +306,18 @@ func (b *codeGenOpBuilder) MakeOperation() (GenOperation, error) {
 	}
 
 	swaggerSpec := resolver.Doc.Spec()
-	schemes, extraSchemes := gatherURISchemes(swaggerSpec, operation)
+	schemes, extraSchemes := specs.URISchemes(swaggerSpec, operation)
 	originalSchemes := operation.Schemes
-	originalExtraSchemes := getExtraSchemes(operation.Extensions)
+	originalExtraSchemes := specs.ExtraSchemes(operation.Extensions)
 	produces := producesOrDefault(operation.Produces, swaggerSpec.Produces, b.DefaultProduces)
 	consumes := producesOrDefault(operation.Consumes, swaggerSpec.Consumes, b.DefaultConsumes)
-	importTarget, err := b.GenOpts.LanguageOpts.BaseImport(b.GenOpts.Target)
-	if err != nil {
-		return GenOperation{}, errTarget(b.GenOpts.Target, err)
+
+	var importTarget string
+	if !b.GenOpts.skipImports {
+		importTarget, err = b.GenOpts.LanguageOpts.BaseImport(b.GenOpts.Target)
+		if err != nil {
+			return GenOperation{}, errTarget(b.GenOpts.Target, err)
+		}
 	}
 
 	return GenOperation{
@@ -329,7 +358,7 @@ func (b *codeGenOpBuilder) MakeOperation() (GenOperation, error) {
 		Authorized:           b.Authed,
 		Security:             b.makeSecurityRequirements(receiver), // resolved security requirements, for codegen
 		SecurityDefinitions:  b.makeSecuritySchemes(receiver),
-		SecurityRequirements: securityRequirements(operation.Security), // raw security requirements, for doc
+		SecurityRequirements: specs.SecurityRequirements(operation.Security), // raw security requirements, for doc
 		Principal:            b.Principal,
 		Responses:            splitResponses.responses,
 		DefaultResponse:      splitResponses.defaultResponse,
@@ -348,10 +377,11 @@ func (b *codeGenOpBuilder) MakeOperation() (GenOperation, error) {
 		ContextName:          ctxName,
 		Extensions:           operation.Extensions,
 		StrictResponders:     b.GenOpts.StrictResponders,
-		PrincipalIsNullable:  principalIsNullable(b.GenOpts.Principal, b.GenOpts.PrincipalCustomIface),
+		PrincipalIsNullable:  pkgnames.PrincipalIsNullable(b.GenOpts.Principal, b.GenOpts.PrincipalCustomIface),
 		ExternalDocs:         trimExternalDoc(operation.ExternalDocs),
 		ReturnErrors:         b.GenOpts.ReturnErrors,
 		WantsGetters:         b.GenOpts.WantsGetters,
+		GenOpts:              b.GenOpts,
 	}, nil
 }
 
@@ -382,7 +412,7 @@ func (b *codeGenOpBuilder) MakeResponse(receiver, name string, isSuccess bool, r
 		ReturnErrors:     b.GenOpts.ReturnErrors,
 	}
 
-	mangle := b.GenOpts.LanguageOpts.Mangler.ToGoName
+	mangle := b.GenOpts.LanguageOpts.Mangler.GoName
 
 	// prepare response headers
 	for hName, header := range resp.Headers {
@@ -421,7 +451,7 @@ func (b *codeGenOpBuilder) MakeResponse(receiver, name string, isSuccess bool, r
 func (b *codeGenOpBuilder) MakeHeader(receiver, name string, hdr spec.Header) (GenHeader, error) {
 	tpe := simpleResolvedType(hdr.Type, hdr.Format, hdr.Items, &hdr.CommonValidations)
 
-	id := extensionGoName(hdr.Extensions, name, b.GenOpts.LanguageOpts.Mangler)
+	id := goident.ExtensionName(hdr.Extensions, name, b.GenOpts.LanguageOpts.Mangler)
 	res := GenHeader{
 		sharedValidations: sharedValidations{
 			Required:          true,
@@ -448,7 +478,7 @@ func (b *codeGenOpBuilder) MakeHeader(receiver, name string, hdr spec.Header) (G
 
 	hasChildValidations := false
 	if hdr.Items != nil {
-		pi, err := b.MakeHeaderItem(receiver, name+" "+res.IndexVar, res.IndexVar+"i", "fmt.Sprintf(\"%s.%v\", \"header\", "+res.IndexVar+")", res.Name+"I", hdr.Items, nil)
+		pi, err := b.MakeHeaderItem(receiver, name+" "+res.IndexVar, res.IndexVar+"i", "fmt.Sprintf(\"%s.%v\", \"header\", "+res.IndexVar+")", itemVarName(b.GenOpts.LanguageOpts.Mangler, res.Name), hdr.Items, nil)
 		if err != nil {
 			return GenHeader{}, err
 		}
@@ -463,9 +493,16 @@ func (b *codeGenOpBuilder) MakeHeader(receiver, name string, hdr spec.Header) (G
 	return res, nil
 }
 
+// itemVarName returns the variable name of the items of the array parameter or header name.
+//
+// The name is mangled once, then gets "I". Each deeper level appends another "I" without mangling again, so the
+// templates build the same names by concatenation: "workspace_id" gives "workspaceIDI", then "workspaceIDII".
+func itemVarName(mangler naming.Mangler, name string) string {
+	return mangler.VarName(name) + "I"
+}
+
 func (b *codeGenOpBuilder) MakeHeaderItem(receiver, paramName, indexVar, path, valueExpression string, items, _ *spec.Items) (GenItems, error) {
 	var res GenItems
-	mangler := b.GenOpts.LanguageOpts.Mangler
 	res.resolvedType = simpleResolvedType(items.Type, items.Format, items.Items, &items.CommonValidations)
 	res.sharedValidations = sharedValidations{
 		Required:          false,
@@ -474,7 +511,7 @@ func (b *codeGenOpBuilder) MakeHeaderItem(receiver, paramName, indexVar, path, v
 	res.Name = paramName
 	res.Path = path
 	res.Location = "header"
-	res.ValueExpression = mangler.ToVarName(valueExpression)
+	res.ValueExpression = valueExpression
 	res.CollectionFormat = items.CollectionFormat
 	res.Converter = stringConverters[res.GoType]
 	res.Formatter = stringFormatters[res.GoType]
@@ -512,7 +549,6 @@ func (b *codeGenOpBuilder) HasValidations(sh spec.CommonValidations, rt resolved
 
 func (b *codeGenOpBuilder) MakeParameterItem(receiver, paramName, indexVar, path, valueExpression, location string, resolver *typeResolver, items, _ *spec.Items) (GenItems, error) {
 	var res GenItems
-	mangler := b.GenOpts.LanguageOpts.Mangler
 	res.resolvedType = simpleResolvedType(items.Type, items.Format, items.Items, &items.CommonValidations)
 
 	res.sharedValidations = sharedValidations{
@@ -522,7 +558,7 @@ func (b *codeGenOpBuilder) MakeParameterItem(receiver, paramName, indexVar, path
 	res.Name = paramName
 	res.Path = path
 	res.Location = location
-	res.ValueExpression = mangler.ToVarName(valueExpression)
+	res.ValueExpression = valueExpression
 	res.CollectionFormat = items.CollectionFormat
 	res.Converter = stringConverters[res.GoType]
 	res.Formatter = stringFormatters[res.GoType]
@@ -568,7 +604,7 @@ func (b *codeGenOpBuilder) MakeParameter(receiver string, resolver *typeResolver
 		}
 	} else {
 		var err error
-		id, err = extensionGoNameOrError(param.Extensions, param.Name, b.GenOpts.LanguageOpts.Mangler)
+		id, err = goident.ExtensionNameOrError(param.Extensions, param.Name, b.GenOpts.LanguageOpts.Mangler)
 		if err != nil {
 			return GenParameter{}, fmt.Errorf(`%s %s, parameter %q: %w`, b.Method, b.Path, param.Name, err)
 		}
@@ -624,7 +660,7 @@ func (b *codeGenOpBuilder) MakeParameter(receiver string, resolver *typeResolver
 		hasChildValidations := false
 		if param.Items != nil {
 			// Follow Items definition for array parameters
-			pi, err := b.MakeParameterItem(receiver, param.Name+" "+res.IndexVar, res.IndexVar+"i", "fmt.Sprintf(\"%s.%v\", "+res.Path+", "+res.IndexVar+")", res.Name+"I", param.In, resolver, param.Items, nil)
+			pi, err := b.MakeParameterItem(receiver, param.Name+" "+res.IndexVar, res.IndexVar+"i", "fmt.Sprintf(\"%s.%v\", "+res.Path+", "+res.IndexVar+")", itemVarName(b.GenOpts.LanguageOpts.Mangler, res.Name), param.In, resolver, param.Items, nil)
 			if err != nil {
 				return GenParameter{}, err
 			}
@@ -648,7 +684,7 @@ func (b *codeGenOpBuilder) MakeParameter(receiver string, resolver *typeResolver
 
 // MakeBodyParameter constructs a body parameter schema.
 func (b *codeGenOpBuilder) MakeBodyParameter(res *GenParameter, resolver *typeResolver, sch *spec.Schema) error {
-	mangle := b.GenOpts.LanguageOpts.Mangler.ToGoName
+	mangle := b.GenOpts.LanguageOpts.Mangler.GoName
 	// resolve schema model
 	schema, ers := b.buildOperationSchema(res.Path, b.Operation.ID+"ParamsBody", mangle(b.Operation.ID+" Body"), res.ReceiverName, res.IndexVar, sch, resolver)
 	if ers != nil {
@@ -704,7 +740,7 @@ func (b *codeGenOpBuilder) MakeBodyParameterItemsAndMaps(res *GenParameter, it *
 		next.Name = res.Name + " " + res.Schema.IndexVar
 		next.IndexVar = res.Schema.IndexVar + "i"
 		next.KeyVar = res.Schema.KeyVar + "k"
-		next.ValueExpression = mangler.ToVarName(res.Name + "I")
+		next.ValueExpression = itemVarName(mangler, res.Name)
 		next.Location = "body"
 
 		for it != nil {
@@ -728,7 +764,7 @@ func (b *codeGenOpBuilder) MakeBodyParameterItemsAndMaps(res *GenParameter, it *
 				next.Name = prev.Name + prev.IndexVar
 				next.IndexVar = prev.IndexVar + "i"
 				next.KeyVar = prev.KeyVar + "k"
-				next.ValueExpression = mangler.ToVarName(prev.ValueExpression + "I")
+				next.ValueExpression = prev.ValueExpression + "I"
 				prev.Child = next
 			}
 
@@ -800,7 +836,7 @@ func (b *codeGenOpBuilder) MakeBodyParameterItemsAndMaps(res *GenParameter, it *
 // applyGeneratorSettings inherits the generator settings into the operation builder.
 func (b *codeGenOpBuilder) applyGeneratorSettings(o *operationGenerator) {
 	b.ModelsPackage = o.ModelsPackage
-	b.Principal = principalAlias(o.GenOpts.Principal)
+	b.Principal = pkgnames.PrincipalAlias(o.GenOpts.Principal)
 	b.Target = o.Target
 	b.DefaultScheme = o.DefaultScheme
 	b.Doc = o.Doc
@@ -856,11 +892,11 @@ func (b *codeGenOpBuilder) paramMappings(params map[string]spec.Parameter) (map[
 
 			prevParam := params[previous.id]
 
-			goID, err := extensionGoNameOrError(p.Extensions, id, mangler)
+			goID, err := goident.ExtensionNameOrError(p.Extensions, id, mangler)
 			if err != nil {
 				return nil, "", "", fmt.Errorf("%s %s, parameter %q: %w", b.Method, b.Path, p.Name, err)
 			}
-			prevGoID, err := extensionGoNameOrError(prevParam.Extensions, previous.id, mangler)
+			prevGoID, err := goident.ExtensionNameOrError(prevParam.Extensions, previous.id, mangler)
 			if err != nil {
 				return nil, "", "", fmt.Errorf("%s %s, parameter %q: %w", b.Method, b.Path, prevParam.Name, err)
 			}
@@ -869,7 +905,7 @@ func (b *codeGenOpBuilder) paramMappings(params map[string]spec.Parameter) (map[
 			// rewrite the previously found one
 			idMapping[previous.in][p.Name] = prevGoID
 		} else {
-			goID, err := extensionGoNameOrError(p.Extensions, p.Name, mangler)
+			goID, err := goident.ExtensionNameOrError(p.Extensions, p.Name, mangler)
 			if err != nil {
 				return nil, "", "", fmt.Errorf("%s %s, parameter %q: %w", b.Method, b.Path, p.Name, err)
 			}
@@ -933,7 +969,7 @@ func (b *codeGenOpBuilder) setBodyParamValidation(p *GenParameter) {
 
 // makeSecuritySchemes produces a sorted list of security schemes for this operation.
 func (b *codeGenOpBuilder) makeSecuritySchemes(receiver string) GenSecuritySchemes {
-	return gatherSecuritySchemes(b.SecurityDefinitions, b.Name, b.Principal, receiver, principalIsNullable(b.GenOpts.Principal, b.GenOpts.PrincipalCustomIface))
+	return gatherSecuritySchemes(b.SecurityDefinitions, b.Name, b.Principal, receiver, pkgnames.PrincipalIsNullable(b.GenOpts.Principal, b.GenOpts.PrincipalCustomIface))
 }
 
 // makeSecurityRequirements produces a sorted list of security requirements for this operation.
@@ -1188,7 +1224,7 @@ func (b *codeGenOpBuilder) analyzeTags() (string, []string, bool) {
 		// tag = b.inferTagFromExt(intersected)
 		//
 		// override generation with: x-go-operation-tag
-		tag, hasTagOverride = b.Operation.Extensions.GetString(xGoOperationTag)
+		tag, hasTagOverride = b.Operation.Extensions.GetString(extensions.GoOperationTag)
 		if !hasTagOverride {
 			// TODO(fred): this part should be delegated to some new TagsFor(operation) in go-openapi/analysis
 			tag = intersected[0]
@@ -1198,7 +1234,7 @@ func (b *codeGenOpBuilder) analyzeTags() (string, []string, bool) {
 					continue
 				}
 				//  honor x-go-name in tag
-				if name, hasGoName := gtag.Extensions.GetString(xGoName); hasGoName {
+				if name, hasGoName := gtag.Extensions.GetString(extensions.GoName); hasGoName {
 					// NOTE: the tag always run through ManglePackageName below
 					// (and the returned value likewise feeds package mangling), which neutralises any potential breakout
 					// from non-legit values.
@@ -1210,7 +1246,7 @@ func (b *codeGenOpBuilder) analyzeTags() (string, []string, bool) {
 				}
 
 				//  honor x-go-operation-tag in tag
-				if name, hasOpName := gtag.Extensions.GetString(xGoOperationTag); hasOpName {
+				if name, hasOpName := gtag.Extensions.GetString(extensions.GoOperationTag); hasOpName {
 					tag = name
 					break
 				}
@@ -1220,7 +1256,7 @@ func (b *codeGenOpBuilder) analyzeTags() (string, []string, bool) {
 
 	if tag == b.APIPackage {
 		// conflict with "operations" package is handled separately
-		tag = renameOperationPackage(intersected, tag)
+		tag = pkgnames.RenameOperation(intersected, tag)
 	}
 
 	const boundMatchSubExpressions = 2
@@ -1230,7 +1266,7 @@ func (b *codeGenOpBuilder) analyzeTags() (string, []string, bool) {
 	}
 
 	b.APIPackage = b.GenOpts.LanguageOpts.ManglePackageName(tag, b.APIPackage) // actual package name
-	b.APIPackageAlias = deconflictTag(intersected, b.APIPackage)               // deconflicted import alias
+	b.APIPackageAlias = pkgnames.DeconflictTag(intersected, b.APIPackage)      // deconflicted import alias
 
 	return tag, intersected, len(filter) == 0 || len(filter) > 0 && len(intersected) > 0
 }
@@ -1460,7 +1496,7 @@ func (f *responseFlags) handleResponses(responses *spec.Responses) error {
 
 func (f *responseFlags) handleResponse(v respSort) error {
 	// honor x-go-name in response.
-	name, ok := v.Response.Extensions.GetString(xGoName)
+	name, ok := v.Response.Extensions.GetString(extensions.GoName)
 	if !ok {
 		// look for name of well-known codes.
 		name = runtime.Statuses[v.Code]
@@ -1471,7 +1507,7 @@ func (f *responseFlags) handleResponse(v respSort) error {
 	}
 
 	mangler := f.builder.GenOpts.LanguageOpts.Mangler
-	name = mangler.ToJSONName(f.builder.Name + " " + name)
+	name = mangler.CamelName(f.builder.Name + " " + name)
 	const (
 		httpStatusCodeDivider = 100
 		httpStatusCodeSuccess = 2

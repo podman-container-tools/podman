@@ -208,11 +208,11 @@ func ({{ .ReceiverName }} *{{ pascalize .Name }}) readResponse(response runtime.
 
 // bindHeader{{ pascalize $.Name }} binds the response header {{ escapeDoubleQuoted .Name }}
 func ({{ .ReceiverName }} *{{ pascalize $.Name }}) bindHeader{{ .ID }}(hdr string, formats strfmt.Registry) ({{ .GoType }}, error) {
-  {{ varname .Child.ValueExpression }}V := hdr
+  {{ .Child.ValueExpression }}V := hdr
 
   {{ template "sliceclientheaderbinder" . }}
 
-  return {{ varname .Child.ValueExpression }}C, nil
+  return {{ .Child.ValueExpression }}C, nil
 }
     {{- end }}
   {{- end }}
@@ -226,7 +226,13 @@ func ({{ .ReceiverName }} *{{ pascalize $.Name }}) bindHeader{{ .ID }}(hdr strin
 package {{ .Package }}
 
 import (
+{{- template "importsStdlib" }}
+
+{{- template "importsOpenapi" }}
+  "context"
+  "encoding/json"
   stderrors "errors"
+  "fmt"
   "io"
   "net/http"
 
@@ -305,44 +311,44 @@ func ({{ .ReceiverName }} *{{ pascalize .Name }}Reader) ReadResponse(response ru
 {{- define "sliceclientheaderbinder" }}
  {{- if .IsArray }}
  var (
-   {{ varname .Child.ValueExpression }}C {{ .GoType }}
+   {{ .Child.ValueExpression }}C {{ .GoType }}
  )
  // {{ .Child.ItemsDepth }}CollectionFormat: {{ printf "%q" .CollectionFormat }}
- {{ varname .Child.ValueExpression }}R := stringutils.SplitByFormat({{ varname .Child.ValueExpression }}V, {{ printf "%q" .CollectionFormat }})
+ {{ .Child.ValueExpression }}R := stringutils.SplitByFormat({{ .Child.ValueExpression }}V, {{ printf "%q" .CollectionFormat }})
 
- for {{ if or .Child.IsCustomFormatter .Child.Converter }}{{ .IndexVar }}{{ else }}_{{ end }}, {{ varname .Child.ValueExpression }}IV := range {{ varname .Child.ValueExpression }}R {
+ for {{ if or .Child.IsCustomFormatter .Child.Converter }}{{ .IndexVar }}{{ else }}_{{ end }}, {{ .Child.ValueExpression }}IV := range {{ .Child.ValueExpression }}R {
    {{ template "sliceclientheaderbinder" .Child }}
-   {{ varname .Child.ValueExpression }}C = append({{ varname .Child.ValueExpression }}C, {{ varname .Child.ValueExpression }}IC) // roll-up {{ .Child.GoType }} into {{ .GoType }}
+   {{ .Child.ValueExpression }}C = append({{ .Child.ValueExpression }}C, {{ .Child.ValueExpression }}IC) // roll-up {{ .Child.GoType }} into {{ .GoType }}
  }
 
  {{- else }}
    // convert split string to {{ .GoType }}
    {{- if .IsCustomFormatter }}
- val, err := formats.Parse({{ printf "%q" .SwaggerFormat }}, {{ varname .ValueExpression }}IV)
+ val, err := formats.Parse({{ printf "%q" .SwaggerFormat }}, {{ .ValueExpression }}IV)
  if err != nil {
-   return nil, errors.InvalidType({{ .Path }}, "header{{ .ItemsDepth }}", "{{ .GoType }}", {{ varname .ValueExpression }}IV)
+   return nil, errors.InvalidType({{ .Path }}, "header{{ .ItemsDepth }}", "{{ .GoType }}", {{ .ValueExpression }}IV)
  }
      {{- if .IsNullable }}
- {{ varname .ValueExpression }}IC := (&val).(*{{ .GoType }})
+ {{ .ValueExpression }}IC := (&val).(*{{ .GoType }})
      {{- else }}
- {{ varname .ValueExpression }}IC := val.({{ .GoType }})
+ {{ .ValueExpression }}IC := val.({{ .GoType }})
      {{- end }}
    {{- else if .Converter }}
- val, err := {{- print " "}}{{ .Converter }}({{ varname .ValueExpression }}IV)
+ val, err := {{- print " "}}{{ .Converter }}({{ .ValueExpression }}IV)
  if err != nil {
-   return nil, errors.InvalidType({{ .Path }}, "header{{ .ItemsDepth }}", "{{ .GoType }}", {{ varname .ValueExpression }}IV)
+   return nil, errors.InvalidType({{ .Path }}, "header{{ .ItemsDepth }}", "{{ .GoType }}", {{ .ValueExpression }}IV)
  }
      {{- if .IsNullable }}
- {{ varname .ValueExpression }}IC := &val
+ {{ .ValueExpression }}IC := &val
      {{- else }}
- {{ varname .ValueExpression }}IC := val
+ {{ .ValueExpression }}IC := val
      {{- end }}
    {{- else }}
-   {{ varname .ValueExpression }}IC :=
+   {{ .ValueExpression }}IC :=
      {{- if eq .GoType "string" }}
-       {{- print " " }}{{ varname .ValueExpression }}IV
+       {{- print " " }}{{ .ValueExpression }}IV
      {{- else }}
-       {{- print " " }}fmt.Sprintf("%v", {{ varname .ValueExpression }}IV)
+       {{- print " " }}fmt.Sprintf("%v", {{ .ValueExpression }}IV)
      {{- end }} // string as {{ .GoType }}
    {{- end }}
  {{- end }}

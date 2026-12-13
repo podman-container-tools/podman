@@ -28,7 +28,9 @@ const (
 //   - if a type implements [JSONSetable], its [JSONSetable.JSONSet] method is used to resolve [Pointer.Set]
 //   - a go map[K]V is interpreted as an object, with K a string type. A named string type is
 //     converted; a map keyed by anything else (e.g. map[int]V) cannot be addressed by a pointer
-//   - a go slice []T is interpreted as an array
+//   - a go slice []T is interpreted as an array. A numeric array index token must be "0" or digits
+//     without a leading zero (RFC 6901 §4): tokens such as "01", "+1" or "-1" report an error. The
+//     terminal "-" token appends on [Pointer.Set] (see [ErrDashToken])
 //   - a go struct is interpreted as an object, with exported fields interpreted as keys
 //   - promoted fields from an embedded struct are traversed, including through an embedded pointer
 //     to a struct. Resolving one on a value whose embedded pointer is nil reports an error
@@ -372,9 +374,9 @@ func rebindChild(node any, decodedToken string, newChild any, nameProvider NameP
 		if decodedToken == dashToken {
 			return node, errDashIntermediate()
 		}
-		idx, err := strconv.Atoi(decodedToken)
+		idx, err := parseArrayIndex(decodedToken)
 		if err != nil {
-			return node, errors.Join(err, ErrPointer)
+			return node, err
 		}
 		elem := rValue.Index(idx)
 		if !elem.CanSet() {
@@ -460,9 +462,9 @@ func (p *Pointer) resolveNodeForToken(node any, decodedToken string, nameProvide
 		if decodedToken == dashToken {
 			return nil, errDashIntermediate()
 		}
-		tokenIndex, err := strconv.Atoi(decodedToken)
+		tokenIndex, err := parseArrayIndex(decodedToken)
 		if err != nil {
-			return nil, errors.Join(err, ErrPointer)
+			return nil, err
 		}
 
 		sLength := rValue.Len()
@@ -639,9 +641,9 @@ func getSingleImpl(node any, decodedToken string, nameProvider NameProvider) (an
 		if decodedToken == dashToken {
 			return nil, kind, errDashOnGet()
 		}
-		tokenIndex, err := strconv.Atoi(decodedToken)
+		tokenIndex, err := parseArrayIndex(decodedToken)
 		if err != nil {
-			return nil, kind, errors.Join(err, ErrPointer)
+			return nil, kind, err
 		}
 		sLength := rValue.Len()
 		if tokenIndex < 0 || tokenIndex >= sLength {
@@ -736,9 +738,9 @@ func setSingleImpl(node, data any, decodedToken string, nameProvider NameProvide
 			return newSlice.Interface(), nil
 		}
 
-		tokenIndex, err := strconv.Atoi(decodedToken)
+		tokenIndex, err := parseArrayIndex(decodedToken)
 		if err != nil {
-			return node, errors.Join(err, ErrPointer)
+			return node, err
 		}
 
 		sLength := rValue.Len()
@@ -804,9 +806,9 @@ func offsetSingleArray(dec *json.Decoder, decodedToken string) (int64, error) {
 	if decodedToken == dashToken {
 		return 0, errDashOnOffset()
 	}
-	idx, err := strconv.Atoi(decodedToken)
+	idx, err := parseArrayIndex(decodedToken)
 	if err != nil {
-		return 0, fmt.Errorf("token reference %q is not a number: %w: %w", decodedToken, err, ErrPointer)
+		return 0, err
 	}
 	var i int
 	for i = 0; i < idx && dec.More(); i++ {
@@ -834,6 +836,22 @@ func offsetSingleArray(dec *json.Decoder, decodedToken string) (int64, error) {
 	}
 
 	return dec.InputOffset(), nil
+}
+
+// parseArrayIndex parses a reference token used as an array index.
+//
+// All errors wrap [ErrPointer].
+func parseArrayIndex(decodedToken string) (int, error) {
+	idx, err := strconv.Atoi(decodedToken)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %w", err, ErrPointer)
+	}
+	// Atoi succeeded, so decodedToken is not empty and holds only an optional sign and digits.
+	if first := decodedToken[0]; first == '+' || first == '-' || (first == '0' && len(decodedToken) > 1) {
+		return 0, errInvalidArrayIndex(decodedToken)
+	}
+
+	return idx, nil
 }
 
 // drainSingle drains a single level of object or array.

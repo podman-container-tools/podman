@@ -1,0 +1,6 @@
+{{ define "target" }}{{/* The folder where clientClient renders. */}}
+{{ joinFilePath .Target (toPackagePath .ClientPackage) (toPackagePath .Name)}}
+{{ end -}}
+{{ define "fileName" }}{{/* The written file name. */}}
+{{ (snakize (pascalize .Name)) }}_client.go
+{{ end -}}

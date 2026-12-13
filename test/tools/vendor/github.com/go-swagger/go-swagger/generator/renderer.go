@@ -11,17 +11,28 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"text/template"
 
 	"github.com/go-swagger/go-swagger/generator/internal/language"
 )
 
-// renderer drives template rendering: it resolves a template's output location,
-// executes it with the configured func map, formats the result and writes the
-// generated file.
+// namingContext exposes a simplified data model applied to path templates.
+type namingContext struct {
+	Name, CliAppName,
+	Package, APIPackage, ServerPackage, ClientPackage, CliPackage, ModelPackage, MainPackage,
+	Target string
+	Tags    []string
+	UseTags bool
+	Context any
+}
+
+// renderer drives template rendering: it resolves a template's output location, executes it
+// with the configured func map, formats the result and writes the generated file.
 //
 // It embeds *GenOpts to reach the generation options (func map, templates
 // repository, language options, sections, target, include flags...).
+//
+// NOTE(maintainers): this feature will be delegated to the codegen harness go-openapi/codegen/genapp.
+// Until then, only basic maintenance is accepted there.
 type renderer struct {
 	*GenOpts
 }
@@ -30,19 +41,123 @@ func newRenderer(g *GenOpts) *renderer {
 	return &renderer{GenOpts: g}
 }
 
-func (g *renderer) location(t *TemplateOpts, data any) (string, string, error) {
+// low-level API: execute code generation steps for a single file
+
+// write orchestrates the following actions for each generation target:
+//
+//  1. determine the location of the target
+//  2. render the code generation template
+//  3. prepare the directory tree for writes
+//  4. format the generated code
+//  5. write the file to disk or pass it to the verification callback
+//
+// If the formatting step fails during generation, the unformatted code is written for template debugging.
+func (g *renderer) write(t *TemplateOpts, data any) error {
+	// 1. where is the target
+	dir, fname, err := g.location(t, data)
+	if err != nil {
+		return fmt.Errorf("failed to resolve template location for template %s: %w", t.Name, err)
+	}
+
+	// some targets are write-once: re-run never clobber the initial generation (SkipExists flag)
+	if t.SkipExists && fileExists(dir, fname) {
+		return nil
+	}
+
+	// 2. Render the code
+	log.Printf("rendering generated file %q in %q as %s\n", fname, dir, t.Name)
+	content, err := g.render(t, data)
+	if err != nil {
+		return fmt.Errorf("failed rendering template data for %s: %w", t.Name, err)
+	}
+
+	// 3. Prepare the directory tree
+	if g.VerifyFile == nil && dir != "" {
+		_, exists := os.Stat(dir)
+		if os.IsNotExist(exists) {
+			// Directory settings are consistent with the file privileges. Environment's umask may alter this setup
+			if e := os.MkdirAll(dir, readAllDir); e != nil {
+				return e
+			}
+		}
+	}
+
+	// 4. Conditionally format the code, unless the user wants to skip.
+	var formatted []byte
+	if !t.SkipFormat {
+		formatted, err = g.format(dir, fname, t.Name, content)
+		if err != nil {
+			return err
+		}
+	} else {
+		formatted = content
+	}
+
+	// 5. Verify or write the file
+	if g.VerifyFile != nil {
+		g.VerifyFile(filepath.Join(dir, fname), formatted)
+		return nil
+	}
+
+	err = os.WriteFile(filepath.Join(dir, fname), formatted, readAllFile) // #nosec
+	if err != nil {
+		return fmt.Errorf("failed to write file %q in %q: %w", fname, dir, err)
+	}
+
+	return nil
+}
+
+// location resolves the folder and file name of the generation target.
+func (g *renderer) location(t *TemplateOpts, data any) (folder string, fileName string, err error) {
+	if t.literalPaths {
+		return t.Target, t.FileName, nil
+	}
+
+	ctx, err := g.extractContext(data)
+	if err != nil {
+		return "", "", err
+	}
+
+	// resolve path templates from the configuration (implements the naming convention for path templates).
+	targetName, fileNameName := t.pathTemplates()
+
+	pthTpl, err := g.templates.Get(targetName) // template that renders the target folder name
+	if err != nil {
+		return "", "", fmt.Errorf("no target path for section %q: %w", t.Name, err)
+	}
+
+	fNameTpl, err := g.templates.Get(fileNameName) // template that renders the targe file name
+	if err != nil {
+		return "", "", fmt.Errorf("no file name for section %q: %w", t.Name, err)
+	}
+
+	var pthBuf bytes.Buffer
+	if e := pthTpl.Execute(&pthBuf, ctx); e != nil {
+		return "", "", e
+	}
+
+	var fNameBuf bytes.Buffer
+	if e := fNameTpl.Execute(&fNameBuf, ctx); e != nil {
+		return "", "", e
+	}
+
+	// a path template is written for a reader: we need to sanitize any leading or trailing blanks leaked by the template.
+	return strings.TrimSpace(pthBuf.String()), g.fileName(strings.TrimSpace(fNameBuf.String())), nil
+}
+
+// extractContext introspects the data model to be used for codegen, and extract a minimal context
+// that is sufficient to resolve the destination folder and file name using path templates.
+func (g *renderer) extractContext(data any) (namingContext, error) {
 	v := reflect.Indirect(reflect.ValueOf(data))
 	fld := v.FieldByName("Name")
 	var name string
 	if fld.IsValid() {
-		log.Println("name field", fld.String())
 		name = fld.String()
 	}
 
 	fldpack := v.FieldByName("Package")
 	pkg := g.APIPackage
 	if fldpack.IsValid() {
-		log.Println("package field", fldpack.String())
 		pkg = fldpack.String()
 	}
 
@@ -60,28 +175,11 @@ func (g *renderer) location(t *TemplateOpts, data any) (string, string, error) {
 		var ok bool
 		useTags, ok = reflect.TypeAssert[bool](useTagsF)
 		if !ok {
-			return "", "", fmt.Errorf("expected UseTags to be bool, but got %T", useTagsF.Interface())
+			return namingContext{}, fmt.Errorf("expected UseTags to be bool, but got %T", useTagsF.Interface())
 		}
 	}
 
-	pthTpl, err := template.New(t.Name + "-target").Funcs(g.funcMap).Parse(t.Target)
-	if err != nil {
-		return "", "", err
-	}
-
-	fNameTpl, err := template.New(t.Name + "-filename").Funcs(g.funcMap).Parse(t.FileName)
-	if err != nil {
-		return "", "", err
-	}
-
-	d := struct {
-		Name, CliAppName,
-		Package, APIPackage, ServerPackage, ClientPackage, CliPackage, ModelPackage, MainPackage,
-		Target string
-		Tags    []string
-		UseTags bool
-		Context any
-	}{
+	return namingContext{
 		Name:          name,
 		CliAppName:    g.CliAppName,
 		Package:       pkg,
@@ -95,62 +193,14 @@ func (g *renderer) location(t *TemplateOpts, data any) (string, string, error) {
 		Tags:          tags,
 		UseTags:       useTags,
 		Context:       data,
-	}
-
-	var pthBuf bytes.Buffer
-	if e := pthTpl.Execute(&pthBuf, d); e != nil {
-		return "", "", e
-	}
-
-	var fNameBuf bytes.Buffer
-	if e := fNameTpl.Execute(&fNameBuf, d); e != nil {
-		return "", "", e
-	}
-	return pthBuf.String(), g.fileName(fNameBuf.String()), nil
+	}, nil
 }
 
+// render executes the code generation template named in a section, against the data of that section.
 func (g *renderer) render(t *TemplateOpts, data any) ([]byte, error) {
-	var templ *template.Template
-
-	if strings.HasPrefix(strings.ToLower(t.Source), "asset:") {
-		tt, err := g.templates.Get(strings.TrimPrefix(t.Source, "asset:"))
-		if err != nil {
-			return nil, err
-		}
-		templ = tt
-	}
-
-	if templ == nil {
-		// try to load from repository (and enable dependencies)
-		name := g.LanguageOpts.Mangler.ToJSONName(strings.TrimSuffix(t.Source, ".gotmpl"))
-		tt, err := g.templates.Get(name)
-		if err == nil {
-			templ = tt
-		}
-	}
-
-	if templ == nil {
-		// try to load template from disk, in TemplateDir if specified
-		// (dependencies resolution is limited to preloaded assets)
-		var templateFile string
-		if g.TemplateDir != "" {
-			templateFile = filepath.Join(g.TemplateDir, t.Source)
-		} else {
-			templateFile = t.Source
-		}
-		content, err := os.ReadFile(templateFile)
-		if err != nil {
-			return nil, fmt.Errorf("error while opening %s template file: %w", templateFile, err)
-		}
-		tt, err := template.New(t.Source).Funcs(g.funcMap).Parse(string(content))
-		if err != nil {
-			return nil, fmt.Errorf("template parsing failed on template %s: %w", t.Name, err)
-		}
-		templ = tt
-	}
-
-	if templ == nil {
-		return nil, fmt.Errorf("template %q not found", t.Source)
+	templ, err := g.templates.Get(t.templateName())
+	if err != nil {
+		return nil, fmt.Errorf("no template for section %q: %w", t.Name, err)
 	}
 
 	var tBuf bytes.Buffer
@@ -162,99 +212,56 @@ func (g *renderer) render(t *TemplateOpts, data any) ([]byte, error) {
 	return tBuf.Bytes(), nil
 }
 
-// Render template and write generated source code
-// generated code is reformatted ("linted"), which gives an
-// additional level of checking. If this step fails, the generated
-// code is still dumped, for template debugging purposes.
-func (g *renderer) write(t *TemplateOpts, data any) error {
-	dir, fname, err := g.location(t, data)
-	if err != nil {
-		return fmt.Errorf("failed to resolve template location for template %s: %w", t.Name, err)
-	}
+func (g *renderer) format(dir, fname, name string, content []byte) (formatted []byte, err error) {
+	const maxNumOptions = 2
+	formatOptions := make([]language.FormatOption, 0, maxNumOptions)
+	formatOptions = append(formatOptions, language.WithGoFumpt(g.Formatting.GoFumpt.Enabled))
 
-	if t.SkipExists && fileExists(dir, fname) {
-		return nil
-	}
-
-	log.Printf("creating generated file %q in %q as %s", fname, dir, t.Name)
-	content, err := g.render(t, data)
-	if err != nil {
-		return fmt.Errorf("failed rendering template data for %s: %w", t.Name, err)
-	}
-
-	if dir != "" {
-		_, exists := os.Stat(dir)
-		if os.IsNotExist(exists) {
-			// Directory settings consistent with file privileges.
-			// Environment's umask may alter this setup
-			if e := os.MkdirAll(dir, readAllDir); e != nil {
-				return e
-			}
-		}
-	}
-
-	// Conditionally format the code, unless the user wants to skip
-	formatted := content
-	var writeerr error
-
-	if !t.SkipFormat {
+	if !g.skipImports {
 		var baseImport string
-
 		baseImport, err = g.LanguageOpts.BaseImport(g.Target)
 		if err != nil {
-			return errTarget(g.Target, err)
+			return nil, errTarget(g.Target, err)
 		}
 
-		formatted, err = g.LanguageOpts.FormatContent(
-			filepath.Join(dir, fname), content,
-			language.WithFormatOnly(g.LanguageOpts.FormatOnly),
-			language.WithFormatLocalPrefixes(baseImport),
+		formatOptions = append(formatOptions, language.WithFormatLocalPrefixes(baseImport))
+	}
+
+	formatted, err = g.LanguageOpts.FormatContent(filepath.Join(dir, fname), content, formatOptions...)
+	if err != nil {
+		log.Printf("source formatting failed on template-generated source (%q for %s). Check that your template produces valid code",
+			filepath.Join(dir, fname), name,
 		)
-		if err != nil {
-			log.Printf("source formatting failed on template-generated source (%q for %s). Check that your template produces valid code", filepath.Join(dir, fname), t.Name)
-			writeerr = os.WriteFile(filepath.Join(dir, fname), content, readAllFile) // #nosec
+		if g.VerifyFile == nil {
+			writeerr := os.WriteFile(filepath.Join(dir, fname), content, readAllFile) // #nosec
 			if writeerr != nil {
-				return fmt.Errorf("failed to write (unformatted) file %q in %q: %w", fname, dir, writeerr)
+				return nil, fmt.Errorf("failed to write (unformatted) file %q in %q: %w", fname, dir, writeerr)
 			}
+
 			log.Printf("unformatted generated source %q has been dumped for template debugging purposes. DO NOT build on this source!", fname)
-			return fmt.Errorf("source formatting on generated source %q failed: %w", t.Name, err)
 		}
+
+		return nil, fmt.Errorf("source formatting on generated source %q failed: %w", name, err)
 	}
 
-	writeerr = os.WriteFile(filepath.Join(dir, fname), formatted, readAllFile) // #nosec
-	if writeerr != nil {
-		return fmt.Errorf("failed to write file %q in %q: %w", fname, dir, writeerr)
-	}
-	return err
+	return formatted, nil
 }
 
 func (g *renderer) fileName(in string) string {
 	ext := filepath.Ext(in)
-	return g.LanguageOpts.Mangler.ToFileName(strings.TrimSuffix(in, ext)) + ext
-}
-
-func (g *renderer) shouldRenderApp(t *TemplateOpts, _ *GenApp) bool {
-	switch g.LanguageOpts.Mangler.ToFileName(g.LanguageOpts.Mangler.ToGoName(t.Name)) {
-	case "main":
-		return g.IncludeMain
-	case "embedded_spec":
-		return !g.ExcludeSpec
-	default:
-		return true
-	}
+	return g.LanguageOpts.Mangler.FileName(strings.TrimSuffix(in, ext)) + ext
 }
 
 func (g *renderer) shouldRenderOperations() bool {
 	return g.IncludeHandler || g.IncludeParameters || g.IncludeResponses
 }
 
+// higher-level API: iterate over all targets in all sections
+
 func (g *renderer) renderApplication(app *GenApp) error {
 	log.Printf("rendering %d templates for application %s", len(g.Sections.Application), app.Name)
 	for _, tp := range g.Sections.Application {
 		templ := tp
-		if !g.shouldRenderApp(&templ, app) {
-			continue
-		}
 		if err := g.write(&templ, app); err != nil {
 			return err
 		}
@@ -288,6 +295,7 @@ func (g *renderer) renderOperationGroup(gg *GenOperationGroup) error {
 			return err
 		}
 	}
+
 	return nil
 }
 
@@ -303,6 +311,7 @@ func (g *renderer) renderOperation(gg *GenOperation) error {
 			return err
 		}
 	}
+
 	return nil
 }
 
@@ -318,5 +327,6 @@ func (g *renderer) renderDefinition(gg *GenDefinition) error {
 			return err
 		}
 	}
+
 	return nil
 }

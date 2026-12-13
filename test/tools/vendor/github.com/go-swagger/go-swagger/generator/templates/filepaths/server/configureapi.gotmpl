@@ -1,0 +1,6 @@
+{{ define "target" }}{{/* The folder where serverConfigureapi renders. */}}
+{{ joinFilePath .Target (toPackagePath .ServerPackage) }}
+{{ end -}}
+{{ define "fileName" }}{{/* The written file name. */}}
+configure_{{ (snakize (pascalize .Name)) }}.go
+{{ end -}}

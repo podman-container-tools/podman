@@ -4,6 +4,11 @@ type {{ .GoName }} struct {
 }
 
 func ({{.ReceiverName }} {{ if or .IsTuple .IsComplexObject }}*{{ end }}{{ if .Discriminates }}{{ camelize .Name }}{{ else if .IsExported }}{{ .GoName }}{{ else }}{{ .Name }}{{ end }}) Validate(formats strfmt.Registry) error {
+  {{- if .ElemType.IsNullable }}
+  if {{ .ReceiverName }}.{{ dropPackage .ElemType.GoType }} == nil {
+    return nil
+  }
+  {{- end }}
   var f any = {{ .ReceiverName }}.{{ dropPackage .ElemType.GoType }}
   if v, ok := f.(runtime.Validatable) ; ok {
     return v.Validate(formats)
@@ -12,10 +17,43 @@ func ({{.ReceiverName }} {{ if or .IsTuple .IsComplexObject }}*{{ end }}{{ if .D
 }
 
 func ({{.ReceiverName }} {{ if or .IsTuple .IsComplexObject }}*{{ end }}{{ if .Discriminates }}{{ camelize .Name }}{{ else if .IsExported }}{{ .GoName }}{{ else }}{{ .Name }}{{ end }}) ContextValidate(ctx context.Context, formats strfmt.Registry) error {
+  {{- if .ElemType.IsNullable }}
+  if {{ .ReceiverName }}.{{ dropPackage .ElemType.GoType }} == nil {
+    return nil
+  }
+  {{- end }}
   var f any = {{ .ReceiverName }}.{{ dropPackage .ElemType.GoType }}
   if v, ok := f.(runtime.ContextValidatable) ; ok {
     return v.ContextValidate(ctx, formats)
   }
   return nil
 }
+  {{- if .ElemType.IsNullable }}{{/* the embedded pointer may be nil: methods promoted from the embedded type would dereference it */}}
+
+// MarshalJSON writes null when the embedded value is nil, and the embedded value otherwise.
+func ({{ .ReceiverName }} {{ .GoName }}) MarshalJSON() ([]byte, error) {
+  if {{ .ReceiverName }}.{{ dropPackage .ElemType.GoType }} == nil {
+    return []byte("null"), nil
+  }
+
+  return json.Marshal({{ .ReceiverName }}.{{ dropPackage .ElemType.GoType }})
+}
+
+// UnmarshalJSON sets the embedded value to nil on null, and allocates it otherwise.
+func ({{ .ReceiverName }} *{{ .GoName }}) UnmarshalJSON(data []byte) error {
+  if string(data) == "null" {
+    {{ .ReceiverName }}.{{ dropPackage .ElemType.GoType }} = nil
+
+    return nil
+  }
+
+  var value {{ .ElemType.GoType }}
+  if err := json.Unmarshal(data, &value); err != nil {
+    return err
+  }
+  {{ .ReceiverName }}.{{ dropPackage .ElemType.GoType }} = &value
+
+  return nil
+}
+  {{- end }}
 {{- end }}

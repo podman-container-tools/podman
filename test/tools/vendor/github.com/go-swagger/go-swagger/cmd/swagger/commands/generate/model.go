@@ -48,7 +48,8 @@ func (mo modelCodegenOptions) apply(opts *generator.GenOpts) {
 	opts.WantsStringer = mo.WithStringer
 	opts.WantsGetters = mo.GenerateGetters
 	opts.NoDefaultOmitEmpty = mo.NoDefaultOmitEmpty
-	opts.AllowEnumCI = mo.WithModelEnumCI
+	// --with-model-enum-ci and --with-enum-ci set the same option: either one enables it.
+	opts.AllowEnumCI = opts.AllowEnumCI || mo.WithModelEnumCI
 }
 
 type modelOptions struct {
@@ -75,9 +76,9 @@ type Model struct {
 	WithShared
 	WithModels
 
-	NoStruct              bool     `description:"when present will not generate the model struct"                                hidden:"deprecated"            long:"skip-struct"`
-	Name                  []string `description:"the model to generate, repeat for multiple (defaults to all). Same as --models" long:"name"                    short:"n"`
-	AcceptDefinitionsOnly bool     `description:"accepts a partial swagger spec with only the definitions key"                   long:"accept-definitions-only"`
+	NoStruct              bool     `description:"when present will not generate the model struct"                               hidden:"deprecated"            long:"skip-struct"`
+	Name                  []string `description:"the model to generate, repeat for multiple (defaults to all). Same as --model" long:"name"                    short:"n"`
+	AcceptDefinitionsOnly bool     `description:"accepts a partial swagger spec with only the definitions key"                  long:"accept-definitions-only"`
 }
 
 // Usage documents the spec argument in the help message.
@@ -97,8 +98,14 @@ func (m *Model) Execute(args []string) error {
 	return createSwagger(m, args)
 }
 
+func (m *Model) initOptions(opts ...generator.Option) *generator.GenOpts {
+	opts = append(opts, generator.ForModel())
+
+	return generator.NewGenOpts(opts...)
+}
+
 // apply options.
-func (m Model) apply(opts *generator.GenOpts) {
+func (m *Model) apply(opts *generator.GenOpts) {
 	m.Shared.apply(opts)
 	m.Models.apply(opts)
 

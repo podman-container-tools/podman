@@ -39,7 +39,7 @@ With `CleanGoDoc` on, godoc-derived prose is run through `Clean`:
    (a leading `*` tolerated). The brackets are stripped and the span replaced by
    either the referenced schema's exposed name (see [§seam](#seam)) or, when it
    does not resolve, the **humanized** leaf identifier
-   (`mangling.NameMangler.ToHumanNameLower`, e.g. `[CustName]` → "cust name").
+   (`mangling.GoMangler.Humanize`, e.g. `[CustName]` → "cust name").
 3. **Leading self-name recomposed** — a declaration's godoc conventionally opens
    with its own name (`// Widget does things`). With a `SelfRef`, that leading
    word is recomposed to the decl's own exposed name.

@@ -1,35 +1,31 @@
 {{ define "structfield" }}
   {{- if not $.IsBaseType -}}
     {{ template "docstring" (dict "Ctx" .) }}
-    {{- template "propertyValidationDocString" .}}
-  {{- end}}
-{{ .GoName }} {{ template "schemaType" . }} {{ .PrintTags }}
+    {{- template "validationStructfield" . -}}
+  {{- end }}{{ .GoName }} {{ template "schemaType" . }} {{ .PrintTags }}
 {{ end }}
 
 {{- define "tuplefield" }}
   {{- if not $.IsBaseType -}}
     {{ template "docstring" (dict "Ctx" .) }}
-    {{- template "propertyValidationDocString" .}}
-{{ end }}
-{{- .GoName }} {{ template "schemaType" . }} `json:"-"
-{{- if .CustomTag }} {{ .CustomTag }}{{ end }}` // custom serializer
+    {{- template "validationStructfield" . -}}
+  {{- end }}{{ .GoName }} {{ template "schemaType" . }} `json:"-"
+  {{- if .CustomTag }} {{ .CustomTag }}{{- end }}` // custom serializer
 {{ end }}
 
-{{- define "structfieldIface" }}
+{{- define "iface" }}
   {{- if not $.IsBaseType -}}
     {{ template "docstring" (dict "Ctx" .) }}
-    {{- template "propertyValidationDocString" .}}
-  {{- end }}
-{{ .GoName }}() {{ template "schemaType" . }}
-Set{{ .GoName }}({{ template "schemaType" . }})
+    {{- template "validationStructfield" . -}}
+  {{- end }}{{ .GoName }}() {{ template "schemaType" . }}
+  Set{{ .GoName }}({{ template "schemaType" . }})
 {{ end }}
 {{ define "tuplefieldIface" }}
   {{- if not $.IsBaseType -}}
     {{ template "docstring" (dict "Ctx" .) }}
-    {{- template "propertyValidationDocString" . }}
-{{ end }}
-{{- .GoName }}() {{ template "schemaType" . }}
-Set{{ .GoName }}({{ template "schemaType" . }})
+    {{- template "validationStructfield" . -}}
+  {{- end }}{{ .GoName }}() {{ template "schemaType" . }}
+  Set{{ .GoName }}({{ template "schemaType" . }})
 {{ end }}
 
 {{- define "privstructfield" }}

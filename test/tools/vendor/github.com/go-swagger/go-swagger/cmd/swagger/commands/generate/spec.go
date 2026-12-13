@@ -54,6 +54,7 @@ type SpecFile struct {
 	NameFromTags                   []string       `description:"ordered list of struct tag types consulted to derive property names, e.g. 'form' then 'json' (can be specified many times); defaults to 'json'"      long:"name-from-tag"               short:""`
 	SkipJSONifyInterfaceMethods    bool           `description:"emit interface method names verbatim, skipping the auto-jsonify (ToJSONName) mangler"                                                                long:"skip-jsonify-methods"        short:""`
 	NameConcatBudget               float64        `description:"readability cutoff in [0,1] for concatenating package segments when deconflicting colliding definition names; 0 selects the built-in default (0.65)" long:"name-concat-budget"          short:""`
+	TitleCaseCapsRuns              bool           `description:"title-case a word in upper case that is not a known initialism in a built name: APIAcmeType, not APIACMEType"                                        long:"title-case-caps-runs"        short:""`
 	AfterDeclComments              bool           `description:"allow swagger annotations inside a declaration body (leading comment of a struct body) or as a trailing inline comment"                              long:"after-decl-comments"         short:""`
 	CleanGoDoc                     bool           `description:"rewrite godoc-specific syntax (doc-link brackets, reference-style link definitions) when carried from a Go doc comment into the spec"                long:"clean-godoc"                 short:""`
 	PruneUnusedModels              bool           `description:"with --scan-models, drop discovered definitions not transitively referenced from a path, response, parameter or input spec"                          long:"prune"                       short:""`
@@ -130,6 +131,7 @@ func (s *SpecFile) toOptions(packages []string, input *spec.Swagger, skipExt boo
 		DefaultAllOfForEmbeds:          s.DefaultAllOfForEmbeds,
 		NameFromTags:                   s.NameFromTags,
 		SkipJSONifyInterfaceMethods:    s.SkipJSONifyInterfaceMethods,
+		TitleCaseCapsRuns:              s.TitleCaseCapsRuns,
 		NameConcatBudget:               s.NameConcatBudget,
 		AfterDeclComments:              s.AfterDeclComments,
 		CleanGoDoc:                     s.CleanGoDoc,

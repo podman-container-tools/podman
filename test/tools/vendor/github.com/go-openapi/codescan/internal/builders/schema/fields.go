@@ -363,5 +363,5 @@ func (s *Builder) applyNullable(target *oaispec.Schema) {
 // interfaceJSONName maps a Go interface-method name to its JSON property name via the Builder's
 // mangler.
 func (s *Builder) interfaceJSONName(goName string) string {
-	return s.methodMangler.ToJSONName(goName)
+	return s.methodMangler.JSONName(goName)
 }

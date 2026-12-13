@@ -1,23 +1,25 @@
-{{- if or (hasPrefix .UnderlyingType "int") }}
+{{- /* integer bounds render as integer literals; a bound that is not an integer, or does not fit the validator, falls back to the float64 validator */}}
+{{- $bound := integerBound .Maximum .UnderlyingType }}
+{{- if not (aboveIntegerRange .Maximum .UnderlyingType) }}{{/* otherwise no value of the type exceeds the bound: nothing to check */}}
+{{- if and $bound (hasPrefix .UnderlyingType "int") }}
   {{- if and (hasPrefix .UnderlyingType "int64") (not .IsAliased) }}
-if err := validate.MaximumInt({{ path . }}, {{ printf "%q" .Location }}, {{ if .IsNullable }}*{{ end }}{{.ValueExpression }}, {{.Maximum }}, {{.ExclusiveMaximum }}); err != nil {
+if err := validate.MaximumInt({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ if .IsNullable }}*{{ end }}{{.ValueExpression }}, {{ $bound }}, {{.ExclusiveMaximum }}); err != nil {
   {{- else }}
-if err := validate.MaximumInt({{ path . }}, {{ printf "%q" .Location }}, int64({{ if .IsNullable }}*{{ end }}{{.ValueExpression }}), {{.Maximum }}, {{.ExclusiveMaximum }}); err != nil {
+if err := validate.MaximumInt({{ .ErrPath }}, {{ printf "%q" .Location }}, int64({{ if .IsNullable }}*{{ end }}{{.ValueExpression }}), {{ $bound }}, {{.ExclusiveMaximum }}); err != nil {
+  {{- end }}
+{{- else if and $bound (hasPrefix .UnderlyingType "uint") }}
+  {{- if and (hasPrefix .UnderlyingType "uint64") (not .IsAliased) }}
+if err := validate.MaximumUint({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ if .IsNullable }}*{{ end }}{{.ValueExpression }}, {{ $bound }}, {{.ExclusiveMaximum }}); err != nil {
+  {{- else }}
+if err := validate.MaximumUint({{ .ErrPath }}, {{ printf "%q" .Location }}, uint64({{ if .IsNullable }}*{{ end }}{{.ValueExpression }}), {{ $bound }}, {{.ExclusiveMaximum }}); err != nil {
   {{- end }}
 {{- else }}
-  {{- if hasPrefix .UnderlyingType "uint" }}
-    {{- if and (hasPrefix .UnderlyingType "uint64") (not .IsAliased) }}
-if err := validate.MaximumUint({{ path . }}, {{ printf "%q" .Location }}, {{ if .IsNullable }}*{{ end }}{{.ValueExpression }}, {{.Maximum }}, {{.ExclusiveMaximum }}); err != nil {
-    {{- else }}
-if err := validate.MaximumUint({{ path . }}, {{ printf "%q" .Location }}, uint64({{ if .IsNullable }}*{{ end }}{{.ValueExpression }}), {{.Maximum }}, {{.ExclusiveMaximum }}); err != nil {
-    {{- end }}
+  {{- if and (eq .UnderlyingType "float64") (not .IsAliased) }}
+if err := validate.Maximum({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ if .IsNullable }}*{{ end }}{{.ValueExpression }}, {{.Maximum }}, {{.ExclusiveMaximum }}); err != nil {
   {{- else }}
-    {{- if and (eq .UnderlyingType "float64") (not .IsAliased) }}
-if err := validate.Maximum({{ path . }}, {{ printf "%q" .Location }}, {{ if .IsNullable }}*{{ end }}{{.ValueExpression }}, {{.Maximum }}, {{.ExclusiveMaximum }}); err != nil {
-    {{- else }}
-if err := validate.Maximum({{ path . }}, {{ printf "%q" .Location }}, float64({{ if .IsNullable }}*{{ end }}{{.ValueExpression }}), {{.Maximum }}, {{.ExclusiveMaximum }}); err != nil {
-    {{- end }}
+if err := validate.Maximum({{ .ErrPath }}, {{ printf "%q" .Location }}, float64({{ if .IsNullable }}*{{ end }}{{.ValueExpression }}), {{.Maximum }}, {{.ExclusiveMaximum }}); err != nil {
   {{- end }}
 {{- end }}
   return err
 }
+{{- end }}

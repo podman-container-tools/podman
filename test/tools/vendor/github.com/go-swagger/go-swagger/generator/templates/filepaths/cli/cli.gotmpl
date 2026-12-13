@@ -1,0 +1,6 @@
+{{ define "target" }}{{/* The folder where cliCli renders. */}}
+{{ joinFilePath .Target (toPackagePath .CliPackage) }}
+{{ end -}}
+{{ define "fileName" }}{{/* The written file name. */}}
+cli.go
+{{ end -}}

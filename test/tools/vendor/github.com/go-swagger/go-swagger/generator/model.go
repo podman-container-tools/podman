@@ -16,11 +16,16 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/sync/errgroup"
+
 	"github.com/go-openapi/analysis"
 	"github.com/go-openapi/loads"
 	"github.com/go-openapi/spec"
 	"github.com/go-openapi/swag/jsonutils"
-	"github.com/go-openapi/swag/mangling"
+	"github.com/go-swagger/go-swagger/generator/internal/extensions"
+	"github.com/go-swagger/go-swagger/generator/internal/goident"
+	"github.com/go-swagger/go-swagger/generator/internal/naming"
+	"github.com/go-swagger/go-swagger/generator/internal/pkgnames"
 )
 
 const asMethod = "()"
@@ -63,7 +68,7 @@ func GenerateDefinition(modelNames []string, opts *GenOpts) error {
 		return err
 	}
 
-	specDoc, analyzed, err := newSpecAnalyzer(opts).analyzeSpec()
+	specDoc, analyzed, err := analyzeSpec(opts)
 	if err != nil {
 		return err
 	}
@@ -72,11 +77,13 @@ func GenerateDefinition(modelNames []string, opts *GenOpts) error {
 
 	modelNames = pruneEmpty(modelNames)
 	if len(modelNames) == 0 {
-		for k := range specDoc.Spec().Definitions {
-			modelNames = append(modelNames, k)
-		}
+		modelNames = slices.Sorted(maps.Keys(specDoc.Spec().Definitions))
 	}
 
+	// Building a model may add anonymous structs to the shared spec (see makeNewStruct),
+	// so models are built one at a time. Only rendering runs in parallel.
+	target := filepath.Join(opts.Target, filepath.FromSlash(opts.LanguageOpts.ManglePackagePath(opts.ModelPackage, "")))
+	built := make([]*GenDefinition, 0, len(modelNames))
 	for _, modelName := range modelNames {
 		// lookup schema
 		model, ok := specDoc.Spec().Definitions[modelName]
@@ -84,63 +91,52 @@ func GenerateDefinition(modelNames []string, opts *GenOpts) error {
 			return fmt.Errorf("model %q not found in definitions given by %q", modelName, opts.Spec)
 		}
 
-		// generate files
-		generator := definitionGenerator{
-			Name:          modelName,
-			Model:         model,
-			SpecDoc:       specDoc,
-			ModelAnalysis: sharedAnalysis,
-			Target: filepath.Join(
-				opts.Target,
-				filepath.FromSlash(opts.LanguageOpts.ManglePackagePath(opts.ModelPackage, ""))),
-			opts: opts,
+		mod, err := makeGenDefinitionWithAnalysis(modelName, target, model, specDoc, opts, sharedAnalysis)
+		if err != nil {
+			return fmt.Errorf("could not generate definitions for model %s on target %s: %w", modelName, target, err)
 		}
 
-		if err := generator.Generate(); err != nil {
-			return err
+		if opts.DumpData {
+			if err := dumpDefinition(mod); err != nil {
+				return err
+			}
+
+			continue
 		}
+
+		built = append(built, mod)
 	}
 
-	return nil
+	if opts.DumpData || !opts.IncludeModel {
+		return nil
+	}
+
+	limit := max(opts.Parallel, 1)
+	log.Printf("rendering %d models (parallel: %d)", len(built), limit)
+
+	var genGroup errgroup.Group
+	genGroup.SetLimit(limit)
+	for _, mod := range built {
+		genGroup.Go(func() error {
+			if err := newRenderer(opts).renderDefinition(mod); err != nil {
+				return fmt.Errorf("could not generate model %s: %w", mod.Name, err)
+			}
+			log.Println("generated model", mod.Name)
+
+			return nil
+		})
+	}
+
+	return genGroup.Wait()
 }
 
-type definitionGenerator struct {
-	Name          string
-	Model         spec.Schema
-	SpecDoc       *loads.Document
-	ModelAnalysis *modelAnalysis
-	Target        string
-	opts          *GenOpts
-}
-
-func (m *definitionGenerator) Generate() error {
-	mod, err := makeGenDefinitionWithAnalysis(m.Name, m.Target, m.Model, m.SpecDoc, m.opts, m.ModelAnalysis)
-	if err != nil {
-		return fmt.Errorf("could not generate definitions for model %s on target %s: %w", m.Name, m.Target, err)
+func dumpDefinition(mod *GenDefinition) error {
+	var dynamicMod any
+	if err := jsonutils.FromDynamicJSON(mod, &dynamicMod); err != nil {
+		return err
 	}
 
-	if m.opts.DumpData {
-		var dynamicMod any
-		if err := jsonutils.FromDynamicJSON(mod, &dynamicMod); err != nil {
-			return err
-		}
-
-		return dumpData(os.Stdout, dynamicMod)
-	}
-
-	if m.opts.IncludeModel {
-		log.Println("including additional model")
-		if err := m.generateModel(mod); err != nil {
-			return fmt.Errorf("could not generate model: %w", err)
-		}
-	}
-	log.Println("generated model", m.Name)
-
-	return nil
-}
-
-func (m *definitionGenerator) generateModel(g *GenDefinition) error {
-	return newRenderer(m.opts).renderDefinition(g)
+	return dumpData(os.Stdout, dynamicMod)
 }
 
 // modelAnalysis holds the spec data shared by all models of a generation run.
@@ -243,7 +239,7 @@ func isExternal(schema spec.Schema) bool {
 	return ok && !extType.Embedded
 }
 
-//nolint:gocognit // TODO(fredbi): refactor
+//nolint:gocognit,maintidx // TODO(fredbi): refactor
 func makeGenDefinitionHierarchy(name, pkg, container string, schema spec.Schema, specDoc *loads.Document, opts *GenOpts, sharedAnalysis *modelAnalysis) (*GenDefinition, error) {
 	// Check if model is imported from external package using x-go-type
 	receiver := "m"
@@ -404,13 +400,18 @@ func makeGenDefinitionHierarchy(name, pkg, container string, schema spec.Schema,
 	}
 
 	imports := findImports(&pg.GenSchema)
-	if err := ensureDedupedImports(defaultImports, imports); err != nil {
+	if err := pkgnames.EnsureDedupedImports(defaultImports, imports); err != nil {
 		// guard against internal dev errors
 		return nil, err
 	}
-	targetImport, err := opts.LanguageOpts.BaseImport(opts.Target)
-	if err != nil {
-		return nil, errTarget(opts.Target, err)
+
+	var targetImport string
+	if !opts.skipImports { // for some targets, e.g. markdown, we skip imports
+		var err error
+		targetImport, err = opts.LanguageOpts.BaseImport(opts.Target)
+		if err != nil {
+			return nil, errTarget(opts.Target, err)
+		}
 	}
 
 	return &GenDefinition{
@@ -523,7 +524,7 @@ type schemaGenContext struct {
 	// indicates is the schema is part of a struct
 	IsProperty bool
 
-	mangler   mangling.NameMangler
+	mangler   naming.Mangler
 	pascalize func(string) string
 	jsonify   func(any) (string, error)
 }
@@ -541,7 +542,7 @@ func (sg *schemaGenContext) NewSliceBranch(schema *spec.Schema) *schemaGenContex
 		_, rewriteValueExpr := sg.Discrimination.Discriminators["#/definitions/"+sg.TypeResolver.ModelName]
 		if (pg.IndexVar == "i" && rewriteValueExpr) || sg.GenSchema.ElemType.IsBaseType {
 			if !sg.GenSchema.IsAliased {
-				pg.ValueExpr = sg.Receiver + "." + sg.mangler.ToJSONName(sg.GenSchema.Name) + "Field"
+				pg.ValueExpr = sg.Receiver + "." + sg.mangler.CamelName(sg.GenSchema.Name) + "Field"
 			} else {
 				pg.ValueExpr = sg.Receiver
 			}
@@ -612,7 +613,7 @@ func (sg *schemaGenContext) NewStructBranch(name string, schema spec.Schema) *sc
 		pg.Path = pg.Path + "+\".\"+" + fmt.Sprintf("%q", name)
 	}
 	pg.Name = name
-	pg.ValueExpr = pg.ValueExpr + "." + schemaGoName(&schema, name, sg.mangler)
+	pg.ValueExpr = pg.ValueExpr + "." + goident.SchemaName(&schema, name, sg.mangler)
 	pg.Schema = schema
 	pg.IsProperty = true
 	if slices.Contains(sg.Schema.Required, name) {
@@ -741,7 +742,7 @@ func (sg *schemaGenContext) buildProperties() error {
 		var hasValidation bool
 		if tpe.IsComplexObject && tpe.IsAnonymous && len(v.Properties) > 0 {
 			// this is an anonymous complex construct: build a new type for it
-			pg := sg.makeNewStruct(sg.makeRefName()+sg.mangler.ToGoName(k), v)
+			pg := sg.makeNewStruct(sg.makeRefName()+sg.mangler.GoName(k), v)
 			pg.IsTuple = sg.IsTuple
 			if sg.Path != "" {
 				pg.Path = sg.Path + "+ \".\"+" + fmt.Sprintf("%q", k)
@@ -820,7 +821,7 @@ func (sg *schemaGenContext) buildProperties() error {
 			// set property name
 			nm := filepath.Base(emprop.Schema.Ref.GetURL().Fragment)
 
-			tr := sg.TypeResolver.NewWithModelName(goName(&emprop.Schema, sg.mangler.ToGoName(nm)))
+			tr := sg.TypeResolver.NewWithModelName(goName(&emprop.Schema, sg.mangler.GoName(nm)))
 			ttpe, err := tr.ResolveSchema(sch, false, true)
 			if err != nil {
 				return err
@@ -884,12 +885,12 @@ func (sg *schemaGenContext) buildProperties() error {
 		emprop.GenSchema.Extensions = emprop.Schema.Extensions
 
 		// set custom serializer tag
-		if customTag, found := tpe.Extensions[xGoCustomTag]; found {
+		if customTag, found := tpe.Extensions[extensions.GoCustomTag]; found {
 			tagAsStr, ok := customTag.(string)
 			if ok {
 				emprop.GenSchema.CustomTag = tagAsStr
 			} else {
-				log.Printf("warning: expect %s extension to be a string, got: %v. Skipped", xGoCustomTag, customTag)
+				log.Printf("warning: expect %s extension to be a string, got: %v. Skipped", extensions.GoCustomTag, customTag)
 			}
 		}
 		sg.GenSchema.Properties = append(sg.GenSchema.Properties, emprop.GenSchema)
@@ -932,7 +933,7 @@ func (sg *schemaGenContext) buildAllOf() error {
 			// - nested allOf: this one is itself a AllOf: build a new type for it
 			// - anonymous simple types for edge cases: array, primitive, any
 			// NOTE: when branches are aliased or anonymous, the nullable property in the branch type is lost.
-			name := sg.mangler.ToVarName(goName(&sch, sg.makeRefName()+"AllOf"+strconv.Itoa(i)))
+			name := sg.mangler.VarName(goName(&sch, sg.makeRefName()+"AllOf"+strconv.Itoa(i)))
 			ng := sg.makeNewStruct(name, sch)
 			if err := ng.makeGenSchema(); err != nil {
 				return err
@@ -1042,7 +1043,7 @@ func (sg *schemaGenContext) buildAdditionalProperties() error {
 			sg.GenSchema.IsMap = true
 
 			if !sg.IsElem && !sg.IsProperty {
-				sg.GenSchema.ValueExpression += "." + sg.mangler.ToGoName(sg.Name+" additionalProperties")
+				sg.GenSchema.ValueExpression += "." + sg.mangler.GoName(sg.Name+" additionalProperties")
 			}
 			cp := sg.NewAdditionalProperty(*addp.Schema)
 			cp.Name += "AdditionalProperties"
@@ -1184,9 +1185,9 @@ func (sg *schemaGenContext) buildAdditionalProperties() error {
 
 func (sg *schemaGenContext) makeNewStruct(name string, schema spec.Schema) *schemaGenContext {
 	sp := sg.TypeResolver.Doc.Spec()
-	name = sg.mangler.ToGoName(name)
+	name = sg.mangler.GoName(name)
 	if sg.TypeResolver.ModelName != sg.Name {
-		name = sg.mangler.ToGoName(sg.TypeResolver.ModelName + " " + name)
+		name = sg.mangler.GoName(sg.TypeResolver.ModelName + " " + name)
 	}
 	if sp.Definitions == nil {
 		sp.Definitions = make(spec.Definitions)
@@ -1358,7 +1359,7 @@ func (sg *schemaGenContext) buildItems() error {
 			sg.MergeResult(elProp, false)
 
 			elProp.GenSchema.Name = "p" + strconv.Itoa(i)
-			elProp.GenSchema.GoName = exportGoName("P"+strconv.Itoa(i), false, sg.mangler)
+			elProp.GenSchema.GoName = goident.ExportName("P"+strconv.Itoa(i), false, sg.mangler)
 			sg.GenSchema.Properties = append(sg.GenSchema.Properties, elProp.GenSchema)
 			sg.GenSchema.IsTuple = true
 		}
@@ -1653,7 +1654,7 @@ func (sg schemaGenContext) makeRefName() string {
 	// figure out a longer name for deconflicting anonymous models.
 	// This is used when makeNewStruct() is followed by the creation of a new ref to definitions
 	if sg.UseContainerInName && sg.Container != sg.Name {
-		return sg.Container + sg.mangler.ToGoName(sg.Name)
+		return sg.Container + sg.mangler.GoName(sg.Name)
 	}
 	return sg.Name
 }
@@ -1720,9 +1721,9 @@ func (sg *schemaGenContext) buildMapOfNullable(sch *GenSchema) {
 					case !it.IsPrimitive && !it.IsArray && it.IsComplexObject && it.IsNullable:
 						// structs in map are not rendered as pointer by default
 						// unless some x-nullable overrides says so
-						_, forced := it.Extensions[xNullable]
+						_, forced := it.Extensions[extensions.Nullable]
 						if !forced {
-							_, forced = it.Extensions[xIsNullable]
+							_, forced = it.Extensions[extensions.IsNullable]
 						}
 						if !forced {
 							sg.derefMapElement(outer, sch, it)
@@ -1772,7 +1773,7 @@ func (sg *schemaGenContext) makeGenSchema() error {
 	sg.GenSchema.WantsGetters = sg.WantsGetters
 	sg.GenSchema.IsElem = sg.IsElem
 	sg.GenSchema.IsProperty = sg.IsProperty
-	sg.GenSchema.GoName = schemaGoName(&sg.Schema, sg.Name, sg.mangler)
+	sg.GenSchema.GoName = goident.SchemaName(&sg.Schema, sg.Name, sg.mangler)
 	sg.GenSchema.ValueExpression = sg.ValueExpr
 
 	var err error
@@ -1810,6 +1811,13 @@ func (sg *schemaGenContext) makeGenSchema() error {
 	tpe.IsNullable = tpe.IsNullable || nullableOverride
 	sg.GenSchema.resolvedType = tpe
 	sg.GenSchema.IsBaseType = tpe.IsBaseType
+
+	// an interface (any) does not render its enum: only check the others
+	if !tpe.IsInterface {
+		if errEnum := checkEnum(&sg.Schema); errEnum != nil {
+			return fmt.Errorf("schema %q: %w", sg.Name, errEnum)
+		}
+	}
 	sg.GenSchema.HasDiscriminator = tpe.HasDiscriminator
 
 	// include format validations, excluding binary
@@ -1935,7 +1943,7 @@ func (sg *schemaGenContext) makeGenSchema() error {
 }
 
 func goName(sch *spec.Schema, orig string) string {
-	name, _ := sch.Extensions.GetString(xGoName)
+	name, _ := sch.Extensions.GetString(extensions.GoName)
 	if name != "" {
 		return name
 	}

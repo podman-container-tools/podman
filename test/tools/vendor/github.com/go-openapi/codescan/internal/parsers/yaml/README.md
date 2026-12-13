@@ -4,7 +4,7 @@ This document is the long-form companion to the `yaml` sub-parser
 code. The source files keep godoc concise; complex invariants, design
 trade-offs, and intentionally-deferred follow-ups live here.
 
-`internal/parsers/yaml/` is a thin wrapper around `go.yaml.in/yaml/v3`
+`internal/parsers/yaml/` is a thin wrapper around `github.com/go-openapi/go-yaml`
 that consumes the `RawYAML` bodies isolated by
 `internal/parsers/grammar/` between `---` fences, plus the
 typed-extensions service the grammar lexer calls for `extensions:`
@@ -19,6 +19,7 @@ raw blocks.
   and the YAML → JSON normalisation rationale
 - [§unmarshal-body](#unmarshal-body) — godoc → YAML → JSON pipeline
   for operation / meta bodies
+- [§decode](#decode) — the decode options every body runs with
 - [§dedent](#dedent) — leading-indent normalisation, first-line vs
   common-prefix strategies, recognised whitespace tokens
 - [§sibling-sub-parsers](#sibling-sub-parsers) — the
@@ -71,12 +72,12 @@ Two shapes are supported uniformly:
 
 ### Why YAML → JSON normalisation
 
-`yaml.v3` yields `map[any]any` for nested mappings; downstream
-consumers (vendor-extension targets, code generators, the spec
-types' `AddExtension` surface) all expect `map[string]any` with
-concrete leaf types. JSON unmarshalling is the cheapest way to
-enforce that shape — the round-trip through
-`swag/yamlutils.YAMLToJSON` is the canonical normalisation step.
+Downstream consumers (vendor-extension targets, code generators, the
+spec types' `AddExtension` surface) all expect `map[string]any` with
+JSON leaf types. The decode reads every mapping key as text
+(`codec.UseStringKeys`), so it already yields `map[string]any`, but
+its numbers are `uint64`, `int64` or `float64` as written. A round
+trip through `encoding/json` turns every number into a `float64`.
 
 ### Why the body is dedented
 
@@ -100,8 +101,9 @@ call site leaves it to the eventual Walker.Extension consumer.
 
 ### Error model
 
-A malformed YAML body propagates as a wrapped `fmt.Errorf("yaml: %w")`
-error. The grammar layer surfaces the failure as a
+A malformed YAML body returns an error prefixed with `yaml:`, holding
+the line and column relative to the body. It wraps the go-yaml
+`*errors.Error`, minus the source excerpt that error prints. The grammar layer surfaces the failure as a
 `CodeInvalidYAMLExtensions` diagnostic rather than a silent drop.
 Empty body returns `(nil, nil)`.
 
@@ -113,9 +115,8 @@ consumes JSON-shape input:
 
 1. `RemoveIndent` — strip the common indent godoc adds to every line
    and turn leading tabs into two-space sequences.
-2. `yaml.Unmarshal` into a generic `map[any]any`.
-3. `yamlutils.YAMLToJSON` — coerce the `map[any]any` soup into
-   JSON-shaped values with concrete leaf types.
+2. Decode into a `map[string]any`.
+3. Marshal that map as JSON.
 4. Hand the resulting JSON bytes to the caller's callback, typically
    a `*spec.<Target>.UnmarshalJSON` or a `json.Unmarshal` into a
    caller-provided struct.
@@ -125,6 +126,44 @@ Empty body returns nil — the caller's target is left untouched.
 Used by the operations bridge (`swagger:operation` YAML body), the
 meta bridge (`securityDefinitions`, `infoExtensions`, `extensions`
 raw blocks), and any future target that needs the same shape.
+
+## <a id="decode"></a>§decode — the decode options every body runs with
+
+Every body is converted to JSON text by `codec.ToJSON` (`decode.go`),
+with no Go value in between. A caller that needs a Go value
+unmarshals that JSON with `encoding/json`, so a number is a `float64`.
+The conversion runs with two parser options:
+
+- `parser.WithAllowDuplicateMapKey` — a repeated key keeps its
+  *first* value: `ToJSON` writes each member as the parse reaches it.
+  Keys that differ only in type, such as `1` and `"1"`, write one JSON
+  member name and count as one repeat.
+- `parser.WithYAMLVersion(parser.YAML11)` — a body that names no
+  version resolves its plain scalars as YAML 1.1, as
+  `gopkg.in/yaml.v2` did, and a bare `<<` merges the mapping it names.
+
+A mapping key is written as text, so `200:` under `responses` is the
+member `"200"`. `UnmarshalBody` rejects a body that is not a mapping,
+and `UnmarshalListBody` one that is not a sequence.
+
+On an operation body, `ToJSON` takes about half the time of a decode
+into `map[string]any` followed by `json.Marshal`, and allocates
+about 5 KB instead of 98 KB.
+
+| Scalar | YAML 1.1 (bodies) | YAML 1.2 |
+|---|---|---|
+| `0100` | `64` | `100` |
+| `1_000` | `1000` | `"1_000"` |
+| `1:30` | `90` | `"1:30"` |
+| `yes`, `on`, `y` | `true` | `"yes"`, `"on"`, `"y"` |
+| `0o17` | `"0o17"` | `15` |
+
+The resolution applies to keys too: under 1.1, `y:` is the key
+`"true"`. Quote such a key, or open the body with `%YAML 1.2` and
+`---` to read that one body as YAML 1.2.
+
+`.codescan.yaml` does not go through this package: `cliconf` reads
+it as strict YAML 1.2, with no repeated key and no bare `<<`.
 
 ## <a id="dedent"></a>§dedent — leading-indent normalisation
 

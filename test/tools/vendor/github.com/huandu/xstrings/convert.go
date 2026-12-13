@@ -45,11 +45,13 @@ func toCamelCase(str string, isBig bool) string {
 	buf := &stringBuilder{}
 	var isFirstRuneUpper bool
 	var r0, r1 rune
+	var r0Unit, r1Unit string
 	var size int
 
 	// leading connector will appear in output.
 	for len(str) > 0 {
 		r0, size = utf8.DecodeRuneInString(str)
+		r0Unit = str[:size]
 		str = str[size:]
 
 		if !isConnector(r0) {
@@ -64,26 +66,27 @@ func toCamelCase(str string, isBig bool) string {
 			break
 		}
 
-		buf.WriteRune(r0)
+		buf.WriteString(r0Unit)
 	}
 
 	if len(str) == 0 {
 		// A special case for a string contains only 1 rune.
 		// A connector is already written by the loop above.
 		if size != 0 && !isConnector(r0) {
-			buf.WriteRune(r0)
+			writeUnit(buf, r0, r0Unit)
 		}
 
 		return buf.String()
 	}
 
 	for len(str) > 0 {
-		r1 = r0
+		r1, r1Unit = r0, r0Unit
 		r0, size = utf8.DecodeRuneInString(str)
+		r0Unit = str[:size]
 		str = str[size:]
 
 		if isConnector(r0) && isConnector(r1) {
-			buf.WriteRune(r1)
+			buf.WriteString(r1Unit)
 			continue
 		}
 
@@ -99,11 +102,11 @@ func toCamelCase(str string, isBig bool) string {
 				}
 			}
 
-			buf.WriteRune(r1)
+			writeUnit(buf, r1, r1Unit)
 		}
 	}
 
-	buf.WriteRune(r0)
+	writeUnit(buf, r0, r0Unit)
 	return buf.String()
 }
 
@@ -284,7 +287,12 @@ func nextWord(str string) (wt wordType, word, remaining string) {
 		for len(remaining) > 0 {
 			r, size = nextValidRune(remaining, r)
 
-			if !unicode.IsPunct(r) {
+			// '_' and '-' are both punctuation and connectors. A connector
+			// must start its own word so that it can be converted to the
+			// target connector, instead of being absorbed here and emitted
+			// verbatim (which would leave e.g. ToKebabCase("a._b") as
+			// "a._b" rather than "a.-b").
+			if !unicode.IsPunct(r) || isConnector(r) {
 				break
 			}
 
@@ -422,15 +430,19 @@ func toLower(buf *stringBuilder, wt wordType, str string, connector rune) {
 
 	for len(str) > 0 {
 		r, size := utf8.DecodeRuneInString(str)
-		str = str[size:]
 
 		if isConnector(r) {
 			buf.WriteRune(connector)
 		} else if unicode.IsUpper(r) {
 			buf.WriteRune(unicode.ToLower(r))
+		} else if size == 1 {
+			// Preserve invalid bytes that decode to utf8.RuneError.
+			buf.WriteByte(str[0])
 		} else {
 			buf.WriteRune(r)
 		}
+
+		str = str[size:]
 	}
 }
 
@@ -452,7 +464,7 @@ func SwapCase(str string) string {
 			buf.WriteRune(unicode.ToUpper(r))
 
 		default:
-			buf.WriteRune(r)
+			buf.WriteString(str[:size])
 		}
 
 		str = str[size:]
@@ -500,45 +512,61 @@ func FirstRuneToLower(str string) string {
 }
 
 // Shuffle randomizes runes in a string and returns the result.
+// Invalid UTF-8 bytes are shuffled as single-byte units and kept unchanged.
 // It uses default random source in `math/rand`.
 func Shuffle(str string) string {
 	if str == "" {
 		return str
 	}
 
-	runes := []rune(str)
+	_, units := splitRuneUnits(str)
 	index := 0
 
-	for i := len(runes) - 1; i > 0; i-- {
+	for i := len(units) - 1; i > 0; i-- {
 		index = rand.Intn(i + 1)
 
 		if i != index {
-			runes[i], runes[index] = runes[index], runes[i]
+			units[i], units[index] = units[index], units[i]
 		}
 	}
 
-	return string(runes)
+	buf := &stringBuilder{}
+	buf.Grow(len(str))
+
+	for _, unit := range units {
+		buf.WriteString(unit)
+	}
+
+	return buf.String()
 }
 
 // ShuffleSource randomizes runes in a string with given random source.
+// Invalid UTF-8 bytes are shuffled as single-byte units and kept unchanged.
 func ShuffleSource(str string, src rand.Source) string {
 	if str == "" {
 		return str
 	}
 
-	runes := []rune(str)
+	_, units := splitRuneUnits(str)
 	index := 0
 	r := rand.New(src)
 
-	for i := len(runes) - 1; i > 0; i-- {
+	for i := len(units) - 1; i > 0; i-- {
 		index = r.Intn(i + 1)
 
 		if i != index {
-			runes[i], runes[index] = runes[index], runes[i]
+			units[i], units[index] = units[index], units[i]
 		}
 	}
 
-	return string(runes)
+	buf := &stringBuilder{}
+	buf.Grow(len(str))
+
+	for _, unit := range units {
+		buf.WriteString(unit)
+	}
+
+	return buf.String()
 }
 
 // Successor returns the successor to string.
@@ -554,7 +582,9 @@ func ShuffleSource(str string, src rand.Source) string {
 // the result is "8a_10".
 //
 // If there is no alphanumeric rune, the rightmost rune will be increased by 1
-// regardless whether the result is a valid rune or not.
+// regardless whether the result is a valid rune or not. An invalid UTF-8 byte
+// is not a rune: it is kept unchanged and is never used as the increment
+// target.
 //
 // Only following characters are alphanumeric.
 //   - a - z
@@ -577,7 +607,7 @@ func Successor(str string) string {
 
 	var r rune
 	carry := ' '
-	runes := []rune(str)
+	runes, units := splitRuneUnits(str)
 	l := len(runes)
 	lastAlphanumeric := l
 	lastKind := invalidRuneKind
@@ -636,25 +666,26 @@ func Successor(str string) string {
 		buf := &stringBuilder{}
 		buf.Grow(l + 4) // Reserve enough space for write.
 
-		if lastAlphanumeric != 0 {
-			buf.WriteString(string(runes[:lastAlphanumeric]))
+		for _, unit := range units[:lastAlphanumeric] {
+			buf.WriteString(unit)
 		}
 
 		buf.WriteRune(carry)
-
-		for _, r = range runes[lastAlphanumeric:] {
-			buf.WriteRune(r)
-		}
-
+		writeUnits(buf, runes, units, lastAlphanumeric)
 		return buf.String()
 	}
 
-	// No alphanumeric character. Simply increase last rune's value.
-	if lastAlphanumeric == l {
+	// No alphanumeric character. Simply increase last rune's value. An
+	// invalid byte is not a rune, so leave it as is instead of rewriting it
+	// as U+FFFD.
+	if lastAlphanumeric == l && !isInvalidByteUnit(runes[l-1], units[l-1]) {
 		runes[l-1]++
 	}
 
-	return string(runes)
+	buf := &stringBuilder{}
+	buf.Grow(len(str))
+	writeUnits(buf, runes, units, 0)
+	return buf.String()
 }
 
 // runeKind is the kind of a rune which Successor can increase.

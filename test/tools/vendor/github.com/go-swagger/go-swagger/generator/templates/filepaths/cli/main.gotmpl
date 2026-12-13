@@ -1,0 +1,6 @@
+{{ define "target" }}{{/* The folder where cliMain renders. */}}
+{{ joinFilePath .Target "cmd" (toPackagePath .CliAppName) }}
+{{ end -}}
+{{ define "fileName" }}{{/* The written file name. */}}
+main.go
+{{ end -}}

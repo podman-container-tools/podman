@@ -9,7 +9,7 @@ import (
 	"go/token"
 	"go/types"
 
-	"github.com/go-openapi/swag/mangling"
+	"github.com/go-openapi/codegen/mangling"
 
 	"github.com/go-openapi/codescan/internal/builders/common"
 	"github.com/go-openapi/codescan/internal/builders/handlers"
@@ -33,7 +33,7 @@ type Builder struct {
 	Name           string
 	annotated      bool
 	discovered     []*scanner.EntityDecl
-	methodMangler  mangling.NameMangler // see [§method-mangler](./README.md#method-mangler).
+	methodMangler  mangling.GoMangler // see [§method-mangler](./README.md#method-mangler).
 	skipExtensions bool
 	emitXGoType    bool // stamp x-go-type on definitions; see [§traceability](./README.md#traceability).
 
@@ -61,7 +61,7 @@ type Builder struct {
 func NewBuilder(ctx *scanner.ScanCtx, decl *scanner.EntityDecl) *Builder {
 	return &Builder{
 		Builder:        common.New(ctx, decl),
-		methodMangler:  mangling.NewNameMangler(),
+		methodMangler:  *ctx.Mangler(),
 		skipExtensions: ctx.SkipExtensions(),
 		emitXGoType:    ctx.EmitXGoType(),
 	}

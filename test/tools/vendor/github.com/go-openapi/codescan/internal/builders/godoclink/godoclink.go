@@ -32,7 +32,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/go-openapi/swag/mangling"
+	"github.com/go-openapi/codegen/mangling"
 )
 
 // docLinkRE matches a godoc doc-link span: a dotted identifier chain (`[pkg.Type]`, `[Order.Field]`) OR an
@@ -86,7 +86,7 @@ type Options struct {
 	// Mangler humanizes leaf identifiers (and marker fallbacks).
 	//
 	// Required.
-	Mangler *mangling.NameMangler
+	Mangler *mangling.GoMangler
 	// Resolver, when non-nil, recomposes resolvable doc-links into markers; nil selects resolution-free cleanup only.
 	Resolver Resolver
 	// Self, when non-nil, enables leading self-name recomposition.
@@ -229,7 +229,7 @@ func (o Options) humanize(ident string) string {
 		return ident
 	}
 
-	return o.Mangler.ToHumanNameLower(ident)
+	return o.Mangler.Humanize(ident)
 }
 
 // leafOf returns the trailing dot-separated segment of a reference chain (`inventory.Ledger` → "Ledger").

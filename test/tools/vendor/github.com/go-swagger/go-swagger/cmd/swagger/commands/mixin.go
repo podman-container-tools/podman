@@ -120,11 +120,13 @@ func (c *MixinSpec) MixinFiles(primaryFile string, mixinFiles []string, _ io.Wri
 	primary := primaryDoc.Spec()
 
 	mixins := make([]*spec.Swagger, 0, len(mixinFiles))
+	var loadOpts []loads.LoaderOption
+	if c.KeepSpecOrder {
+		loadOpts = append(loadOpts, loads.WithDocLoader(generator.XOrderLoader()))
+	}
+
 	for _, mixinFile := range mixinFiles {
-		if c.KeepSpecOrder {
-			mixinFile = generator.WithAutoXOrder(mixinFile)
-		}
-		mixin, lerr := loads.Spec(mixinFile)
+		mixin, lerr := loads.Spec(mixinFile, loadOpts...)
 		if lerr != nil {
 			return nil, lerr
 		}
