@@ -29,6 +29,19 @@ Number of VSock entries for mounting purposes. Every mounted host folder of a ru
 
 Skip confirmation prompts during reset. Only valid with **--reset**.
 
+#### **--format**=*format*
+
+Change the output of **--status** to JSON or a Go template. Only valid with
+**--status**.
+
+| **Placeholder**             | **Description**                                                                |
+| --------------------------- | ------------------------------------------------------------------------------ |
+| .HasRequiredRegistryEntries | Whether all the VSock registry entries required by Podman machines exist       |
+| .IsGroupMember              | Whether the current user is a member of the Hyper-V Administrators group       |
+| .IsGroupMembershipActive    | Whether the group membership is effective in the current logon session         |
+| .RegistryEntries            | List of the existing VSock registry entries (Key, Purpose, Port, Persistent)   |
+| .Status                     | Whether the host is prepared for the current user (see **--status**)           |
+
 #### **--registry-only**
 
 Only create the VSock registry entries or, with **--reset**, only remove them.
@@ -43,18 +56,18 @@ Hyper-V Administrators group. Prompts for confirmation before each action unless
 
 #### **--status**
 
-Show the list of VSock registry entries and the current user's Hyper-V
-Administrators group membership status.
+Show the list of VSock registry entries, the current user's Hyper-V
+Administrators group membership and the overall preparation status of the host:
 
-#### **--format**=*format*
+- **applied**: all the required VSock registry entries exist and the current
+  user is a member of the Hyper-V Administrators group.
+- **partiallyApplied**: only part of the preparation is done, for example the
+  registry entries exist but the user is not in the group.
+- **notApplied**: no VSock registry entries exist and the current user is not a
+  member of the Hyper-V Administrators group.
 
-Format the status output to JSON or a Go template. Valid only when used with **--status**.
-
-| **Placeholder**                 | **Description**                                                         |
-| ------------------------------- | ----------------------------------------------------------------------- |
-| .CurrentUserIsHyperVAdmin       | Whether the current user is a member of the Hyper-V Administrators group|
-| .HasRequiredRegistryEntries     | Whether all required Hyper-V vsock registry entries exist               |
-| .Status                         | Overall status (`applied`, `notApplied`, `partiallyApplied`)            |
+A user added to the group must log out and log back in before the membership
+takes effect. Until then, the membership is reported as not active.
 
 ## EXAMPLE
 
@@ -74,14 +87,14 @@ Show existing registry entries and group membership status:
 PS> podman system hyperv-prep --status
 ```
 
-Show status in JSON format:
-```
-podman system hyperv-prep --status --format=json
+Show the status in JSON format:
+```powershell
+PS> podman system hyperv-prep --status --format=json
 ```
 
-Format status output using a Go template:
-```
-podman system hyperv-prep --status --format="{{.Status}}"
+Show only the overall status:
+```powershell
+PS> podman system hyperv-prep --status --format="{{.Status}}"
 ```
 
 Remove all Podman VSock registry entries and the current user from the Hyper-V
