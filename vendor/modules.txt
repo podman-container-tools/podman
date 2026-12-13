@@ -243,7 +243,7 @@ github.com/distribution/reference
 ## explicit
 github.com/docker/distribution/registry/api/errcode
 github.com/docker/distribution/registry/api/v2
-# github.com/docker/docker-credential-helpers v0.9.13
+# github.com/docker/docker-credential-helpers v0.9.14
 ## explicit; go 1.21
 github.com/docker/docker-credential-helpers/client
 github.com/docker/docker-credential-helpers/credentials
@@ -698,8 +698,8 @@ github.com/ulikunitz/xz/lzma
 ## explicit; go 1.21
 github.com/varlink/go/varlink
 github.com/varlink/go/varlink/internal/ctxio
-# github.com/vbatts/tar-split v0.12.3
-## explicit; go 1.22.0
+# github.com/vbatts/tar-split v0.12.5
+## explicit; go 1.23
 github.com/vbatts/tar-split/archive/tar
 github.com/vbatts/tar-split/tar/asm
 github.com/vbatts/tar-split/tar/storage
@@ -812,7 +812,7 @@ go.podman.io/buildah/pkg/tmpdir
 go.podman.io/buildah/pkg/util
 go.podman.io/buildah/pkg/volumes
 go.podman.io/buildah/util
-# go.podman.io/common v0.70.1-0.20261205053309-67e03cef1ddb
+# go.podman.io/common v0.70.1-0.20261212231600-cdca706393d0
 ## explicit; go 1.26.0
 go.podman.io/common/internal
 go.podman.io/common/libimage
@@ -879,7 +879,7 @@ go.podman.io/common/pkg/umask
 go.podman.io/common/pkg/util
 go.podman.io/common/pkg/version
 go.podman.io/common/version
-# go.podman.io/image/v5 v5.42.2-0.20261205053309-67e03cef1ddb
+# go.podman.io/image/v5 v5.42.2-0.20261212231600-cdca706393d0
 ## explicit; go 1.26.0
 go.podman.io/image/v5/copy
 go.podman.io/image/v5/directory
@@ -957,7 +957,7 @@ go.podman.io/image/v5/transports
 go.podman.io/image/v5/transports/alltransports
 go.podman.io/image/v5/types
 go.podman.io/image/v5/version
-# go.podman.io/storage v1.65.2-0.20261205053309-67e03cef1ddb
+# go.podman.io/storage v1.65.2-0.20261212231600-cdca706393d0
 ## explicit; go 1.26.0
 go.podman.io/storage
 go.podman.io/storage/drivers

@@ -299,7 +299,7 @@ func (s *store) getAutoUserNS(options *types.AutoUserNsOptions, image *Image, rl
 		options.AdditionalUIDMappings, options.AdditionalGIDMappings,
 	)
 	if err != nil && errors.Is(err, types.ErrNoAvailableIDs) && s.additionalIDsErr != nil {
-		return nil, nil, fmt.Errorf("%w: %w", err, s.additionalIDsErr)
+		return nil, nil, fmt.Errorf("%w: %w", err, s.additionalIDsErr) //nolint:errorlint // keep both errors unwrapable
 	}
 	return uidMap, gidMap, err
 }

@@ -23,6 +23,7 @@ import (
 	"go.podman.io/image/v5/internal/pkg/platform"
 	"go.podman.io/image/v5/internal/private"
 	"go.podman.io/image/v5/internal/set"
+	internalsig "go.podman.io/image/v5/internal/signature"
 	"go.podman.io/image/v5/manifest"
 	"go.podman.io/image/v5/pkg/compression"
 	compressiontypes "go.podman.io/image/v5/pkg/compression/types"
@@ -33,7 +34,9 @@ import (
 
 // imageCopier tracks state specific to a single image (possibly an item of a manifest list)
 type imageCopier struct {
-	c                             *copier
+	c *copier
+	// WARNING: If you are adding new reasons to change manifestUpdates (even indirectly by changing
+	// layer or config digests), also update the canAvoidCopyEntirely short-circuit conditions.
 	manifestUpdates               *types.ManifestUpdateOptions
 	src                           *image.SourcedImage
 	manifestConversionPlan        manifestConversionPlan
@@ -214,11 +217,7 @@ func (c *copier) copySingleImage(ctx context.Context, unparsedImage *image.Unpar
 
 	// If enabled, fetch and compare the destination's manifest. And as an optimization skip updating the destination iff equal
 	if c.options.OptimizeDestinationImageAlreadyExists {
-		shouldUpdateSigs := len(sigs) > 0 || len(c.signers) != 0 // TODO: Consider allowing signatures updates only and skipping the image's layers/manifest copy if possible
-		noPendingManifestUpdates := ic.noPendingManifestUpdates()
-
-		logrus.Debugf("Checking if we can skip copying: has signatures=%t, OCI encryption=%t, no manifest updates=%t, compression match required for reusing blobs=%t", shouldUpdateSigs, destRequiresOciEncryption, noPendingManifestUpdates, opts.requireCompressionFormatMatch)
-		if !shouldUpdateSigs && !destRequiresOciEncryption && noPendingManifestUpdates && !ic.requireCompressionFormatMatch {
+		if ic.canAvoidCopyEntirely(sigs) {
 			matchedResult, err := ic.compareImageDestinationManifestEqual(ctx, targetInstance)
 			if err != nil {
 				logrus.Warnf("Failed to compare destination image manifest: %v", err)
@@ -373,6 +372,44 @@ func (ic *imageCopier) updateEmbeddedDockerReference() error {
 
 func (ic *imageCopier) noPendingManifestUpdates() bool {
 	return reflect.DeepEqual(*ic.manifestUpdates, types.ManifestUpdateOptions{InformationOnly: ic.manifestUpdates.InformationOnly})
+}
+
+// canAvoidCopyEntirely returns true if we can skip copying the image if exactly the same one exists
+// on the destination.
+// sigs are the signatures that exist on the source.
+//
+// This is called only if c.options.OptimizeDestinationImageAlreadyExists, and should log
+// the reason why the optimization is not possible.
+func (ic *imageCopier) canAvoidCopyEntirely(sigs []internalsig.Signature) bool {
+	// TODO: Consider allowing signatures updates only and skipping the image's layers/manifest copy if possible
+	if len(sigs) > 0 {
+		logrus.Debugf("Can not skip copying entirely: copying signatures from source")
+		return false
+	}
+	if len(ic.c.signers) > 0 {
+		logrus.Debugf("Can not skip copying entirely: asked to add signatures")
+		return false
+	}
+
+	if ic.c.options.OciDecryptConfig != nil || ic.c.options.OciEncryptConfig != nil {
+		logrus.Debugf("Can not skip copying entirely: asked to encrypt or decrypt")
+		return false
+	}
+	if !ic.noPendingManifestUpdates() {
+		logrus.Debugf("Can not skip copying entirely: asked to edit the manifest") // This is a bit vague but the user hopefully knows
+		return false
+	}
+	if ic.requireCompressionFormatMatch {
+		logrus.Debugf("Can not skip copying entirely: asked to change compression format with no fallback")
+		return false
+	}
+	if !ic.c.options.digestOptions.DefaultOnly() {
+		// With "default", the image’s existing digests would generally be preferred over digestOptions.
+		logrus.Debugf("Can not skip copying entirely: options could override source digests")
+		return false
+	}
+
+	return true
 }
 
 // compareImageDestinationManifestEqual compares the source and destination image manifests (reading the manifest from the
@@ -541,7 +578,7 @@ func (ic *imageCopier) copyLayers(ctx context.Context) ([]compressiontypes.Algor
 	}
 
 	// WARNING: If you are adding new reasons to change ic.manifestUpdates, also update the
-	// OptimizeDestinationImageAlreadyExists short-circuit conditions
+	// canAvoidCopyEntirely short-circuit conditions
 	ic.manifestUpdates.InformationOnly.LayerInfos = destInfos
 	if ic.diffIDsAreNeeded {
 		ic.manifestUpdates.InformationOnly.LayerDiffIDs = diffIDs
@@ -903,11 +940,9 @@ func updatedBlobInfoFromReuse(inputInfo types.BlobInfo, reusedBlob private.Reuse
 	// Handling of compression, encryption, and the related MIME types and the like are all the responsibility
 	// of the generic code in this package.
 	res := types.BlobInfo{
-		Digest: reusedBlob.Digest,
-		Size:   reusedBlob.Size,
-		URLs:   nil, // This _must_ be cleared if Digest changes; clear it in other cases as well, to preserve previous behavior.
-		// FIXME: This should remove zstd:chunked annotations IF the original was chunked and the new one isn’t
-		// (but those annotations being left with incorrect values should not break pulls).
+		Digest:               reusedBlob.Digest,
+		Size:                 reusedBlob.Size,
+		URLs:                 nil, // This _must_ be cleared if Digest changes; clear it in other cases as well, to preserve previous behavior.
 		Annotations:          maps.Clone(inputInfo.Annotations),
 		MediaType:            inputInfo.MediaType, // Mostly irrelevant, MediaType is updated based on Compression*/CryptoOperation.
 		CompressionOperation: reusedBlob.CompressionOperation,
@@ -924,6 +959,12 @@ func updatedBlobInfoFromReuse(inputInfo types.BlobInfo, reusedBlob private.Reuse
 		if res.CompressionAlgorithm == nil {
 			res.CompressionAlgorithm = inputInfo.CompressionAlgorithm
 		}
+	}
+	// The chunked annotations describe the original blob's TOC; if the
+	// blob is different, the TOC links don't match, so the annotations
+	// must not survive into the result.
+	if reusedBlob.Digest != inputInfo.Digest {
+		res.Annotations = annotationsAfterCompressionChange(res.Annotations)
 	}
 	if len(reusedBlob.CompressionAnnotations) != 0 {
 		if res.Annotations == nil {
