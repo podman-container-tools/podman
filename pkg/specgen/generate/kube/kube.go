@@ -359,7 +359,6 @@ func ToSpecGen(ctx context.Context, opts *CtrSpecGenOptions) (*specgen.SpecGener
 		// Pull entrypoint and cmd from image
 		s.Entrypoint = imageData.Config.Entrypoint
 		s.Command = imageData.Config.Cmd
-		s.Labels = imageData.Config.Labels
 		if len(imageData.Config.StopSignal) > 0 {
 			stopSignal, err := util.ParseSignal(imageData.Config.StopSignal)
 			if err != nil {
@@ -660,16 +659,10 @@ func ToSpecGen(ctx context.Context, opts *CtrSpecGenOptions) (*specgen.SpecGener
 		s.UtsNS.NSMode = specgen.Host
 	}
 
-	// Add labels that come from kube
-	if len(s.Labels) == 0 {
-		// If there are no labels, let's use the map that comes
-		// from kube
-		s.Labels = opts.Labels
-	} else {
-		// If there are already labels in the map, append the ones
-		// obtained from kube
-		maps.Copy(s.Labels, opts.Labels)
-	}
+	// Only add the labels that come from the Pod YAML. The image labels are merged by
+	// generate.CompleteSpec(), which filters the ones that must not be trusted
+	// such as PODMAN_SYSTEMD_UNIT, io.containers.autoupdate, io.containers.autoupdate.authfile.
+	s.Labels = opts.Labels
 
 	if ro := opts.ReadOnly; ro != itypes.OptionalBoolUndefined {
 		localRO := ro == itypes.OptionalBoolTrue

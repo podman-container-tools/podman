@@ -1532,3 +1532,38 @@ JOBEOF
     done
     run_podman kube down $yaml
 }
+
+# bats test_tags=ci:parallel
+@test "podman kube play - ignore auto-update labels from the image" {
+    local test_image="localhost/i-$(safename):test"
+    local untrusted="(io\\.containers\\.autoupdate|io\\.containers\\.autoupdate\\.authfile|PODMAN_SYSTEMD_UNIT)"
+
+    # --layers=false needed to work around buildah#5674 parallel flake
+    run_podman build -t $test_image --layers=false -f - <<EOF
+FROM $IMAGE
+LABEL io.containers.autoupdate=registry PODMAN_SYSTEMD_UNIT=test.service io.containers.autoupdate.authfile=/tmp/test
+LABEL from-image=yes
+EOF
+
+    _write_test_yaml command=top image=$test_image
+    run_podman 0+w kube play $TESTYAML
+    # The warnings are logged on the server
+    if ! is_remote; then
+        require_warning "The label $untrusted is only supported when set from the Podman command line" \
+                        "auto-update label warning"
+    fi
+    run_podman inspect --format "{{.Config.Labels}}" $PODCTRNAME
+    assert "$output" !~ "$untrusted" "auto-update labels from the image should not be part of the container"
+    assert "$output" =~ "from-image:yes" "other image labels are still inherited"
+    assert "$output" =~ "app:test" "labels from the yaml are set"
+
+    # The annotation is set by the user so it must be honored
+    rm $TESTYAML
+    _write_test_yaml command=top image=$test_image annotations="io.containers.autoupdate: local"
+    run_podman 0+w kube play --replace $TESTYAML
+    run_podman inspect --format '{{index .Config.Labels "io.containers.autoupdate"}}' $PODCTRNAME
+    assert "$output" == "local" "auto-update policy from the yaml annotation"
+
+    run_podman kube down $TESTYAML
+    run_podman rmi $test_image
+}
