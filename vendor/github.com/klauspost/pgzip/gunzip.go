@@ -50,6 +50,8 @@ var (
 	ErrChecksum = errors.New("gzip: invalid checksum")
 	// ErrHeader is returned when reading GZIP data that has an invalid header.
 	ErrHeader = errors.New("gzip: invalid header")
+
+	errClosed = errors.New("gzip: reader closed")
 )
 
 // The gzip file stores a header giving metadata about the compressed file.
@@ -84,6 +86,7 @@ type Reader struct {
 	size         uint32
 	flg          byte
 	buf          [512]byte
+	strLen       int // bytes consumed by the last readString call
 	err          error
 	closeErr     chan error
 	multistream  atomic.Bool
@@ -223,6 +226,13 @@ func get4(p []byte) uint32 {
 	return uint32(p[0]) | uint32(p[1])<<8 | uint32(p[2])<<16 | uint32(p[3])<<24
 }
 
+func noEOF(err error) error {
+	if err == io.EOF {
+		return io.ErrUnexpectedEOF
+	}
+	return err
+}
+
 func (z *Reader) readString() (string, error) {
 	var err error
 	needconv := false
@@ -232,12 +242,13 @@ func (z *Reader) readString() (string, error) {
 		}
 		z.buf[i], err = z.r.ReadByte()
 		if err != nil {
-			return "", err
+			return "", noEOF(err)
 		}
 		if z.buf[i] > 0x7f {
 			needconv = true
 		}
 		if z.buf[i] == 0 {
+			z.strLen = i + 1
 			// GZIP (RFC 1952) specifies that strings are NUL-terminated ISO 8859-1 (Latin-1).
 			if needconv {
 				s := make([]rune, 0, i)
@@ -254,7 +265,7 @@ func (z *Reader) readString() (string, error) {
 func (z *Reader) read2() (uint32, error) {
 	_, err := io.ReadFull(z.r, z.buf[0:2])
 	if err != nil {
-		return 0, err
+		return 0, noEOF(err)
 	}
 	return uint32(z.buf[0]) | uint32(z.buf[1])<<8, nil
 }
@@ -284,8 +295,10 @@ func (z *Reader) readHeader(save bool) error {
 		}
 		data := make([]byte, n)
 		if _, err = io.ReadFull(z.r, data); err != nil {
-			return err
+			return noEOF(err)
 		}
+		z.digest.Write(z.buf[0:2])
+		z.digest.Write(data)
 		if save {
 			z.Extra = data
 		}
@@ -296,6 +309,7 @@ func (z *Reader) readHeader(save bool) error {
 		if s, err = z.readString(); err != nil {
 			return err
 		}
+		z.digest.Write(z.buf[0:z.strLen])
 		if save {
 			z.Name = s
 		}
@@ -305,6 +319,7 @@ func (z *Reader) readHeader(save bool) error {
 		if s, err = z.readString(); err != nil {
 			return err
 		}
+		z.digest.Write(z.buf[0:z.strLen])
 		if save {
 			z.Comment = s
 		}
@@ -313,7 +328,7 @@ func (z *Reader) readHeader(save bool) error {
 	if z.flg&flagHdrCrc != 0 {
 		n, err := z.read2()
 		if err != nil {
-			return err
+			return noEOF(err)
 		}
 		sum := z.digest.Sum32() & 0xFFFF
 		if n != sum {
@@ -333,14 +348,18 @@ func (z *Reader) readHeader(save bool) error {
 }
 
 func (z *Reader) killReadAhead() error {
+	z.mu.Lock()
+	defer z.mu.Unlock()
 	if !z.readAheadStarted.Load() {
+		if z.err == nil {
+			z.err = errClosed
+		}
 		return nil
 	}
 
-	z.mu.Lock()
-	defer z.mu.Unlock()
 	if z.closeReader != nil {
 		close(z.closeReader)
+		z.closeReader = nil
 	}
 
 	// Wait for decompressor to be closed and return error, if any.
@@ -354,6 +373,10 @@ func (z *Reader) killReadAhead() error {
 	if cap(z.current) > 0 {
 		z.blockPool <- z.current
 		z.current = nil
+	}
+	z.readAheadStarted.Store(false)
+	if z.err == nil {
+		z.err = errClosed
 	}
 	if !ok {
 		// Channel is closed, so if there was any error it has already been returned.
@@ -536,6 +559,9 @@ func (z *Reader) Read(p []byte) (n int, err error) {
 }
 
 func (z *Reader) WriteTo(w io.Writer) (n int64, err error) {
+	if z.err != nil {
+		return 0, z.err
+	}
 	if z.readAheadStarted.CompareAndSwap(false, true) {
 		z.doReadAhead()
 	}
@@ -544,12 +570,12 @@ func (z *Reader) WriteTo(w io.Writer) (n int64, err error) {
 	avail := z.current[z.roff:]
 	if len(avail) != 0 {
 		n, err := w.Write(avail)
-		if n != len(avail) {
-			return total, io.ErrShortWrite
-		}
 		total += int64(n)
 		if err != nil {
 			return total, err
+		}
+		if n != len(avail) {
+			return total, io.ErrShortWrite
 		}
 		z.blockPool <- z.current
 		z.current = nil
@@ -575,12 +601,6 @@ func (z *Reader) WriteTo(w io.Writer) (n int64, err error) {
 		// Write what we got (even empty final block).
 		if len(read.b) > 0 {
 			n, err := w.Write(read.b)
-			if n != len(read.b) {
-				if cap(read.b) > 0 {
-					z.blockPool <- read.b
-				}
-				return total, io.ErrShortWrite
-			}
 			total += int64(n)
 			if err != nil {
 				if cap(read.b) > 0 {
@@ -588,15 +608,17 @@ func (z *Reader) WriteTo(w io.Writer) (n int64, err error) {
 				}
 				return total, err
 			}
+			if n != len(read.b) {
+				if cap(read.b) > 0 {
+					z.blockPool <- read.b
+				}
+				return total, io.ErrShortWrite
+			}
 		}
 		// Put block back when it came from the pool.
 		if cap(read.b) > 0 {
 			z.blockPool <- read.b
 		}
-	}
-	// WriterTo must not return io.EOF; io.Copy surfaces it to callers (#38).
-	if z.err == io.EOF {
-		return total, nil
 	}
 	return total, z.err
 }

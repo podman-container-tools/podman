@@ -13,13 +13,18 @@ README describes the packages themselves.
   build tags; use a fresh `GOCACHE` to confirm a stale-looking error.
 - `go test ./...` with and without `-tags=noasm` (and `nounsafe` if you
   touched `unsafe` code), on every architecture whose assembly changed.
+- gzhttp changes: also `go test ./...` in `gzhttp/_brotli`, a separate module
+  that tests brotli with github.com/andybalholm/brotli, which `./...` skips.
 - Decoder changes: run the fuzzers CI runs (see `.github/workflows/go.yml`),
   also with `-tags=noasm`, `-tags=nounsafe` and `-asan`, for longer than CI
   does, and for zstd both `FuzzDecodeAll` and the `NoBMI2` variants.
+- `-asan` does not instrument assembly. Check the assembly's writes with a
+  canary past the buffer (see `TestDecodeSyncUnsafeOOB`) and its reads by
+  ending the buffer at a `PROT_NONE` page (`syscall.Mmap`/`Mprotect`).
 - Raising the Go version in the root `go.mod` breaks the nested modules
-  (`*/_generate`, `s2/cmd/_s2sx`) until they are updated too. In a `go`
-  directive, `1.25` sorts before `1.25.0`, so a dependency that needs
-  `1.25.0` forces the full form.
+  (`*/_generate`, `s2/cmd/_s2sx`, `gzhttp/_brotli`) until they are updated
+  too. In a `go` directive, `1.25` sorts before `1.25.0`, so a dependency
+  that needs `1.25.0` forces the full form.
 
 ## Tests
 
@@ -69,9 +74,10 @@ README describes the packages themselves.
 
 ## Pull requests
 
-- One commit per independent change, with fixups squashed in. Number the
-  changes in the description as "(1) … (sha)" and name the test file for
-  each test.
+- One commit per independent change, with fixups squashed in before the
+  first push. Once a PR is open, push review fixes as one new commit; don't
+  force push. Number the changes in the description as "(1) … (sha)" and
+  name the test file for each test.
 - Mention each `#NNN` once in prose; refer back in words.
 - Don't open many PRs against the same area at once; reviewer time is the
   scarce resource.
@@ -93,6 +99,13 @@ README describes the packages themselves.
   the `_generate` modules import as `github.com/honeycombio/avo`; keep all
   three on the same fork commit. A change to the generator changes both
   architectures; build and test both.
+- Exception: `zstd/seqdec_arm.s` (GOARCH=arm) is hand-written. The avo fork has
+  no 32-bit ARM backend, so there is no generator for it. It is gated on
+  `linux && arm && arm.7` (which includes Android) because its refill and copy
+  paths use unaligned accesses; GOARM=5/6 and non-Linux OSes use the generic
+  decoder. Validate changes with `TestArmAsmMatchesGo` under `qemu-arm`:
+  `GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go test -c -o /tmp/zstdtests ./zstd`,
+  then `(cd zstd && qemu-arm /tmp/zstdtests -test.run TestArmAsmMatchesGo)`.
 - When moving the avo pin, regenerate and check the output is byte-identical
   unless a change is intended, so unrelated printer changes don't slip into a
   review.

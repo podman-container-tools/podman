@@ -3,7 +3,7 @@
 This package provides various compression algorithms.
 
 * [zstandard](https://github.com/klauspost/compress/tree/master/zstd#zstd) compression and decompression in pure Go.
-* [S2](https://github.com/klauspost/compress/tree/master/s2#s2-compression) is a high performance replacement for Snappy.
+* [S2](https://github.com/klauspost/compress/tree/master/s2#s2-compression) is a high performance replacement for Snappy. It is superseded by [MinLZ](https://github.com/minio/minlz), which also decompresses S2 data.
 * Optimized [deflate](https://godoc.org/github.com/klauspost/compress/flate) packages which can be used as a dropin replacement for [gzip](https://godoc.org/github.com/klauspost/compress/gzip), [zip](https://godoc.org/github.com/klauspost/compress/zip) and [zlib](https://godoc.org/github.com/klauspost/compress/zlib).
 * [snappy](https://github.com/klauspost/compress/tree/master/snappy) is a drop-in replacement for `github.com/golang/snappy` offering better compression and concurrent streams.
 * [lzw](https://github.com/klauspost/compress/tree/master/lzw) is a drop-in replacement for `compress/lzw` with 1.4-4x faster decompression and 1.1-2.7x faster compression, depending on the data.
@@ -701,6 +701,11 @@ Currently there is only minor speedup on decompression (mostly CRC32 calculation
 Memory usage is typically 1MB for a Writer. stdlib is in the same range. 
 If you expect to have a lot of concurrently allocated Writers consider using 
 the stateless compression described below.
+
+Level 10, `UltraCompression` in flate, gzip and zlib, chooses matches with an optimal parser.
+Output is typically 4% smaller than with level 9 (`BestCompression`) and decompresses about as fast,
+but compressing takes about 10 times as long. A level 10 Writer holds up to about 20MB while compressing large inputs.
+The standard library does not accept level 10.
 
 For compression performance, see: [this spreadsheet](https://docs.google.com/spreadsheets/d/1nuNE2nPfuINCZJRMt6wFWhKpToF95I47XjSsc-1rbPQ/edit?usp=sharing).
 

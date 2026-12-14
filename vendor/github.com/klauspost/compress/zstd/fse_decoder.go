@@ -82,7 +82,8 @@ func (s *fseDecoder) readNCount(b *byteReader, t tableIndex) error {
 	}
 	bitStream := b.Uint32NC()
 	nbBits := uint((bitStream & 0xF) + minTablelog) // extract tableLog
-	if nbBits > tablelogAbsoluteMax {
+	// The format allows offset tables up to log 8, the others up to 9.
+	if nbBits > tablelogAbsoluteMax || t == tableOffsets && nbBits > 8 {
 		println("Invalid tablelog:", nbBits)
 		return errors.New("tableLog too large")
 	}
@@ -102,6 +103,9 @@ func (s *fseDecoder) readNCount(b *byteReader, t tableIndex) error {
 			for (bitStream & 0xFFFF) == 0xFFFF {
 				//println("24 x 0")
 				n0 += 24
+				if n0 > maxSymbolValue {
+					return errors.New("maxSymbolValue too small")
+				}
 				if r := b.remain(); r > 5 {
 					b.advance(2)
 					// The check above should make sure we can read 32 bits
@@ -187,9 +191,6 @@ func (s *fseDecoder) readNCount(b *byteReader, t tableIndex) error {
 		}
 	}
 	s.symbolLen = charnum
-	if s.symbolLen <= 1 {
-		return fmt.Errorf("symbolLen (%d) too small", s.symbolLen)
-	}
 	// A run of zero counts can step past maxSymbol, so check the total.
 	if s.symbolLen > maxSymbol+1 {
 		return fmt.Errorf("symbolLen (%d) too big", s.symbolLen)
