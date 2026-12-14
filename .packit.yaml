@@ -43,6 +43,8 @@ srpm_build_deps:
   - git-archive-all
   - make
 
+# NOTE: Jobs with custom actions override this global config.
+# If you add a new action here, make sure to update job-specific actions as needed.
 actions:
   fix-spec-file: "bash contrib/packit-tmt/packit-copr-rpm.sh"
   pre-sync: "bash contrib/packit-tmt/packit-rpm-git-commit.sh"
@@ -190,6 +192,15 @@ jobs:
     version_update_mask: '\d+\.'
     dist_git_branches:
       - fedora-branched
+    actions:
+      # NOTE: We exclude fix-spec-file from the global actions here because
+      # it's not used in propose_downstream.
+      pre-sync: "bash contrib/packit-tmt/packit-rpm-git-commit.sh"
+      changelog-entry:
+        - >-
+          python3 contrib/packit-tmt/packit-rpm-changelog.py
+          --git-org podman-container-tools
+          --git-repo podman
 
   # ***NOTE***: On the Fedora dist-git side, packit only triggers koji_build and
   # bodhi_update jobs for targets in .packit.yaml
