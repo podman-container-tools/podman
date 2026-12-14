@@ -14,11 +14,6 @@ var (
 	decodeTwoPassMinWindow = math.MaxInt
 )
 
-// decode sequences from the stream with the provided history but without dictionary.
-func (s *sequenceDecs) decodeSyncSimple(hist []byte) (bool, error) {
-	return false, nil
-}
-
 // decode sequences from the stream without the provided history.
 func (s *sequenceDecs) decode(seqs []seqVals) error {
 	// The bit reader and repeat offsets are held in locals so they stay in
@@ -90,12 +85,6 @@ func (s *sequenceDecs) decode(seqs []seqVals) error {
 					temp = prev2
 				default:
 					temp = prev0 - 1
-				}
-
-				if temp == 0 {
-					// 0 is not valid; input is corrupted; force offset to 1
-					println("WARNING: temp was 0")
-					temp = 1
 				}
 
 				if mo != 1 {
@@ -171,8 +160,10 @@ func (s *sequenceDecs) decode(seqs []seqVals) error {
 	return err
 }
 
-// executeSimple handles cases when a dictionary is not used.
-func (s *sequenceDecs) executeSimple(seqs []seqVals, hist []byte) error {
+// executeSimple handles cases without dictionary lookup. Callers passing
+// s.dict as hist must verify canUseDictAsHist and pass s.windowSize + len(s.dict).
+func (s *sequenceDecs) executeSimple(seqs []seqVals, hist []byte, windowSize int) error {
+
 	// Ensure we have enough output size...
 	if len(s.out)+s.seqSize > cap(s.out) {
 		addBytes := s.seqSize + len(s.out)
@@ -187,7 +178,6 @@ func (s *sequenceDecs) executeSimple(seqs []seqVals, hist []byte) error {
 	var t = len(s.out)
 	out := s.out[:t+s.seqSize]
 	literals := s.literals
-	windowSize := s.windowSize
 
 	for _, seq := range seqs {
 		// Short sequences copy 16 bytes for each part.

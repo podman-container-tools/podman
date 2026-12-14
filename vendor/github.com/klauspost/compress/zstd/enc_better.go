@@ -9,6 +9,7 @@ import "fmt"
 const (
 	betterLongTableBits = 19                       // Bits used in the long match table
 	betterLongTableSize = 1 << betterLongTableBits // Size of the table
+	betterLongTableMask = betterLongTableSize - 1  // Mask for table indices
 	betterLongLen       = 8                        // Bytes used for table hash
 
 	// Note: Increasing the short table bits or making the hash shorter
@@ -17,13 +18,8 @@ const (
 	// This greatly depends on the type of input.
 	betterShortTableBits = 13                        // Bits used in the short match table
 	betterShortTableSize = 1 << betterShortTableBits // Size of the table
+	betterShortTableMask = betterShortTableSize - 1  // Mask for table indices
 	betterShortLen       = 5                         // Bytes used for table hash
-
-	betterLongTableShardCnt  = 1 << (betterLongTableBits - dictShardBits)    // Number of shards in the table
-	betterLongTableShardSize = betterLongTableSize / betterLongTableShardCnt // Size of an individual shard
-
-	betterShortTableShardCnt  = 1 << (betterShortTableBits - dictShardBits)     // Number of shards in the table
-	betterShortTableShardSize = betterShortTableSize / betterShortTableShardCnt // Size of an individual shard
 )
 
 // betterHashL is hashLen(u, betterLongTableBits, betterLongLen) with prime = prime8bytes.
@@ -57,9 +53,11 @@ type betterFastEncoderDict struct {
 	betterFastEncoder
 	dictTable            []tableEntry
 	dictLongTable        []prevEntry
-	shortTableShardDirty [betterShortTableShardCnt]bool
-	longTableShardDirty  [betterLongTableShardCnt]bool
 	allDirty             bool
+	dirtyShortEntries    [2048]uint16
+	dirtyShortEntryCount int
+	dirtyLongEntries     [16384]uint32
+	dirtyLongEntryCount  int
 }
 
 // Encode improves compression...
@@ -648,6 +646,11 @@ func (e *betterFastEncoderDict) Encode(blk *blockEnc, src []byte) {
 		copy(blk.literals, src)
 		return
 	}
+	if e.allDirty || len(src) > 64<<10 {
+		e.allDirty = true
+		e.dirtyShortEntryCount = len(e.dirtyShortEntries)
+		e.dirtyLongEntryCount = len(e.dirtyLongEntries)
+	}
 
 	// Override src
 	src = e.hist
@@ -699,9 +702,9 @@ encodeLoop:
 			repIndex := s - offset1 + repOff
 			off := s + e.cur
 			e.longTable[nextHashL] = prevEntry{offset: off, prev: candidateL.offset}
-			e.markLongShardDirty(nextHashL)
+			e.markLongEntryDirty(nextHashL)
 			e.table[nextHashS] = tableEntry{offset: off, val: uint32(cv)}
-			e.markShortShardDirty(nextHashS)
+			e.markShortEntryDirty(nextHashS)
 			index0 = s + 1
 
 			if canRepeat {
@@ -753,9 +756,9 @@ encodeLoop:
 						off := index0 + e.cur
 						h1 := betterHashS(cv1, primeS)
 						e.table[h1] = tableEntry{offset: off + 1, val: uint32(cv1)}
-						e.markShortShardDirty(h1)
+						e.markShortEntryDirty(h1)
 						e.longTable[h0] = prevEntry{offset: off, prev: e.longTable[h0].offset}
-						e.markLongShardDirty(h0)
+						e.markLongEntryDirty(h0)
 					}
 					cv = load6432(src, s)
 					continue
@@ -812,9 +815,9 @@ encodeLoop:
 						off := index0 + e.cur
 						h1 := betterHashS(cv1, primeS)
 						e.table[h1] = tableEntry{offset: off + 1, val: uint32(cv1)}
-						e.markShortShardDirty(h1)
+						e.markShortEntryDirty(h1)
 						e.longTable[h0] = prevEntry{offset: off, prev: e.longTable[h0].offset}
-						e.markLongShardDirty(h0)
+						e.markLongEntryDirty(h0)
 					}
 					cv = load6432(src, s)
 					// Swap offsets
@@ -894,7 +897,7 @@ encodeLoop:
 
 				// We can store it, since we have at least a 4 byte match.
 				e.longTable[nextHashL] = prevEntry{offset: s + checkAt + e.cur, prev: candidateL.offset}
-				e.markLongShardDirty(nextHashL)
+				e.markLongEntryDirty(nextHashL)
 				if s-coffsetL < e.maxMatchOff && cv == load6432(src, coffsetL) {
 					// Found a long match, at least 8 bytes.
 					matchedNext := e.matchlen(s+8+checkAt, coffsetL+8, src) + 8
@@ -1029,10 +1032,10 @@ encodeLoop:
 			cv1 := cv0 >> 8
 			h1 := betterHashS(cv1, primeS)
 			e.table[h1] = tableEntry{offset: off + 1, val: uint32(cv1)}
-			e.markShortShardDirty(h1)
+			e.markShortEntryDirty(h1)
 			h0 := betterHashL(cv0, primeL)
 			e.longTable[h0] = prevEntry{offset: off, prev: e.longTable[h0].offset}
-			e.markLongShardDirty(h0)
+			e.markLongEntryDirty(h0)
 			off += 2
 		}
 
@@ -1058,9 +1061,9 @@ encodeLoop:
 			l := 4 + e.matchlen(s+4, o2+4, src)
 
 			e.longTable[nextHashL] = prevEntry{offset: s + e.cur, prev: e.longTable[nextHashL].offset}
-			e.markLongShardDirty(nextHashL)
+			e.markLongEntryDirty(nextHashL)
 			e.table[nextHashS] = tableEntry{offset: s + e.cur, val: uint32(cv)}
-			e.markShortShardDirty(nextHashS)
+			e.markShortEntryDirty(nextHashS)
 			seq.matchLen = uint32(l) - zstdMinMatch
 			seq.litLen = 0
 
@@ -1103,7 +1106,10 @@ func (e *betterFastEncoder) Reset(d *dict, singleBlock bool) {
 }
 
 func (e *betterFastEncoder) ResetPrefix(prefix []byte) {
-	e.resetBasePrefix(prefix)
+	if e.resetBasePrefix(prefix) {
+		e.table = [betterShortTableSize]tableEntry{}
+		e.longTable = [betterLongTableSize]prevEntry{}
+	}
 	if len(prefix) < 8 {
 		return
 	}
@@ -1120,6 +1126,9 @@ func (e *betterFastEncoder) ResetPrefix(prefix []byte) {
 func (e *betterFastEncoderDict) Reset(d *dict, singleBlock bool) {
 	e.resetBase(d, singleBlock)
 	if d == nil {
+		e.allDirty = true
+		e.dirtyShortEntryCount = 0
+		e.dirtyLongEntryCount = 0
 		return
 	}
 	dictChanged := d != e.lastDict
@@ -1191,61 +1200,27 @@ func (e *betterFastEncoderDict) Reset(d *dict, singleBlock bool) {
 	e.lastDict = d
 
 	// Reset table to initial state
-	{
-		dirtyShardCnt := 0
-		if !e.allDirty {
-			for i := range e.shortTableShardDirty {
-				if e.shortTableShardDirty[i] {
-					dirtyShardCnt++
-				}
-			}
-		}
-		const shardCnt = betterShortTableShardCnt
-		const shardSize = betterShortTableShardSize
-		if e.allDirty || dirtyShardCnt > shardCnt*4/6 {
-			copy(e.table[:], e.dictTable)
-			for i := range e.shortTableShardDirty {
-				e.shortTableShardDirty[i] = false
-			}
-		} else {
-			for i := range e.shortTableShardDirty {
-				if !e.shortTableShardDirty[i] {
-					continue
-				}
-
-				copy(e.table[i*shardSize:(i+1)*shardSize], e.dictTable[i*shardSize:(i+1)*shardSize])
-				e.shortTableShardDirty[i] = false
-			}
-		}
-	}
-	{
-		dirtyShardCnt := 0
-		if !e.allDirty {
-			for i := range e.shortTableShardDirty {
-				if e.shortTableShardDirty[i] {
-					dirtyShardCnt++
-				}
-			}
-		}
-		const shardCnt = betterLongTableShardCnt
-		const shardSize = betterLongTableShardSize
-		if e.allDirty || dirtyShardCnt > shardCnt*4/6 {
-			copy(e.longTable[:], e.dictLongTable)
-			for i := range e.longTableShardDirty {
-				e.longTableShardDirty[i] = false
-			}
-		} else {
-			for i := range e.longTableShardDirty {
-				if !e.longTableShardDirty[i] {
-					continue
-				}
-
-				copy(e.longTable[i*shardSize:(i+1)*shardSize], e.dictLongTable[i*shardSize:(i+1)*shardSize])
-				e.longTableShardDirty[i] = false
-			}
-		}
-	}
 	e.cur = e.maxMatchOff
+
+	if e.allDirty || e.dirtyShortEntryCount == len(e.dirtyShortEntries) {
+		copy(e.table[:], e.dictTable)
+	} else if e.dirtyShortEntryCount > 0 {
+		dictTable := (*[betterShortTableSize]tableEntry)(e.dictTable)
+		for _, idx := range e.dirtyShortEntries[:e.dirtyShortEntryCount] {
+			e.table[idx&betterShortTableMask] = dictTable[idx&betterShortTableMask]
+		}
+	}
+	e.dirtyShortEntryCount = 0
+
+	if e.allDirty || e.dirtyLongEntryCount == len(e.dirtyLongEntries) {
+		copyTableCached(e.longTable[:], e.dictLongTable)
+	} else if e.dirtyLongEntryCount > 0 {
+		dictLong := (*[betterLongTableSize]prevEntry)(e.dictLongTable)
+		for _, idx := range e.dirtyLongEntries[:e.dirtyLongEntryCount] {
+			e.longTable[idx&betterLongTableMask] = dictLong[idx&betterLongTableMask]
+		}
+	}
+	e.dirtyLongEntryCount = 0
 	e.allDirty = false
 }
 
@@ -1253,10 +1228,16 @@ func (e *betterFastEncoderDict) ResetPrefix([]byte) {
 	panic("ResetPrefix not supported for dict encoders")
 }
 
-func (e *betterFastEncoderDict) markLongShardDirty(entryNum uint32) {
-	e.longTableShardDirty[entryNum/betterLongTableShardSize] = true
+func (e *betterFastEncoderDict) markLongEntryDirty(entryNum uint32) {
+	if e.dirtyLongEntryCount < len(e.dirtyLongEntries) {
+		e.dirtyLongEntries[e.dirtyLongEntryCount] = entryNum
+		e.dirtyLongEntryCount++
+	}
 }
 
-func (e *betterFastEncoderDict) markShortShardDirty(entryNum uint32) {
-	e.shortTableShardDirty[entryNum/betterShortTableShardSize] = true
+func (e *betterFastEncoderDict) markShortEntryDirty(entryNum uint32) {
+	if e.dirtyShortEntryCount < len(e.dirtyShortEntries) {
+		e.dirtyShortEntries[e.dirtyShortEntryCount] = uint16(entryNum)
+		e.dirtyShortEntryCount++
+	}
 }

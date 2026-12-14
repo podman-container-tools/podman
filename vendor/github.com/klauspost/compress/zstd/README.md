@@ -36,6 +36,7 @@ For now, a high speed (fastest) and medium-fast (default) compressor has been im
 * The "Default" compression ratio is roughly equivalent to zstd level 3 (default).
 * The "Better" compression ratio is roughly equivalent to zstd level 7.
 * The "Best" compression ratio is roughly equivalent to zstd level 11.
+* The "Ultra" compression ratio is roughly equivalent to zstd level 19, at about the same speed. It uses up to about 100 MB per concurrent encoder, or 30 MB with `WithLowerEncoderMem`, plus twice the amount by which the window exceeds the default 8 MB. Reusing a dictionary for several frames can add up to 80 MB more (20 MB with `WithLowerEncoderMem`), and a dictionary larger than the window can add its own size.
 
 In terms of speed, it is typically 2x as fast as the stdlib deflate/gzip in its fastest mode. 
 The compression ratio compared to stdlib is around level 3, but usually 3x as fast.
@@ -102,23 +103,34 @@ Each non-first job receives an overlap prefix from the previous job for match co
 so compression ratio is only marginally affected. Output is flushed in order,
 producing a valid single-frame zstd stream.
 
-A job is four windows long, at least 512 KiB and at most 256 MiB, so even
-large windows (`WithWindowSize`) split the input into several jobs. For windows
-of 128 MiB and up this trades some total CPU time and a little ratio for much
-lower wall time and peak memory. On the benchmark corpora, output at the best
-level with a 256 MiB window grew by under 0.5%; the loss depends on the input.
-The overlap is at most half a job, so at the best level with windows over
-256 MiB each job sees less of the previous data than the window allows, and the
-loss may be larger.
+A job is one window long at the fastest and default levels, two windows at
+better, and four at best and ultra; at least 512 KiB and at most 256 MiB, so
+even large windows (`WithWindowSize`) split the input into several jobs. Each
+job starts with half a window of the previous data as history (a whole window
+at ultra), at most half a job. The input is kept in one buffer of n+2 jobs
+plus that history, at most 2 GiB, and jobs are compressed where they are, so
+the history is not copied. With 16 goroutines the buffer is 74 MB at the
+fastest level, 148 MB at default, 292 MB at better and 580 MB at best. A
+stream starts in a buffer of half a job and moves to the full buffer when that
+fills, so a short stream does not allocate it. The full buffer is kept for the
+next stream, unless the encoder stays idle.
 
-Benchmark on 1.8GB GOB stream (AMD Ryzen 9 9950X):
+For windows of 128 MiB and up this trades some total CPU time and a little
+ratio for much lower wall time and peak memory. On the benchmark corpora,
+output at the best level with a 256 MiB window grew by under 0.5%; the loss
+depends on the input. The overlap is at most half a job, so at the best level
+with windows over 256 MiB each job sees less of the previous data than the
+window allows, and the loss may be larger.
+
+Benchmark on 1.8GB GOB stream (AMD Ryzen 9 9950X; `BenchmarkConcurrentBlocks_GobStream`, which downloads the stream):
 
 | Level   |  1 thread  |     4 threads      |     16 threads      | 1T ratio | 16T ratio |
 |---------|:----------:|:------------------:|:-------------------:|:--------:|:---------:|
-| fastest | 783 MB/s   | 2950 MB/s (3.8×)   | 6939 MB/s (8.9×)    | 12.24%   | 12.26%    |
-| default | 728 MB/s   | 2533 MB/s (3.5×)   | 5340 MB/s (7.3×)    | 10.67%   | 10.68%    |
-| better  | 434 MB/s   | 1105 MB/s (2.5×)   | 2206 MB/s (5.1×)    | 9.14%    | 9.21%     |
-| best    | 129 MB/s   | 367 MB/s (2.8×)    | 884 MB/s (6.8×)     | 8.48%    | 8.63%     |
+| fastest | 895 MB/s   | 3579 MB/s (4.0×)   | 9716 MB/s (10.9×)   | 12.19%   | 12.20%    |
+| default | 722 MB/s   | 2675 MB/s (3.7×)   | 6533 MB/s (9.0×)    | 10.62%   | 10.66%    |
+| better  | 378 MB/s   | 1175 MB/s (3.1×)   | 2613 MB/s (6.9×)    | 9.05%    | 9.12%     |
+| best    | 136 MB/s   | 418 MB/s (3.1×)    | 1031 MB/s (7.6×)    | 8.44%    | 8.45%     |
+| ultra   | 6.1 MB/s   | 18.3 MB/s (3.0×)   | 56.1 MB/s (9.2×)    | 6.61%    | 6.61%     |
 
 Notes:
 * Not compatible with dictionary encoding.
@@ -433,6 +445,13 @@ The concurrency level will, for streams, determine how many blocks ahead the com
 Since "blocks" are quite dependent on the output of the previous block stream decoding will only have limited concurrency.
 
 In practice this means that concurrency is often limited to utilizing about 3 cores effectively.
+
+Frames do not depend on each other, so a stream written as a series of independent frames,
+for example by writing the output of `EncodeAll` on fixed-size chunks one after another,
+can be decoded several frames at a time using `WithDecodeFramesConcurrently(maxFrameSize)`,
+up to the decoder concurrency set with `WithDecoderConcurrency`.
+Each frame is decoded whole into memory, so only frames that decode to at most `maxFrameSize` bytes
+are decoded this way; from the first frame that does not qualify the rest of the stream is decoded as usual.
   
 ### Benchmarks
 

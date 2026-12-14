@@ -327,12 +327,13 @@ func (d *frameDec) runDecoder(dst []byte, dec *blockDec) ([]byte, error) {
 	// Store input length, so we only check new data.
 	crcStart := len(dst)
 	d.history.decoders.maxSyncLen = 0
+	d.history.decoders.limitToCap = d.o.limitToCap
 	if d.o.limitToCap {
 		d.history.decoders.maxSyncLen = uint64(cap(dst) - len(dst))
 	}
 	if d.FrameContentSize != fcsUnknown {
-		if !d.o.limitToCap || d.FrameContentSize+uint64(len(dst)) < d.history.decoders.maxSyncLen {
-			d.history.decoders.maxSyncLen = d.FrameContentSize + uint64(len(dst))
+		if !d.o.limitToCap || d.FrameContentSize < d.history.decoders.maxSyncLen {
+			d.history.decoders.maxSyncLen = d.FrameContentSize
 		}
 		if d.history.decoders.maxSyncLen > d.o.maxDecodedSize {
 			if debugDecoder {
@@ -356,6 +357,16 @@ func (d *frameDec) runDecoder(dst []byte, dec *blockDec) ([]byte, error) {
 		}
 		if debugDecoder {
 			println("next block:", dec)
+		}
+		d.history.expireDict(uint64(len(d.history.b) - crcStart))
+		if d.o.limitToCap {
+			remaining := cap(dst) - len(d.history.b)
+			d.history.decoders.outputLimit = remaining
+			if (dec.Type == blockTypeRaw && len(dec.data) > remaining) ||
+				(dec.Type == blockTypeRLE && int(dec.RLESize) > remaining) {
+				err = ErrDecoderSizeExceeded
+				break
+			}
 		}
 		err = dec.decodeBuf(&d.history)
 		if err != nil {

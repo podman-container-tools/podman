@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 )
 
 type seq struct {
@@ -74,6 +75,16 @@ type sequenceDecs struct {
 	windowSize   int
 	maxBits      uint8
 	maxSyncLen   uint64
+	limitToCap   bool
+	outputLimit  int // Remaining DecodeAll capacity, independent of the frame-size bound.
+}
+
+// syncOutCap also bounds an internal block buffer when dst has a prefix.
+func (s *sequenceDecs) syncOutCap() int {
+	if s.limitToCap {
+		return min(cap(s.out), len(s.out)+s.outputLimit)
+	}
+	return cap(s.out)
 }
 
 // twoPassFarCode is the offset code from which a match counts as far: 20 is
@@ -117,10 +128,6 @@ func (s *sequenceDecs) initialize(br *bitReader, hist *history, out []byte) erro
 	s.maxBits = s.litLengths.fse.maxBits + s.offsets.fse.maxBits + s.matchLengths.fse.maxBits
 	s.windowSize = hist.windowSize
 	s.out = out
-	s.dict = nil
-	if hist.dict != nil {
-		s.dict = hist.dict.content
-	}
 	return nil
 }
 
@@ -162,11 +169,22 @@ func (s *sequenceDecs) freeDecoders() {
 	}
 }
 
+// canUseDictAsHist reports whether s.dict can be passed as the history buffer
+// with windowSize+len(s.dict). By RFC 8878 §5 (Dictionary Format, "Content"),
+// while total decoded output stays within s.windowSize and hist is empty,
+// offsets past len(out) address the dictionary directly without window truncation.
+func (s *sequenceDecs) canUseDictAsHist(hist []byte, blockBound int) bool {
+	return len(hist) == 0 && len(s.out) <= s.windowSize-blockBound && len(s.dict) <= math.MaxInt-s.windowSize
+}
+
 // execute will execute the decoded sequence with the provided history.
 // The sequence must be evaluated before being sent.
 func (s *sequenceDecs) execute(seqs []seqVals, hist []byte) error {
 	if len(s.dict) == 0 {
-		return s.executeSimple(seqs, hist)
+		return s.executeSimple(seqs, hist, s.windowSize)
+	}
+	if s.canUseDictAsHist(hist, s.seqSize) {
+		return s.executeSimple(seqs, s.dict, s.windowSize+len(s.dict))
 	}
 
 	// Ensure we have enough output size...
@@ -303,6 +321,10 @@ func (s *sequenceDecs) decodeSync(hist []byte) error {
 	llState, mlState, ofState := s.litLengths.state.state, s.matchLengths.state.state, s.offsets.state.state
 	out := s.out
 	maxBlockSize := min(windowSize, maxCompressedBlockSize)
+	maxOutput := maxBlockSize
+	if s.limitToCap {
+		maxOutput = min(maxOutput, s.outputLimit)
+	}
 
 	if debugDecoder {
 		println("decodeSync: decoding", seqs, "sequences", br.remain(), "bits remain on stream")
@@ -359,11 +381,8 @@ func (s *sequenceDecs) decodeSync(hist []byte) error {
 				default:
 					temp = prev0 - 1
 				}
-
 				if temp == 0 {
-					// 0 is not valid; input is corrupted; force offset to 1
-					println("WARNING: temp was 0")
-					temp = 1
+					return fmt.Errorf("zero matchoff and matchlen (%d) > 0", ml)
 				}
 
 				if mo != 1 {
@@ -384,8 +403,11 @@ func (s *sequenceDecs) decodeSync(hist []byte) error {
 			return fmt.Errorf("unexpected literal count, want %d bytes, but only %d is available", ll, len(literals))
 		}
 		size := ll + ml + len(out)
-		if size-startSize > maxBlockSize {
-			return fmt.Errorf("output bigger than max block size (%d)", maxBlockSize)
+		if size-startSize > maxOutput {
+			if size-startSize > maxBlockSize {
+				return fmt.Errorf("output bigger than max block size (%d)", maxBlockSize)
+			}
+			return ErrDecoderSizeExceeded
 		}
 		// Matches from earlier output, the history or the dictionary are
 		// copied without calling executeSeq; short ones with fixed 16-byte copies, with no
@@ -446,8 +468,11 @@ func (s *sequenceDecs) decodeSync(hist []byte) error {
 		}
 	}
 
-	if size := len(literals) + len(out) - startSize; size > maxBlockSize {
-		return fmt.Errorf("output bigger than max block size (%d)", maxBlockSize)
+	if size := len(literals) + len(out) - startSize; size > maxOutput {
+		if size > maxBlockSize {
+			return fmt.Errorf("output bigger than max block size (%d)", maxBlockSize)
+		}
+		return ErrDecoderSizeExceeded
 	}
 
 	// Add final literals
@@ -603,12 +628,6 @@ func (s *sequenceDecs) adjustOffset(offset, litLen int, offsetB uint8) int {
 		temp = s.prevOffset[0] - 1
 	} else {
 		temp = s.prevOffset[offset]
-	}
-
-	if temp == 0 {
-		// 0 is not valid; input is corrupted; force offset to 1
-		println("temp was 0")
-		temp = 1
 	}
 
 	if offset != 1 {
