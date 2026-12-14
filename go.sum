@@ -26,6 +26,8 @@ github.com/aperturerobotics/protobuf-go-lite v0.19.0 h1:7Veh1XY7pkswacItBnTR+skv
 github.com/aperturerobotics/protobuf-go-lite v0.19.0/go.mod h1:3Ay/E7iaw2KWLirK3+dDdNJZHK0hu8Y1/kKeYeUa+8s=
 github.com/blang/semver/v4 v4.0.0 h1:1PFHFE6yCCTv8C1TeyNNarDzntLi7wMI5i/pzqYIsAM=
 github.com/blang/semver/v4 v4.0.0/go.mod h1:IbckMUScFkM3pff0VJDNKRiT6TG/YpiHIM2yvyW5YoQ=
+github.com/boaz2026/container-libs/common v0.0.0-20261214135120-d5bd3e88e8b3 h1:Zj25Zxjj44sLr6SK6aocNrU3lagk72mQ3bPptFG134U=
+github.com/boaz2026/container-libs/common v0.0.0-20261214135120-d5bd3e88e8b3/go.mod h1:aXjy4Nd9jVcCN1TwsQg/2R6lcXP99gqE0Fm7CBU024k=
 github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=
 github.com/cespare/xxhash/v2 v2.3.0/go.mod h1:VGX0DQ3Q6kWi7AoAeZDth3/j3BFtOZR5XLFGgcrjCOs=
 github.com/checkpoint-restore/checkpointctl v1.7.0 h1:YC6H4KAUVN7Nn9iWbAvtVKj1sXohTQUx2w24hwQJP18=
@@ -431,8 +433,6 @@ go.opentelemetry.io/otel/trace v1.47.0 h1:JOjX/Oci8K94QHddo+bbfya/Ai/nf6/dt9ZfrF
 go.opentelemetry.io/otel/trace v1.47.0/go.mod h1:jNaSLa2PZEYFG6fRjJABAu+bw4FS08uDmPg28lTghu0=
 go.podman.io/buildah v1.46.1-0.20261105161110-1e24bfdd3f14 h1:6w3KywZK2v9o8mpAahMrFYRW6Yf1g3t759t8iY4Fe5c=
 go.podman.io/buildah v1.46.1-0.20261105161110-1e24bfdd3f14/go.mod h1:384Vz6sUdxv8+2Et6a5XXD+EQFmWyWZyuMdUy382RDY=
-go.podman.io/common v0.70.1-0.20261205053309-67e03cef1ddb h1:g+hwLu7MPbDEKhLj+iPlqmUhk+VKy+CrQjKoaC4U6lM=
-go.podman.io/common v0.70.1-0.20261205053309-67e03cef1ddb/go.mod h1:aXjy4Nd9jVcCN1TwsQg/2R6lcXP99gqE0Fm7CBU024k=
 go.podman.io/image/v5 v5.42.2-0.20261205053309-67e03cef1ddb h1:Tkkj+RNiiepvJAb40PqLaYdEG0MPPfCoyJ3V54kMZOo=
 go.podman.io/image/v5 v5.42.2-0.20261205053309-67e03cef1ddb/go.mod h1:yIZdp4NSh/w0Y+pro1z8h1uYth2pB+JxEYjC1f42Pfc=
 go.podman.io/storage v1.65.2-0.20261205053309-67e03cef1ddb h1:41DBiJ5s1zvAwu09XgNEtmPmEtVpF4F58kst1xDam/8=

@@ -3,7 +3,6 @@ package shelldriver
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,9 +11,6 @@ import (
 
 	"go.podman.io/common/pkg/secrets/define"
 )
-
-// errMissingConfig indicates that one or more of the external actions are not configured.
-var errMissingConfig = errors.New("missing config value")
 
 type driverConfig struct {
 	// DeleteCommand contains a shell command that deletes a secret.
@@ -44,14 +40,14 @@ func (cfg *driverConfig) ParseOpts(opts map[string]string) error {
 		case "store":
 			cfg.StoreCommand = value
 		default:
-			return fmt.Errorf("invalid shell driver option: %q", key)
+			return fmt.Errorf("invalid shell driver option: %q: %w", key, define.ErrInvalidArg)
 		}
 	}
 	if cfg.DeleteCommand == "" ||
 		cfg.ListCommand == "" ||
 		cfg.LookupCommand == "" ||
 		cfg.StoreCommand == "" {
-		return errMissingConfig
+		return fmt.Errorf("missing config value: %w", define.ErrInvalidArg)
 	}
 	return nil
 }
