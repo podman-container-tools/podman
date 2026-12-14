@@ -5,6 +5,7 @@ package internal
 
 import (
 	"os"
+	"runtime/debug"
 
 	"golang.org/x/sys/unix"
 )
@@ -18,7 +19,9 @@ func NewOutputInterceptor() OutputInterceptor {
 	}
 }
 
-type dupSyscallOutputInterceptorImpl struct{}
+type dupSyscallOutputInterceptorImpl struct {
+	stderrClone *os.File
+}
 
 func (impl *dupSyscallOutputInterceptorImpl) CreateStdoutStderrClones() (*os.File, *os.File) {
 	// To clone stdout and stderr we:
@@ -42,6 +45,7 @@ func (impl *dupSyscallOutputInterceptorImpl) CreateStdoutStderrClones() (*os.Fil
 	// to these files to emit output to the console even though we're intercepting output
 	stdoutClone := os.NewFile(uintptr(stdoutCloneFD), "stdout-clone")
 	stderrClone := os.NewFile(uintptr(stderrCloneFD), "stderr-clone")
+	impl.stderrClone = stderrClone
 
 	//these clones remain alive throughout the lifecycle of the suite and don't need to be recreated
 	//this speeds things up a bit, actually.
@@ -49,6 +53,10 @@ func (impl *dupSyscallOutputInterceptorImpl) CreateStdoutStderrClones() (*os.Fil
 }
 
 func (impl *dupSyscallOutputInterceptorImpl) ConnectPipeToStdoutStderr(pipeWriter *os.File) {
+	// While fd 2 is our pipe a crash report would die with the process, so we ask the runtime to copy it to the real stderr.
+	// We set this before the Dup2 so that a race duplicates the report rather than loses it.
+	debug.SetCrashOutput(impl.stderrClone, debug.CrashOptions{})
+
 	// To redirect output to our pipe we need to point the 1 and 2 file descriptors (which is how the world tries to log things)
 	// to the write end of the pipe.
 	// We do this with Dup2 (possibly Dup3 on some architectures) to have file descriptors 1 and 2 point to the same file description as the pipeWriter
@@ -64,10 +72,15 @@ func (impl *dupSyscallOutputInterceptorImpl) RestoreStdoutStderrFromClones(stdou
 	// which is important to cause the io.Copy on the pipe.Reader to end.
 	unix.Dup2(int(stdoutClone.Fd()), 1)
 	unix.Dup2(int(stderrClone.Fd()), 2)
+
+	// fd 2 is the real stderr again, so stop copying crash reports there to avoid printing them twice
+	debug.SetCrashOutput(nil, debug.CrashOptions{})
 }
 
 func (impl *dupSyscallOutputInterceptorImpl) ShutdownClones(stdoutClone *os.File, stderrClone *os.File) {
 	// We're done with the clones so we can close them to clean up after ourselves
+	debug.SetCrashOutput(nil, debug.CrashOptions{})
+	impl.stderrClone = nil
 	stdoutClone.Close()
 	stderrClone.Close()
 }

@@ -24,6 +24,7 @@ It then forwards that communication to attached reporters.
 type httpServer struct {
 	listener net.Listener
 	handler  *ServerHandler
+	conns    *connTracker
 }
 
 // Create a new server, automatically selecting a port
@@ -32,9 +33,13 @@ func newHttpServer(parallelTotal int, reporter reporters.Reporter) (*httpServer,
 	if err != nil {
 		return nil, err
 	}
+	conns := &connTracker{}
+	handler := newServerHandler(parallelTotal, reporter)
+	handler.conns = conns
 	return &httpServer{
-		listener: listener,
-		handler:  newServerHandler(parallelTotal, reporter),
+		listener: conns.track(listener),
+		handler:  handler,
+		conns:    conns,
 	}, nil
 }
 
@@ -46,6 +51,7 @@ func (server *httpServer) Start() {
 
 	//streaming endpoints
 	mux.HandleFunc("/suite-will-begin", server.specSuiteWillBegin)
+	mux.HandleFunc("/spec-will-run", server.specWillRun)
 	mux.HandleFunc("/did-run", server.didRun)
 	mux.HandleFunc("/suite-did-end", server.specSuiteDidEnd)
 	mux.HandleFunc("/emit-output", server.emitOutput)
@@ -79,10 +85,6 @@ func (server *httpServer) GetSuiteDone() chan any {
 	return server.handler.done
 }
 
-func (server *httpServer) SuiteDidBegin() bool {
-	return server.handler.suiteDidBegin()
-}
-
 func (server *httpServer) GetOutputDestination() io.Writer {
 	return server.handler.outputDestination
 }
@@ -91,8 +93,17 @@ func (server *httpServer) SetOutputDestination(w io.Writer) {
 	server.handler.outputDestination = w
 }
 
-func (server *httpServer) RegisterAlive(node int, alive func() bool) {
-	server.handler.registerAlive(node, alive)
+func (server *httpServer) FinishWithMissingProcs() []MissingProc {
+	server.conns.waitUntilIdle()
+	return server.handler.FinishWithMissingProcs()
+}
+
+func (server *httpServer) TreeMismatch() string {
+	return server.handler.treeMismatch()
+}
+
+func (server *httpServer) ProcExited(proc int, exit string, output func() string) {
+	server.handler.ProcExited(proc, exit, output)
 }
 
 //
@@ -118,8 +129,8 @@ func (server *httpServer) handleError(err error, writer http.ResponseWriter) boo
 		writer.WriteHeader(http.StatusTooEarly)
 	case ErrorGone:
 		writer.WriteHeader(http.StatusGone)
-	case ErrorFailed:
-		writer.WriteHeader(http.StatusFailedDependency)
+	case ErrorTreeMismatch:
+		writer.WriteHeader(http.StatusConflict)
 	default:
 		writer.WriteHeader(http.StatusInternalServerError)
 	}
@@ -127,12 +138,23 @@ func (server *httpServer) handleError(err error, writer http.ResponseWriter) boo
 }
 
 func (server *httpServer) specSuiteWillBegin(writer http.ResponseWriter, request *http.Request) {
-	var report types.Report
-	if !server.decode(writer, request, &report) {
+	var msg SuiteWillBeginMessage
+	if !server.decode(writer, request, &msg) {
 		return
 	}
 
-	server.handleError(server.handler.SpecSuiteWillBegin(report, voidReceiver), writer)
+	server.conns.attribute(request.RemoteAddr, msg.Report.SuiteConfig.ParallelProcess)
+	server.handleError(server.handler.SpecSuiteWillBegin(msg, voidReceiver), writer)
+}
+
+func (server *httpServer) specWillRun(writer http.ResponseWriter, request *http.Request) {
+	var msg SpecWillRun
+	if !server.decode(writer, request, &msg) {
+		return
+	}
+
+	server.conns.attribute(request.RemoteAddr, msg.Proc)
+	server.handleError(server.handler.SpecWillRun(msg, voidReceiver), writer)
 }
 
 func (server *httpServer) didRun(writer http.ResponseWriter, request *http.Request) {
@@ -141,6 +163,7 @@ func (server *httpServer) didRun(writer http.ResponseWriter, request *http.Reque
 		return
 	}
 
+	server.conns.attribute(request.RemoteAddr, report.ParallelProcess)
 	server.handleError(server.handler.DidRun(report, voidReceiver), writer)
 }
 
@@ -149,6 +172,7 @@ func (server *httpServer) specSuiteDidEnd(writer http.ResponseWriter, request *h
 	if !server.decode(writer, request, &report) {
 		return
 	}
+	server.conns.attribute(request.RemoteAddr, report.SuiteConfig.ParallelProcess)
 	server.handleError(server.handler.SpecSuiteDidEnd(report, voidReceiver), writer)
 }
 
@@ -224,7 +248,7 @@ func (server *httpServer) handleCounter(writer http.ResponseWriter, request *htt
 	if server.handleError(server.handler.Counter(voidSender, &n), writer) {
 		return
 	}
-	json.NewEncoder(writer).Encode(ParallelIndexCounter{Index: n})
+	json.NewEncoder(writer).Encode(n)
 }
 
 func (server *httpServer) handleUp(writer http.ResponseWriter, request *http.Request) {
