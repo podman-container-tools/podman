@@ -1476,7 +1476,7 @@ func (s *SQLiteState) RenameVolume(volume *Volume, newCfg *VolumeConfig) (defErr
 	// SQLite constraint violation on the UPDATE rather than needing a separate
 	// existence query; we map that to ErrVolumeExists.
 	if _, err := tx.Exec("UPDATE VolumeState SET Name=? WHERE Name=?;", newName, oldName); err != nil {
-		if isSQLiteConstraint(err) {
+		if isSQLiteConstraintUnique(err) {
 			return fmt.Errorf("volume with name %q already exists: %w", newName, define.ErrVolumeExists)
 		}
 		return fmt.Errorf("updating volume state name for volume %s: %w", volume.Name(), err)
@@ -1485,7 +1485,7 @@ func (s *SQLiteState) RenameVolume(volume *Volume, newCfg *VolumeConfig) (defErr
 	// Update VolumeConfig (Name column + JSON blob)
 	results, err := tx.Exec("UPDATE VolumeConfig SET Name=?, JSON=? WHERE Name=?;", newName, json, oldName)
 	if err != nil {
-		if isSQLiteConstraint(err) {
+		if isSQLiteConstraintUnique(err) {
 			return fmt.Errorf("volume with name %q already exists: %w", newName, define.ErrVolumeExists)
 		}
 		return fmt.Errorf("updating volume config for volume %s: %w", volume.Name(), err)
@@ -1769,23 +1769,19 @@ func (s *SQLiteState) AddPod(pod *Pod) (defErr error) {
 		}
 	}()
 
-	// TODO: explore whether there's a more idiomatic way to do error checks for the name.
-	// There is a sqlite3.ErrConstraintUnique error but I (vrothberg) couldn't find a way
-	// to work with the returned errors yet.
-	var check int
-	row := tx.QueryRow("SELECT 1 FROM PodConfig WHERE Name=?;", pod.Name())
-	if err := row.Scan(&check); err != nil {
-		if !errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("checking if pod name %s exists in database: %w", pod.Name(), err)
-		}
-	} else if check != 0 {
-		return fmt.Errorf("name %q is in use: %w", pod.Name(), define.ErrPodExists)
-	}
-
+	// Name/ID collisions surface as UNIQUE or PRIMARY KEY constraint
+	// violations on INSERT; map those to ErrPodExists instead of a
+	// separate existence query.
 	if _, err := tx.Exec("INSERT INTO IDNamespace VALUES (?);", pod.ID()); err != nil {
+		if isSQLiteConstraintUnique(err) {
+			return fmt.Errorf("ID %s is in use: %w", pod.ID(), define.ErrPodExists)
+		}
 		return fmt.Errorf("adding pod id to database: %w", err)
 	}
 	if _, err := tx.Exec("INSERT INTO PodConfig VALUES (?, ?, ?);", pod.ID(), pod.Name(), configJSON); err != nil {
+		if isSQLiteConstraintUnique(err) {
+			return fmt.Errorf("name %q is in use: %w", pod.Name(), define.ErrPodExists)
+		}
 		return fmt.Errorf("adding pod config to database: %w", err)
 	}
 	if _, err := tx.Exec("INSERT INTO PodState VALUES (?, ?, ?);", pod.ID(), infraID, stateJSON); err != nil {
@@ -2117,18 +2113,12 @@ func (s *SQLiteState) AddVolume(volume *Volume) (defErr error) {
 		}
 	}()
 
-	// TODO: There has to be a better way of doing this
-	var check int
-	row := tx.QueryRow("SELECT 1 FROM VolumeConfig WHERE Name=?;", volume.Name())
-	if err := row.Scan(&check); err != nil {
-		if !errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("checking if volume name %s exists in database: %w", volume.Name(), err)
-		}
-	} else if check != 0 {
-		return fmt.Errorf("name %q is in use: %w", volume.Name(), define.ErrVolumeExists)
-	}
-
+	// Name collisions surface as a PRIMARY KEY constraint violation on
+	// INSERT; map those to ErrVolumeExists instead of a separate query.
 	if _, err := tx.Exec("INSERT INTO VolumeConfig VALUES (?, ?, ?);", volume.Name(), storageID, cfgJSON); err != nil {
+		if isSQLiteConstraintUnique(err) {
+			return fmt.Errorf("name %q is in use: %w", volume.Name(), define.ErrVolumeExists)
+		}
 		return fmt.Errorf("adding volume %s config to database: %w", volume.Name(), err)
 	}
 
