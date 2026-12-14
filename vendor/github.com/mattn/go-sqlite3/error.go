@@ -31,6 +31,24 @@ type Error struct {
 	SystemErrno  syscall.Errno /* The system errno returned by the OS through SQLite, if applicable */
 	err          string        /* The error string returned by sqlite3_errmsg(),
 	this usually contains more specific details. */
+	sqlOffsetPlusOne int // A zero value means SQLite did not report a position.
+}
+
+// SQLOffset returns the zero-based UTF-8 byte offset of the token that caused a
+// prepare error, in the SQL string passed to the driver. For multi-statement
+// Exec and Query calls it is relative to the entire input, not just the failing
+// statement. It returns -1 if SQLite did not report a position or was built
+// against a version older than 3.38.0.
+func (err Error) SQLOffset() int {
+	return err.sqlOffsetPlusOne - 1
+}
+
+func offsetSQLError(err error, prefix int) error {
+	if e, ok := err.(Error); ok && e.sqlOffsetPlusOne != 0 {
+		e.sqlOffsetPlusOne += prefix
+		return e
+	}
+	return err
 }
 
 // result codes from http://www.sqlite.org/c3ref/c_abort.html
@@ -91,6 +109,39 @@ func (err Error) Error() string {
 		str += ": " + err.SystemErrno.Error()
 	}
 	return str
+}
+
+// Is implements errors.Is for ErrNo, ErrNoExtended and syscall.Errno targets,
+// so that errors.Is(err, ErrConstraint) and similar checks work.
+func (err Error) Is(target error) bool {
+	switch v := target.(type) {
+	case ErrNo:
+		return err.Code == v
+	case ErrNoExtended:
+		return err.ExtendedCode == v
+	case syscall.Errno:
+		return err.SystemErrno != 0 && err.SystemErrno == v
+	}
+	return false
+}
+
+// As implements errors.As for *ErrNo, *ErrNoExtended and *syscall.Errno targets.
+func (err Error) As(target any) bool {
+	switch v := target.(type) {
+	case *ErrNo:
+		*v = err.Code
+		return true
+	case *ErrNoExtended:
+		*v = err.ExtendedCode
+		return true
+	case *syscall.Errno:
+		if err.SystemErrno == 0 {
+			return false
+		}
+		*v = err.SystemErrno
+		return true
+	}
+	return false
 }
 
 // result codes from http://www.sqlite.org/c3ref/c_abort_rollback.html

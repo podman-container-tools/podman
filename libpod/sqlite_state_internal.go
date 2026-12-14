@@ -431,21 +431,19 @@ func (s *SQLiteState) addContainer(ctr *Container) (defErr error) {
 		}
 	}()
 
-	// TODO: There has to be a better way of doing this
-	var check int
-	row := tx.QueryRow("SELECT 1 FROM ContainerConfig WHERE Name=?;", ctr.Name())
-	if err := row.Scan(&check); err != nil {
-		if !errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("checking if container name %s exists in database: %w", ctr.Name(), err)
-		}
-	} else if check != 0 {
-		return fmt.Errorf("name %q is in use: %w", ctr.Name(), define.ErrCtrExists)
-	}
-
+	// Name/ID collisions surface as UNIQUE or PRIMARY KEY constraint
+	// violations on INSERT; map those to ErrCtrExists instead of a
+	// separate existence query.
 	if _, err := tx.Exec("INSERT INTO IDNamespace VALUES (?);", ctr.ID()); err != nil {
+		if isSQLiteConstraintUnique(err) {
+			return fmt.Errorf("ID %s is in use: %w", ctr.ID(), define.ErrCtrExists)
+		}
 		return fmt.Errorf("adding container id to database: %w", err)
 	}
 	if _, err := tx.Exec("INSERT INTO ContainerConfig VALUES (?, ?, ?, ?);", ctr.ID(), ctr.Name(), podID, configJSON); err != nil {
+		if isSQLiteConstraintUnique(err) {
+			return fmt.Errorf("name %q is in use: %w", ctr.Name(), define.ErrCtrExists)
+		}
 		return fmt.Errorf("adding container config to database: %w", err)
 	}
 	if _, err := tx.Exec("INSERT INTO ContainerState VALUES (?, ?, ?, ?);", ctr.ID(), int(ctr.state.State), ctr.state.ExitCode, stateJSON); err != nil {
