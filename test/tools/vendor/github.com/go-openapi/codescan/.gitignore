@@ -21,6 +21,7 @@ profile.cov
 # vendor/
 
 # Go workspace: commit go.work, ignore the generated checksum file
+go.work
 go.work.sum
 
 # env file

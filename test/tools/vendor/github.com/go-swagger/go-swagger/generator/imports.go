@@ -6,6 +6,8 @@ package generator
 import (
 	"fmt"
 	"path"
+
+	"github.com/go-swagger/go-swagger/generator/internal/pkgnames"
 )
 
 // importsBuilder produces the default import maps for generated models and
@@ -43,7 +45,7 @@ func (g *importsBuilder) defaultImports() (map[string]string, error) {
 	defaultImports[modelsAlias] = importPath
 
 	// resolve model representing an authenticated principal
-	alias, _, target := resolvePrincipal(g.Principal)
+	alias, _, target := pkgnames.ResolvePrincipal(g.Principal)
 	if alias == "" || target == g.ModelPackage || path.Base(target) == modelsAlias {
 		// if principal is specified with the models generation package, do not import any extra package
 		return defaultImports, nil

@@ -1,0 +1,6 @@
+{{ define "target" }}{{/* The folder where cliOperation renders. */}}
+{{ joinFilePath .Target (toPackagePath .CliPackage) }}
+{{ end -}}
+{{ define "fileName" }}{{/* The written file name. */}}
+{{ (snakize (pascalize .Name)) }}_operation.go
+{{ end -}}

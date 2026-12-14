@@ -4,14 +4,12 @@
 package initcmd
 
 import (
-	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 
 	"github.com/spf13/viper"
 
-	"github.com/go-openapi/swag/jsonutils"
 	"github.com/go-swagger/go-swagger/generator"
 )
 
@@ -32,20 +30,10 @@ func (c *Config) Execute(args []string) error {
 		return err
 	}
 
-	opts := generator.NewGenOpts()
-	if err = opts.Seed(); err != nil {
-		return fmt.Errorf("invalid config: %w", err)
-	}
-
-	var conf map[string]any
-	if err = jsonutils.FromDynamicJSON(opts, &conf); err != nil {
-		return fmt.Errorf("conversion: %w", err)
-	}
-
 	v := viper.New()
 	v.SetConfigType(c.Format)
 
-	if err = v.MergeConfigMap(conf); err != nil {
+	if err = v.MergeConfigMap(generator.DefaultConfig()); err != nil {
 		return err
 	}
 

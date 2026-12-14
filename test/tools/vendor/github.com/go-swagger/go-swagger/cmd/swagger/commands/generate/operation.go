@@ -35,7 +35,8 @@ type operationCodegenOptions struct {
 
 func (oo operationCodegenOptions) apply(opts *generator.GenOpts) {
 	opts.APIPackage = oo.APIPackage
-	opts.AllowEnumCI = oo.WithEnumCI
+	// --with-enum-ci and --with-model-enum-ci set the same option: either one enables it.
+	opts.AllowEnumCI = opts.AllowEnumCI || oo.WithEnumCI
 }
 
 type operationOptions struct {
@@ -70,7 +71,7 @@ type Operation struct {
 	NoResponses  bool `description:"when present will not generate the response model struct"  long:"skip-responses"`
 	NoURLBuilder bool `description:"when present will not generate a URL builder"              long:"skip-url-builder"`
 
-	Name []string `description:"the operations to generate, repeat for multiple (defaults to all). Same as --operations" long:"name" short:"n"`
+	Name []string `description:"the operations to generate, repeat for multiple (defaults to all). Same as --operation" long:"name" short:"n"`
 }
 
 // Usage documents the spec argument in the help message.
@@ -87,8 +88,14 @@ func (o *Operation) Execute(args []string) error {
 	return createSwagger(o, args)
 }
 
+func (o *Operation) initOptions(opts ...generator.Option) *generator.GenOpts {
+	opts = append(opts, generator.ForServer())
+
+	return generator.NewGenOpts(opts...)
+}
+
 // apply options.
-func (o Operation) apply(opts *generator.GenOpts) {
+func (o *Operation) apply(opts *generator.GenOpts) {
 	o.Shared.apply(opts)
 	o.Operations.apply(opts)
 	o.clientOptions.apply(opts)

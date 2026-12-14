@@ -11,6 +11,7 @@ linters:
     - gomodguard
     - gomodguard_v2
     - exhaustruct
+    - exhaustruct_v5
     - ireturn # not suited to the design of this repo
     - nlreturn
     - nonamedreturns

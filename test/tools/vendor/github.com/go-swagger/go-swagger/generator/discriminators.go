@@ -6,6 +6,8 @@ package generator
 import (
 	"github.com/go-openapi/analysis"
 	"github.com/go-openapi/spec"
+	"github.com/go-swagger/go-swagger/generator/internal/extensions"
+	"github.com/go-swagger/go-swagger/generator/internal/goident"
 )
 
 type discInfo struct {
@@ -31,12 +33,12 @@ type discee struct {
 
 func discriminatorInfo(doc *analysis.Spec, opts *GenOpts) *discInfo {
 	baseTypes := make(map[string]discor)
-	mangle := opts.LanguageOpts.Mangler.ToGoName
+	mangle := opts.LanguageOpts.Mangler.GoName
 
 	for _, sch := range doc.AllDefinitions() {
 		if sch.Schema.Discriminator != "" {
-			tpe, _ := sch.Schema.Extensions.GetString(xGoName)
-			tpe = sanitizeGoNameOverride(tpe) // x-go-name must be a valid identifier or be mangled
+			tpe, _ := sch.Schema.Extensions.GetString(extensions.GoName)
+			tpe = goident.SanitizeNameOverride(tpe) // x-go-name must be a valid identifier or be mangled
 			if tpe == "" {
 				tpe = mangle(sch.Name)
 			}
@@ -53,15 +55,15 @@ func discriminatorInfo(doc *analysis.Spec, opts *GenOpts) *discInfo {
 		for _, ao := range sch.Schema.AllOf {
 			if ao.Ref.String() != "" {
 				if bt, ok := baseTypes[ao.Ref.String()]; ok {
-					name, _ := sch.Schema.Extensions.GetString(xDiscriminatorValue)
+					name, _ := sch.Schema.Extensions.GetString(extensions.DiscriminatorValue)
 					if name == "" {
-						name, _ = sch.Schema.Extensions.GetString(xClass)
+						name, _ = sch.Schema.Extensions.GetString(extensions.Class)
 					}
 					if name == "" {
 						name = sch.Name
 					}
-					tpe, _ := sch.Schema.Extensions.GetString(xGoName)
-					tpe = sanitizeGoNameOverride(tpe) // x-go-name must be a valid identifier or be mangled
+					tpe, _ := sch.Schema.Extensions.GetString(extensions.GoName)
+					tpe = goident.SanitizeNameOverride(tpe) // x-go-name must be a valid identifier or be mangled
 					if tpe == "" {
 						tpe = mangle(sch.Name)
 					}

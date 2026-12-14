@@ -4,26 +4,22 @@
 package language
 
 import (
-	"encoding/json"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
 	goruntime "runtime"
-	"sort"
 	"strings"
-	"sync"
 
-	"golang.org/x/tools/imports"
+	"github.com/go-openapi/codegen/formatting"
+	"github.com/go-openapi/codegen/formatting/enable/gofumpt"
 )
 
-var (
-	moduleRe  = regexp.MustCompile(`module[ \t]+([^\s]+)`)
-	importsMx sync.Mutex
-)
+var moduleRe = regexp.MustCompile(`module[ \t]+([^\s]+)`)
 
 // GolangOpts returns [Options] for rendering items as golang code.
 func GolangOpts(extraInitialisms ...string) *Options {
@@ -39,8 +35,6 @@ func GolangOpts(extraInitialisms ...string) *Options {
 	opts.formatFunc = defaultGoFormatFunc() // this default may be overridden by [GenOpts]
 	opts.fileNameFunc = opts.defaultGoFilenameFunc(goOtherReservedSuffixes())
 	opts.dirNameFunc = defaultGoDirnameFunc()
-	opts.ImportsFunc = defaultGoImportsFunc()
-	opts.ArrayInitializerFunc = defaultGoArrayInitializerFunc()
 	opts.BaseImportFunc = defaultGoBaseImportErr
 
 	opts.Init()
@@ -48,23 +42,55 @@ func GolangOpts(extraInitialisms ...string) *Options {
 	return opts
 }
 
+// defaultGoFormatFunc formats go code with [formatting.Format].
+//
+// It never adds an import: a template writes every import its code may need, and the formatter
+// drops those the code does not use. Pruning is forced, so a bare import is taken to bind the name
+// its path ends with. A template imports a package whose name differs from its path with an alias.
+//
+// A package may be imported under several names, since x-go-type lets a spec name the import of each
+// type. A name bound to two packages fails.
 func defaultGoFormatFunc() FormatterFunc {
-	return func(ffn string, content []byte, fmtOpts ...FormatOption) ([]byte, error) {
+	return func(_ string, content []byte, fmtOpts ...FormatOption) ([]byte, error) {
 		o := FormatOptsWithDefault(fmtOpts)
 
-		// package imports is governed by a global variables. During race tests this
-		// may arouse the race detector. Not significant during an execution from CLI.
-		importsMx.Lock()
-		defer importsMx.Unlock()
+		opts := []formatting.Option{
+			formatting.WithImportGroups(o.LocalPrefixes...),
+			formatting.WithForceImportsPruning(),
+			formatting.WithPackagesUnderSeveralNames(),
+		}
+		if o.GoFumpt {
+			opts = append(opts, formatting.WithGoFumpt())
+		}
 
-		imports.LocalPrefix = strings.Join(o.LocalPrefixes, ",") // regroup these packages
-		return imports.Process(ffn, content, &o.Options)
+		var buf bytes.Buffer
+		if _, err := formatting.Format(&buf, content, opts...); err != nil {
+			return nil, err
+		}
+
+		return buf.Bytes(), nil
 	}
+}
+
+// ConfigureGoFumpt sets the gofumpt rules [WithGoFumpt] applies.
+//
+// langVersion is the go version the generated code targets, as in "go1.25". Empty means go1,
+// which holds back the rules that need a newer language. extraRules names the rules gofumpt
+// leaves off, as its -extra flag does.
+//
+// The settings hold for the whole program: call it before formatting anything.
+func ConfigureGoFumpt(langVersion string, extraRules []string) error {
+	opts := []gofumpt.Option{gofumpt.WithLangVersion(langVersion)}
+	if len(extraRules) > 0 {
+		opts = append(opts, gofumpt.WithExtraRules(extraRules...))
+	}
+
+	return gofumpt.Configure(opts...)
 }
 
 func (o *Options) defaultGoFilenameFunc(reservedSuffixes map[string]bool) MangleFunc {
 	return func(name string) string {
-		parts := strings.Split(o.Mangler.ToFileName(name), "_")
+		parts := strings.Split(o.Mangler.FileName(name), "_")
 		if reservedSuffixes[parts[len(parts)-1]] {
 			parts = append(parts, "swagger")
 		}
@@ -79,35 +105,6 @@ func defaultGoDirnameFunc() MangleFunc {
 			return strings.Join([]string{name, "swagger"}, "_")
 		}
 		return name
-	}
-}
-
-func defaultGoImportsFunc() func(map[string]string) string {
-	return func(imports map[string]string) string {
-		if len(imports) == 0 {
-			return ""
-		}
-		result := make([]string, 0, len(imports))
-		for k, v := range imports {
-			_, name := path.Split(v)
-			if name != k {
-				result = append(result, fmt.Sprintf("\t%s %q", k, v))
-			} else {
-				result = append(result, fmt.Sprintf("\t%q", v))
-			}
-		}
-		sort.Strings(result)
-		return strings.Join(result, "\n")
-	}
-}
-
-func defaultGoArrayInitializerFunc() func(any) (string, error) {
-	return func(data any) (string, error) {
-		b, err := json.Marshal(data)
-		if err != nil {
-			return "", err
-		}
-		return strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(string(b), "}", ",}"), "[", "{"), "]", ",}"), "{,}", "{}"), nil
 	}
 }
 
@@ -205,14 +202,23 @@ func exploreGoPath(gopath, targetAbsPath, targetAbsPathExtended string) (pth str
 	return pth, nil
 }
 
+// resolveGoModFile opens the first go.mod found walking up from dir.
+//
+// Like the go command, it skips a go.mod it cannot stat, whatever the reason: a WASI runtime, for one, returns EBADF
+// for a path outside its preopened directories. It returns [fs.ErrNotExist] when the walk reaches the root.
 func resolveGoModFile(dir string) (*os.File, string, error) {
 	goModPath := filepath.Join(dir, "go.mod")
-	f, err := os.Open(goModPath)
-	if err != nil {
-		if os.IsNotExist(err) && dir != filepath.Dir(dir) {
-			return resolveGoModFile(filepath.Dir(dir))
+	if info, err := os.Stat(goModPath); err != nil || info.IsDir() {
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return nil, "", fs.ErrNotExist
 		}
 
+		return resolveGoModFile(parent)
+	}
+
+	f, err := os.Open(goModPath)
+	if err != nil {
 		return nil, "", err
 	}
 
@@ -227,6 +233,19 @@ func relPathToRelGoPath(modAbsPath, absPath string) string {
 	path := strings.TrimPrefix(absPath, modAbsPath)
 	pathItems := strings.Split(path, string(filepath.Separator))
 	return strings.Join(pathItems, "/")
+}
+
+// EnclosingModule finds the go.mod that BaseImport reads for dir.
+//
+// It walks up from the absolute path of dir and returns the module path declared by the first go.mod it finds, and the
+// directory holding it. It returns empty strings when no go.mod encloses dir.
+func EnclosingModule(dir string) (modulePath, moduleDir string, err error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", "", fmt.Errorf("could not resolve %q: %w", dir, err)
+	}
+
+	return tryResolveModule(abs)
 }
 
 func tryResolveModule(baseTargetPath string) (string, string, error) {

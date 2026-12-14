@@ -10,6 +10,9 @@ package {{ .GenOpts.CliPackage }}
 // Editing this file might prove futile when you re-run the swagger generate command
 
 import(
+    "fmt"
+    "os"
+
     "github.com/spf13/cobra"
     "github.com/spf13/cobra/doc"
     "github.com/spf13/viper"

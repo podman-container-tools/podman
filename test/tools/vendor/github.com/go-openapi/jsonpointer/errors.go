@@ -50,6 +50,12 @@ func errInvalidReference(token string) error {
 	return fmt.Errorf("invalid token reference %q: %w", token, ErrPointer)
 }
 
+// errInvalidArrayIndex reports a numeric token that is not a valid RFC 6901 array index, such as
+// "01", "+1" or "-1".
+func errInvalidArrayIndex(token string) error {
+	return fmt.Errorf("invalid array index %q: expected 0 or digits without a leading zero: %w", token, ErrPointer)
+}
+
 func errNoField(token string) error {
 	return fmt.Errorf("object has no field %q: %w", token, ErrPointer)
 }

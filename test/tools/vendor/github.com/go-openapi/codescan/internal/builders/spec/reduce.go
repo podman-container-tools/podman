@@ -10,9 +10,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/go-openapi/codegen/mangling"
 	"github.com/go-openapi/codescan/internal/parsers/grammar"
 	oaispec "github.com/go-openapi/spec"
-	"github.com/go-openapi/swag/mangling"
 )
 
 // reduceDefinitionNames is the final stage of Build: it shortens the fully-qualified, compiler-unique definition keys
@@ -129,14 +129,14 @@ func (s *Builder) computeNameReductions() map[string]string {
 
 	// Pass 2: colliding leaves -> minimal-depth concat, or the hierarchical fail-safe when the best flat concat is over
 	// budget and the caller opted in.
-	mangler := mangling.NewNameMangler()
+	mangler := s.ctx.Mangler()
 	budget := s.concatBudget()
 	hierarchical := s.ctx.EmitHierarchicalNames()
 	containerRoots := map[string]struct{}{} // top-level keys that are containers (shareable)
 	for _, leaf := range collisions {
 		keys := append([]string(nil), groups[leaf]...)
 		sort.Strings(keys)
-		chosen, score := resolveCollisionGroup(keys, taken, &mangler)
+		chosen, score := resolveCollisionGroup(keys, taken, mangler)
 
 		if hierarchical && score > budget {
 			paths := resolveHierarchicalGroup(keys, taken, containerRoots)
@@ -173,12 +173,12 @@ func (s *Builder) concatBudget() float64 {
 //
 // It tries increasing parent depth (leaf, leaf+1 parent, leaf+2 parents, …) and accepts the shallowest depth at which
 // every name in the group is mutually distinct AND free of the taken set.
-// If even the full path is not enough (ToGoName is not injective on arbitrary paths), a deterministic numeric suffix
+// If even the full path is not enough (IdentExported is not injective on arbitrary paths), a deterministic numeric suffix
 // breaks the remaining tie.
 //
 // It also returns the group's worst (least-readable) concatScore, which the caller checks against the configured budget
 // — the seam for the hierarchical fallback.
-func resolveCollisionGroup(keys []string, taken map[string]struct{}, m *mangling.NameMangler) (map[string]string, float64) {
+func resolveCollisionGroup(keys []string, taken map[string]struct{}, m *mangling.GoMangler) (map[string]string, float64) {
 	segs := make(map[string][]string, len(keys))
 	maxDepth := 0
 	for _, k := range keys {
@@ -232,8 +232,8 @@ func resolveCollisionGroup(keys []string, taken map[string]struct{}, m *mangling
 }
 
 // concatName PascalCase-concatenates the leaf with its d nearest parent segments (clamped to the available depth).
-func concatName(segs []string, d int, m *mangling.NameMangler) string {
-	return m.ToGoName(strings.Join(concatParts(segs, d), " "))
+func concatName(segs []string, d int, m *mangling.GoMangler) string {
+	return m.IdentExported(strings.Join(concatParts(segs, d), " "))
 }
 
 // concatParts returns the leaf plus its d nearest parent segments (clamped to the available depth) — the raw words
@@ -312,7 +312,7 @@ func groupWorstScore(keys []string, cand map[string]string, segs map[string][]st
 // It uses the shallowest depth at which every path is mutually distinct AND no root container clashes with an
 // already-taken flat name; the full key path is the always-unique backstop.
 //
-// Unlike the flat rung this never needs ToGoName (the segments stay raw JSON keys), so distinct segment sequences
+// Unlike the flat rung this never needs IdentExported (the segments stay raw JSON keys), so distinct segment sequences
 // always yield distinct pointers — no numeric-suffix fallback is required.
 func resolveHierarchicalGroup(keys []string, taken, containerRoots map[string]struct{}) map[string][]string {
 	segs := make(map[string][]string, len(keys))

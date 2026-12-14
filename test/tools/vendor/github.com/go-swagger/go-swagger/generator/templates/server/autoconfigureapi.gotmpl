@@ -22,13 +22,13 @@ import (
 )
 
 {{ with .GenOpts }}
-//go:generate {{ .GoGenerateCommand }} generate server --target {{ .TargetPath }} --name {{ .Name }} --spec {{ .SpecPath }}
+//go:generate {{ .GoGenerateCommand }} generate server --target {{ toSlash .TargetPath }} --name {{ .Name }} --spec {{ toSlash .SpecPath }}
 {{- if .APIPackage }}{{ if ne .APIPackage "operations" }} --api-package {{ .APIPackage }}{{ end }}{{ end }}
 {{- if .ModelPackage }}{{ if ne .ModelPackage "models" }} --model-package {{ .ModelPackage }}{{ end }}{{ end }}
 {{- if .ServerPackage }}{{ if ne .ServerPackage "restapi"}} --server-package {{ .ServerPackage }}{{ end }}{{ end }}
 {{- if .ClientPackage }}{{ if ne .ClientPackage "client" }} --client-package {{ .ClientPackage }}{{ end }}{{ end }}
 {{- if .ImplementationPackage }} --implementation-package {{ .ImplementationPackage }}{{ end }}
-{{- if .TemplateDir }} --template-dir {{ .TemplateDir }}{{ end }}
+{{- if .TemplateDir }} --template-dir {{ toSlash .TemplateDir }}{{ end }}
 {{- range .Operations }} --operation {{ . }}{{ end }}
 {{- range .Tags }} --tags {{ . }}{{ end }}
 {{- if .Principal }} --principal {{ .Principal }}{{ end }}

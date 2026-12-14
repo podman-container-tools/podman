@@ -1,0 +1,6 @@
+{{ define "target" }}{{/* The folder where serverMain renders. */}}
+{{ joinFilePath .Target "cmd" .MainPackage }}
+{{ end -}}
+{{ define "fileName" }}{{/* The written file name. */}}
+main.go
+{{ end -}}

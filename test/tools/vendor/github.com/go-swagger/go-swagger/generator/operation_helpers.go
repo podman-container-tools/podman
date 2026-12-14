@@ -9,7 +9,8 @@ import (
 
 	"github.com/go-openapi/spec"
 	"github.com/go-openapi/swag/jsonutils"
-	"github.com/go-openapi/swag/stringutils"
+	"github.com/go-swagger/go-swagger/generator/internal/extensions"
+	"github.com/go-swagger/go-swagger/generator/internal/pkgnames"
 )
 
 type respSort struct {
@@ -87,7 +88,7 @@ func intersectTags(left, right []string) []string {
 }
 
 func hasStreamingFormEnabled(param spec.Parameter, method, path string) (bool, error) {
-	raw, found := param.Extensions[xGoServerStreaming]
+	raw, found := param.Extensions[extensions.GoServerStreaming]
 	if !found {
 		return false, nil
 	}
@@ -96,7 +97,7 @@ func hasStreamingFormEnabled(param spec.Parameter, method, path string) (bool, e
 	if !ok {
 		return false, fmt.Errorf(
 			`%s %s, parameter %q: %q must be a boolean, not a %T`,
-			method, path, param.Name, xGoServerStreaming, raw,
+			method, path, param.Name, extensions.GoServerStreaming, raw,
 		)
 	}
 	if !streaming {
@@ -106,7 +107,7 @@ func hasStreamingFormEnabled(param spec.Parameter, method, path string) (bool, e
 	if param.In != formData || param.Type != file {
 		return false, fmt.Errorf(
 			`%s %s, parameter %q: %q may only be enabled on a formData file parameter`,
-			method, path, param.Name, xGoServerStreaming,
+			method, path, param.Name, extensions.GoServerStreaming,
 		)
 	}
 
@@ -205,67 +206,41 @@ func schemeOrDefault(schemes []string, defaultScheme string) []string {
 /* name deconfiction helpers */
 /**************************************/
 
-// deconflictTag ensures generated packages for operations based on tags do not conflict
-// with other imports.
-func deconflictTag(seenTags []string, pkg string) string {
-	return deconflictPkg(pkg, func(pkg string) string { return renameOperationPackage(seenTags, pkg) })
-}
+// aliasTagPackages renames the import of a tag package whose name an imported type already uses.
+//
+// A type mapped with x-go-type may import its package under the name of a tag, as jwk
+// "github.com/user/package" beside the tag package ".../restapi/jwk". The tag package then takes the
+// alias [pkgnames.RenameOperation] gives, in defaultImports and on every operation of that tag, so a
+// file importing both binds each name once.
+//
+// It runs once every operation is built, since an operation may add such an import to imports.
+func aliasTagPackages(ops GenOperations, defaultImports, imports map[string]string) {
+	renamed := make(map[string]string)
 
-// deconflictPrincipal ensures that whenever an external principal package is added, it doesn't conflict
-// with standard imports.
-func deconflictPrincipal(pkg string) string {
-	switch pkg {
-	case "principal":
-		return renamePrincipalPackage(pkg)
-	default:
-		return deconflictPkg(pkg, renamePrincipalPackage)
+	for i := range ops {
+		op := &ops[i]
+		alias := op.PackageAlias
+
+		tagPath, isImported := defaultImports[alias]
+		if !isImported {
+			continue // tag packages are skipped
+		}
+
+		if other, clashes := imports[alias]; !clashes || other == tagPath {
+			continue
+		}
+
+		newAlias, done := renamed[alias]
+		if !done {
+			newAlias = pkgnames.RenameOperation(op.Tags, alias)
+			renamed[alias] = newAlias
+			defaultImports[newAlias] = tagPath
+		}
+
+		op.PackageAlias = newAlias
 	}
-}
 
-// deconflictPkg renames package names which conflict with standard imports.
-func deconflictPkg(pkg string, renamer func(string) string) string {
-	switch pkg {
-	// package conflict with variables
-	case "api", "httptransport", "formats", "server":
-		fallthrough
-	// package conflict with go-openapi imports
-	case "conv", "errors", "runtime", "middleware", "security", "spec", "strfmt", "jsonutils", "loads", "netutils", "stringutils", "typeutils", "validate":
-		fallthrough
-	// package conflict with stdlib/other lib imports
-	case "tls", "http", "fmt", "strings", "log", "flags", "pflag", "json", "time":
-		return renamer(pkg)
+	for alias := range renamed {
+		delete(defaultImports, alias)
 	}
-
-	return pkg
-}
-
-func renameOperationPackage(seenTags []string, pkg string) string {
-	current := strings.ToLower(pkg) + "ops"
-	if len(seenTags) == 0 {
-		return current
-	}
-	for stringutils.ContainsStringsCI(seenTags, current) {
-		current += "1"
-	}
-	return current
-}
-
-func renamePrincipalPackage(_ string) string {
-	// favors readability over perfect deconfliction
-	return "auth"
-}
-
-func renameServerPackage(pkg string) string {
-	// favors readability over perfect deconfliction
-	return "swagger" + pkg + "srv"
-}
-
-func renameAPIPackage(pkg string) string {
-	// favors readability over perfect deconfliction
-	return "swagger" + pkg
-}
-
-func renameImplementationPackage(pkg string) string {
-	// favors readability over perfect deconfliction
-	return "swagger" + pkg + "impl"
 }

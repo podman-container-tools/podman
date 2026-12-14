@@ -258,8 +258,16 @@ func (d *Document) ResetDefinitions() *Document {
 
 // Pristine creates a new pristine document instance based on the input data.
 func (d *Document) Pristine() *Document {
-	raw, _ := json.Marshal(d.Spec()) //nolint:errchkjson  // the spec always marshals to JSON
-	dd, _ := Analyzed(raw, d.Version())
+	raw, err := json.Marshal(d.Spec())
+	if err != nil {
+		return nil
+	}
+
+	dd, err := Analyzed(raw, d.Version())
+	if err != nil {
+		return nil
+	}
+
 	dd.pathLoader = d.pathLoader
 	dd.specFilePath = d.specFilePath
 

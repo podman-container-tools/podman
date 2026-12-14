@@ -6,6 +6,9 @@ package validate
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -98,6 +101,12 @@ func (s *SpecValidator) Validate(data any) (*Result, *Result) {
 		return errs, warnings // no point in continuing
 	}
 
+	if version := sd.Version(); version != "" && version != swaggerVersion {
+		// loads.Document.Pristine returns nil on any version other than 2.0, and the other
+		// checks assume a 2.0 document: check the document against the meta-schema only.
+		return s.validateUnsupportedVersion(sd, version), warnings
+	}
+
 	// Validation expands what it walks - schemata, but also parameters, path items and responses -
 	// and expansion rewrites what it is given. Take one copy of the whole document here and work
 	// on that, so the caller gets back the document it handed over. Raw() still reads the bytes as
@@ -107,6 +116,11 @@ func (s *SpecValidator) Validate(data any) (*Result, *Result) {
 	// newSchemaValidator is paid again at every level of a recursive document.
 	raw := sd.Raw()
 	sd = sd.Pristine()
+	if sd == nil {
+		// Pristine returns nil when it cannot copy the document
+		errs.AddErrors(invalidDocumentMsg())
+		return errs, warnings
+	}
 	s.schemaOptions.ownSchemata = true
 	s.spec = sd
 	s.analyzer = analysis.New(sd.Spec())
@@ -198,6 +212,33 @@ func (s *SpecValidator) SetContinueOnErrors(c bool) {
 	s.Options.ContinueOnErrors = c
 }
 
+// validateUnsupportedVersion checks a document whose swagger field is not 2.0 against the
+// meta-schema, and against nothing else.
+//
+// The 2.0 meta-schema rejects any other version. If the validator was built with a schema
+// that does not, the version is rejected here, so the result always holds an error.
+func (s *SpecValidator) validateUnsupportedVersion(sd *loads.Document, version string) *Result {
+	errs := new(Result)
+
+	var obj any
+	if err := json.Unmarshal(sd.Raw(), &obj); err != nil {
+		errs.AddErrors(invalidDocumentMsg())
+
+		return errs
+	}
+
+	schv := newSchemaValidator(s.schema, nil, rootPath(), s.KnownFormats, s.schemaOptions)
+	errs.Merge(schv.Validate(obj))
+
+	if !errs.HasErrors() {
+		errs.addErrorsAt(newPathSegments(swaggerSwagger),
+			errors.EnumFail(swaggerSwagger, swaggerBody, version, []any{swaggerVersion}),
+		)
+	}
+
+	return errs
+}
+
 func (s *SpecValidator) validateNonEmptyPathParamNames() *Result {
 	res := validatorPools.results.Borrow()
 	if s.spec.Spec().Paths == nil {
@@ -236,9 +277,11 @@ func (s *SpecValidator) validateDuplicateOperationIDs() *Result {
 	}
 	res := validatorPools.results.Borrow()
 
-	// the message says how many times an identifier is used, so the count is
-	// what it needs; a reader needs somewhere to go, so the first operation to
-	// declare the identifier is remembered along with it
+	// count each operationId, and locate its first declaration.
+	//
+	// An operation without an operationId is skipped: the analyzer names it
+	// "METHOD path", which is unique by construction, and counting that name
+	// would clash with an operationId that happens to spell the same string.
 	known := make(map[string]int)
 	declaredAt := make(map[string]pathSegments)
 	operations := analyzer.Operations()
@@ -246,10 +289,13 @@ func (s *SpecValidator) validateDuplicateOperationIDs() *Result {
 		byPath := operations[method]
 		for _, path := range sortedKeys(byPath) {
 			op := byPath[path]
-			id := operationIdentity(method, path, op)
-			known[id]++
-			if _, isKnown := declaredAt[id]; !isKnown {
-				declaredAt[id] = operationIDPath(path, method, op)
+			if op == nil || op.ID == "" {
+				continue
+			}
+
+			known[op.ID]++
+			if _, isKnown := declaredAt[op.ID]; !isKnown {
+				declaredAt[op.ID] = operationPath(path, method).child(swaggerOperationID)
 			}
 		}
 	}
@@ -260,27 +306,6 @@ func (s *SpecValidator) validateDuplicateOperationIDs() *Result {
 		}
 	}
 	return res
-}
-
-// operationIdentity names an operation the way the analyzer does: by its
-// operationId, or by method and path when it declares none.
-func operationIdentity(method, path string, op *spec.Operation) string {
-	if op == nil || op.ID == "" {
-		return strings.ToUpper(method) + " " + path
-	}
-
-	return op.ID
-}
-
-// operationIDPath locates the operationId of an operation, or the operation
-// itself when it declares none.
-func operationIDPath(path, method string, op *spec.Operation) pathSegments {
-	at := operationPath(path, method)
-	if op == nil || op.ID == "" {
-		return at
-	}
-
-	return at.child(swaggerOperationID)
 }
 
 type dupProp struct {
@@ -540,88 +565,56 @@ func (s *SpecValidator) validatePathParamPresence(path string, fromPath, fromOpe
 }
 
 func (s *SpecValidator) validateReferenced() *Result {
+	used := s.localRefTargets()
+	sw := s.spec.Spec()
+
 	var res Result
-	res.MergeAsWarnings(s.validateReferencedParameters())
-	res.MergeAsWarnings(s.validateReferencedResponses())
-	res.MergeAsWarnings(s.validateReferencedDefinitions())
+	res.MergeAsWarnings(unusedComponents(swaggerParameters, sortedKeys(sw.Parameters), used, unusedParamMsg))
+	res.MergeAsWarnings(unusedComponents(swaggerResponses, sortedKeys(sw.Responses), used, unusedResponseMsg))
+	res.MergeAsWarnings(unusedComponents(swaggerDefinitions, sortedKeys(sw.Definitions), used, unusedDefinitionMsg))
+
 	return &res
 }
 
-func (s *SpecValidator) validateReferencedParameters() *Result {
-	// Each referenceable definition should have references.
-	params := s.spec.Spec().Parameters
-	if len(params) == 0 {
-		return nil
+// localRefTargets returns the target of each local $ref in the document, as a fragment with its
+// percent-encoding decoded: "#/definitions/my%20pet" yields "#/definitions/my pet".
+//
+// It takes every $ref the analyzer found, whatever the place of the $ref in the document, so that
+// a $ref to a definition counts as a use even where the spec expects a parameter.
+func (s *SpecValidator) localRefTargets() map[string]struct{} {
+	used := make(map[string]struct{})
+	for _, r := range s.analyzer.AllRefs() {
+		ref := r.String()
+		if !strings.HasPrefix(ref, "#") {
+			continue
+		}
+
+		if decoded, err := url.PathUnescape(ref); err == nil {
+			ref = decoded
+		}
+		used[ref] = struct{}{}
 	}
 
-	expected := make(map[string]struct{})
-	for k := range params {
-		expected["#/parameters/"+jsonpointer.Escape(k)] = struct{}{}
-	}
-	for _, k := range s.analyzer.AllParameterReferences() {
-		delete(expected, k)
-	}
-
-	if len(expected) == 0 {
-		return nil
-	}
-	result := validatorPools.results.Borrow()
-	for _, k := range sortedKeys(expected) {
-		result.addWarningsAt(localRefPath(k), unusedParamMsg(k))
-	}
-	return result
+	return used
 }
 
-func (s *SpecValidator) validateReferencedResponses() *Result {
-	// Each referenceable definition should have references.
-	responses := s.spec.Spec().Responses
-	if len(responses) == 0 {
-		return nil
+// unusedComponents warns about each component of a section that no local $ref targets.
+//
+// A component is known by its local $ref, such as "#/definitions/a~1b" for the definition "a/b".
+func unusedComponents(section string, names []string, used map[string]struct{}, msg func(string) errors.Error) *Result {
+	var result *Result
+	for _, name := range names {
+		ref := "#/" + section + "/" + jsonpointer.Escape(name)
+		if _, isUsed := used[ref]; isUsed {
+			continue
+		}
+
+		if result == nil {
+			result = new(Result)
+		}
+		result.addWarningsAt(newPathSegments(section, name), msg(ref))
 	}
 
-	expected := make(map[string]struct{})
-	for k := range responses {
-		expected["#/responses/"+jsonpointer.Escape(k)] = struct{}{}
-	}
-	for _, k := range s.analyzer.AllResponseReferences() {
-		delete(expected, k)
-	}
-
-	if len(expected) == 0 {
-		return nil
-	}
-
-	result := validatorPools.results.Borrow()
-	for _, k := range sortedKeys(expected) {
-		result.addWarningsAt(localRefPath(k), unusedResponseMsg(k))
-	}
-
-	return result
-}
-
-func (s *SpecValidator) validateReferencedDefinitions() *Result {
-	// Each referenceable definition must have references.
-	defs := s.spec.Spec().Definitions
-	if len(defs) == 0 {
-		return nil
-	}
-
-	expected := make(map[string]struct{})
-	for k := range defs {
-		expected["#/definitions/"+jsonpointer.Escape(k)] = struct{}{}
-	}
-	for _, k := range s.analyzer.AllDefinitionReferences() {
-		delete(expected, k)
-	}
-
-	if len(expected) == 0 {
-		return nil
-	}
-
-	result := new(Result)
-	for _, k := range sortedKeys(expected) {
-		result.addWarningsAt(localRefPath(k), unusedDefinitionMsg(k))
-	}
 	return result
 }
 
@@ -763,7 +756,9 @@ func (s *SpecValidator) validateParameters() *Result {
 
 				// Warn on garbled path afer param stripping
 				if rexGarbledPathSegment.MatchString(pathToAdd) {
-					res.addWarningsAt(newPathSegments(swaggerPaths, path), pathStrippedParamGarbledMsg(pathToAdd))
+					res.addWarningsAt(newPathSegments(swaggerPaths, path), pathStrippedParamGarbledMsg(
+						strings.ReplaceAll(pathToAdd, strippedParam, strippedParamDisplay),
+					))
 				}
 
 				// Check uniqueness of stripped paths
@@ -897,7 +892,7 @@ func (s *SpecValidator) validateReferencesValid() *Result {
 	// each reference must point to a valid object
 	res := validatorPools.results.Borrow()
 	for _, r := range sortedRefs(s.analyzer.AllRefs()) {
-		if !r.IsValidURI(s.spec.SpecFilePath()) { // Safeguard - spec should always yield a valid URI
+		if !s.isValidRefURI(r) {
 			res.addErrorsAt(s.refLocations.at(r.String()), invalidRefMsg(r.String()))
 		}
 	}
@@ -915,6 +910,23 @@ func (s *SpecValidator) validateReferencesValid() *Result {
 		s.expanded = exp
 	}
 	return res
+}
+
+// isValidRefURI checks that a $ref is a valid URI and, for a local file, that the file exists.
+//
+// An absolute local file reference is checked here: [spec.Ref.IsValidURI] joins the directory of
+// the spec with a path that is already absolute, and so rejects every such $ref. Every other $ref
+// goes to [spec.Ref.IsValidURI].
+func (s *SpecValidator) isValidRefURI(r spec.Ref) bool {
+	if u := r.GetURL(); u != nil && !isUNCFileURL(r, u) {
+		if pth, isLocalAbs := absoluteLocalRefPath(r, u); isLocalAbs {
+			fi, err := os.Stat(filepath.FromSlash(pth))
+
+			return err == nil && !fi.IsDir()
+		}
+	}
+
+	return r.IsValidURI(s.spec.SpecFilePath())
 }
 
 // firstUnresolvableRef locates the declaration of the first local $ref, in

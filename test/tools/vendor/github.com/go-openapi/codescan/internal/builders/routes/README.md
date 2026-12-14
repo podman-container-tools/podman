@@ -159,9 +159,9 @@ raw blocks and, at lex time, runs the body through
 `yaml.TypedExtensions`:
 
 1. `normaliseExtensionBody` (dedent + tab→space conversion)
-2. `yaml.Unmarshal` into `any`
-3. `yamlutils.YAMLToJSON` to coerce to JSON-typed values
-4. `json.Unmarshal` into `map[string]any`
+2. go-yaml `codec.Unmarshal` into `any`, mapping keys read as text
+3. `json.Marshal`, then `json.Unmarshal` into `map[string]any`, to
+   coerce every number to a `float64`
 
 The result is exposed on the parsed Block as `[]Extension` with
 each entry carrying `Name`, `Pos`, and the JSON-typed `Value`

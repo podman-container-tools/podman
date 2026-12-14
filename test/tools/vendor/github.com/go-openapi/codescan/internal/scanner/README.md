@@ -571,7 +571,8 @@ the spec, and recomposes resolvable doc-links to the name the referenced schema
 is **exposed under**. Off ⇒ output is byte-identical.
 
 The scanner side is thin: it holds the flag (`CleanGoDoc()`) and a shared
-`mangling.NameMangler` (`Mangler()`, used for humanization). The transform,
+`mangling.GoMangler` from `go-openapi/codegen/mangling` (`Mangler()`, used
+for humanization; built by `NewMangler`). The transform,
 the consumption-seam wiring, the go/types resolver, and the post-reduce marker
 substitution all live in the **builders** — see
 [`internal/builders/godoclink/README.md`](../builders/godoclink/README.md) for

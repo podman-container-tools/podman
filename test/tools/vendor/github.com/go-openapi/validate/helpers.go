@@ -59,6 +59,10 @@ const (
 	swaggerOperationID      = "operationId"
 	swaggerSecurity         = "security"
 	swaggerCollectionFormat = "collectionFormat"
+	swaggerSwagger          = "swagger"
+
+	// swaggerVersion is the only value of the swagger field this package validates.
+	swaggerVersion = "2.0"
 
 	// securitySchemeOAuth2 is the only security scheme type whose requirements carry scopes.
 	securitySchemeOAuth2 = "oauth2"
@@ -197,8 +201,17 @@ type pathHelper struct {
 	// A collection of unexported helpers for path validation
 }
 
+const (
+	// strippedParam replaces a path parameter in a stripped path. URL paths do not carry a NUL
+	// byte, so a literal segment such as /pets/X does not match a stripped /pets/{id}.
+	strippedParam = "\x00"
+
+	// strippedParamDisplay replaces strippedParam when a stripped path is printed.
+	strippedParamDisplay = "X"
+)
+
 func (h *pathHelper) stripParametersInPath(path string) string {
-	// Returns a path stripped from all path parameters, with multiple or trailing slashes removed.
+	// Returns a path with each path parameter replaced by strippedParam.
 	//
 	// Stripping is performed on a slash-separated basis, e.g '/a{/b}' remains a{/b} and not /a.
 	//  - Trailing "/" make a difference, e.g. /a/ !~ /a (ex: canary/bitbucket.org/swagger.json)
@@ -211,7 +224,7 @@ func (h *pathHelper) stripParametersInPath(path string) string {
 	strippedSegments := make([]string, len(segments))
 
 	for i, segment := range segments {
-		strippedSegments[i] = rexParsePathParam.ReplaceAllString(segment, "X")
+		strippedSegments[i] = rexParsePathParam.ReplaceAllLiteralString(segment, strippedParam)
 	}
 	return strings.Join(strippedSegments, "/")
 }

@@ -12,12 +12,17 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
+
+	"golang.org/x/sync/errgroup"
 
 	"github.com/go-openapi/analysis"
 	"github.com/go-openapi/loads"
 	"github.com/go-openapi/spec"
-	"github.com/go-openapi/swag/mangling"
+	"github.com/go-swagger/go-swagger/generator/internal/naming"
+	"github.com/go-swagger/go-swagger/generator/internal/pkgnames"
+	"github.com/go-swagger/go-swagger/generator/internal/specs"
 )
 
 // GenerateServer generates a server application.
@@ -36,43 +41,6 @@ func GenerateSupport(name string, modelNames, operationIDs []string, opts *GenOp
 		return err
 	}
 	return generator.GenerateSupport(nil)
-}
-
-// GenerateMarkdown documentation for a swagger specification.
-func GenerateMarkdown(output string, modelNames, operationIDs []string, opts *GenOpts) error {
-	if output == "." || output == "" {
-		output = "markdown.md"
-	}
-
-	// build the machinery and resolve the default sections up front, so the
-	// markdown-specific section layout below overrides a fully-defaulted plan.
-	// newAppGenerator's Prepare then keeps these (machinery/sections are built
-	// once) and only normalizes paths and loads templates.
-	opts.buildMachinery()
-	if err := opts.resolveSections(); err != nil {
-		return err
-	}
-
-	// the output path is resolved against the target, so the spec and the target are
-	// resolved here rather than left to Prepare. Both steps run exactly once.
-	if err := opts.normalize(); err != nil {
-		return err
-	}
-	if err := opts.ensureTarget(); err != nil {
-		return err
-	}
-
-	if opts.Target != "." {
-		output = filepath.Join(opts.Target, output)
-	}
-	MarkdownSectionOpts(opts, output)
-
-	generator, err := newAppGenerator("", modelNames, operationIDs, opts)
-	if err != nil {
-		return err
-	}
-
-	return generator.GenerateMarkdown()
 }
 
 type appGenerator struct {
@@ -97,8 +65,7 @@ type appGenerator struct {
 	DefaultConsumes   string
 	GenOpts           *GenOpts
 
-	mangler   mangling.NameMangler
-	mediaMime func(string) string
+	mangler naming.Mangler
 }
 
 func newAppGenerator(name string, modelNames, operationIDs []string, opts *GenOpts) (*appGenerator, error) {
@@ -106,12 +73,12 @@ func newAppGenerator(name string, modelNames, operationIDs []string, opts *GenOp
 		return nil, err
 	}
 
-	specDoc, analyzed, err := newSpecAnalyzer(opts).analyzeSpec()
+	specDoc, analyzed, err := analyzeSpec(opts)
 	if err != nil {
 		return nil, err
 	}
 
-	models, err := gatherModels(specDoc, modelNames)
+	models, err := specs.GatherModels(specDoc, modelNames)
 	if err != nil {
 		return nil, err
 	}
@@ -124,15 +91,10 @@ func newAppGenerator(name string, modelNames, operationIDs []string, opts *GenOp
 
 	opts.Name = appNameOrDefault(opts.LanguageOpts, specDoc, name, defaultServerName)
 	mangler := opts.LanguageOpts.Mangler
-	funcMap := opts.funcMap
-	mediaMime, ok := funcMap["mediaTypeName"].(func(string) string)
-	if !ok {
-		return nil, errors.New("internal error: mediaTypeName function expected to be func(string) string")
-	}
 
 	if opts.IncludeMain && opts.MainPackage == "" {
 		// default target for the generated main
-		opts.MainPackage = mangler.ToCommandName(mainNameOrDefault(opts.LanguageOpts, specDoc, name, defaultServerName) + "-server")
+		opts.MainPackage = mangler.CommandName(mainNameOrDefault(opts.LanguageOpts, specDoc, name, defaultServerName) + "-server")
 	}
 
 	apiPackage := opts.LanguageOpts.ManglePackagePath(opts.APIPackage, defaultOperationsTarget)
@@ -152,13 +114,12 @@ func newAppGenerator(name string, modelNames, operationIDs []string, opts *GenOp
 		ServerPackage:     opts.LanguageOpts.ManglePackagePath(opts.ServerPackage, defaultServerTarget),
 		ClientPackage:     opts.LanguageOpts.ManglePackagePath(opts.ClientPackage, defaultClientTarget),
 		OperationsPackage: filepath.Join(opts.LanguageOpts.ManglePackagePath(opts.ServerPackage, defaultServerTarget), apiPackage),
-		Principal:         principalAlias(opts.Principal),
+		Principal:         pkgnames.PrincipalAlias(opts.Principal),
 		DefaultScheme:     opts.DefaultScheme,
 		DefaultProduces:   opts.DefaultProduces,
 		DefaultConsumes:   opts.DefaultConsumes,
 		GenOpts:           opts,
 		mangler:           mangler,
-		mediaMime:         mediaMime,
 	}, nil
 }
 
@@ -171,33 +132,54 @@ func (a *appGenerator) Generate() error {
 	if a.DumpData {
 		return dumpData(os.Stdout, app)
 	}
+	limit := max(a.GenOpts.Parallel, 1)
 
-	// NOTE: relative to previous implem with chan.
-	// IPC removed concurrent execution because of the FuncMap that is being shared
-	// templates are now lazy loaded so there is concurrent map access I can't guard
 	if a.GenOpts.IncludeModel {
-		log.Printf("rendering %d models", len(app.Models))
-		for _, md := range app.Models {
-			mod := md
+		var genGroup errgroup.Group
+		genGroup.SetLimit(limit)
+
+		log.Printf("rendering %d models (parallel: %d)", len(app.Models), limit)
+		for _, mod := range app.Models {
 			mod.IncludeModel = true
 			mod.IncludeValidator = a.GenOpts.IncludeValidator
-			if err := newRenderer(a.GenOpts).renderDefinition(&mod); err != nil {
-				return err
-			}
+
+			genGroup.Go(func() error {
+				if err := newRenderer(a.GenOpts).renderDefinition(&mod); err != nil {
+					return err
+				}
+
+				return nil
+			})
+		}
+
+		if err := genGroup.Wait(); err != nil {
+			return err
 		}
 	}
 
 	if a.GenOpts.IncludeHandler {
 		log.Printf("rendering %d operation groups (tags)", app.OperationGroups.Len())
-		for _, g := range app.OperationGroups {
-			opg := g
-			log.Printf("rendering %d operations for %s", opg.Operations.Len(), opg.Name)
+		var genGroup errgroup.Group
+		genGroup.SetLimit(limit)
+
+		for _, opg := range app.OperationGroups {
+			log.Printf("rendering %d operations for %s (parallel: %d)", opg.Operations.Len(), opg.Name, limit)
 			for _, p := range opg.Operations {
 				op := p
-				if err := newRenderer(a.GenOpts).renderOperation(&op); err != nil {
-					return err
-				}
+
+				genGroup.Go(func() error {
+					if err := newRenderer(a.GenOpts).renderOperation(&op); err != nil {
+						return err
+					}
+
+					return nil
+				})
 			}
+
+			if err := genGroup.Wait(); err != nil {
+				return err
+			}
+
 			// optional OperationGroups templates generation
 			if err := newRenderer(a.GenOpts).renderOperationGroup(&opg); err != nil {
 				return fmt.Errorf("error while rendering operation group: %w", err)
@@ -233,32 +215,19 @@ func (a *appGenerator) GenerateSupport(ap *GenApp) error {
 	serverPath := path.Join(baseImport,
 		a.GenOpts.LanguageOpts.ManglePackagePath(a.ServerPackage, defaultServerTarget))
 
-	pkgAlias := deconflictPkg(importAlias(serverPath), renameServerPackage)
+	pkgAlias := pkgnames.Deconflict(pkgnames.ImportAlias(serverPath), pkgnames.RenameServer)
 	app.DefaultImports[pkgAlias] = serverPath
 	app.ServerPackageAlias = pkgAlias
 
-	if a.GenOpts.IncludeCLi { // no need to add this import when there is no CLI
+	if a.GenOpts.IncludeCLI { // no need to add this import when there is no CLI
 		// add client import for cli generation
 		clientPath := path.Join(baseImport,
 			a.GenOpts.LanguageOpts.ManglePackagePath(a.ClientPackage, defaultClientTarget))
-		clientPkgAlias := importAlias(clientPath)
+		clientPkgAlias := pkgnames.ImportAlias(clientPath)
 		app.DefaultImports[clientPkgAlias] = clientPath
 	}
 
 	return newRenderer(a.GenOpts).renderApplication(app)
-}
-
-func (a *appGenerator) GenerateMarkdown() error {
-	app, err := a.makeCodegenApp()
-	if err != nil {
-		return err
-	}
-
-	if a.DumpData {
-		return dumpData(os.Stdout, app)
-	}
-
-	return newRenderer(a.GenOpts).renderApplication(&app)
 }
 
 func (a *appGenerator) makeSecuritySchemes() GenSecuritySchemes {
@@ -268,7 +237,7 @@ func (a *appGenerator) makeSecuritySchemes() GenSecuritySchemes {
 			requiredSecuritySchemes[scheme] = *req
 		}
 	}
-	return gatherSecuritySchemes(requiredSecuritySchemes, a.Name, a.Principal, a.Receiver, principalIsNullable(a.GenOpts.Principal, a.GenOpts.PrincipalCustomIface))
+	return gatherSecuritySchemes(requiredSecuritySchemes, a.Name, a.Principal, a.Receiver, pkgnames.PrincipalIsNullable(a.GenOpts.Principal, a.GenOpts.PrincipalCustomIface))
 }
 
 //nolint:gocognit,gocyclo,cyclop,maintidx // TODO(fredbi): refactor
@@ -284,19 +253,32 @@ func (a *appGenerator) makeCodegenApp() (GenApp, error) {
 
 	log.Println("generation target", a.Target)
 
-	baseImport, err := a.GenOpts.LanguageOpts.BaseImport(a.Target)
-	if err != nil {
-		return GenApp{}, errTarget(a.Target, err)
-	}
-	defaultImports, err := newImportsBuilder(a.GenOpts).defaultImports()
-	if err != nil {
-		return GenApp{}, err
+	var (
+		baseImport     string
+		defaultImports map[string]string
+	)
+
+	if !a.GenOpts.skipImports {
+		// on non-go target, we skip this check on imports
+		var err error
+
+		baseImport, err = a.GenOpts.LanguageOpts.BaseImport(a.Target)
+		if err != nil {
+			return GenApp{}, errTarget(a.Target, err)
+		}
+
+		defaultImports, err = newImportsBuilder(a.GenOpts).defaultImports()
+		if err != nil {
+			return GenApp{}, err
+		}
+	} else {
+		defaultImports = map[string]string{}
 	}
 
 	imports := make(map[string]string, sensibleDefaultMapAlloc)
 	registerSerializerImports(imports, consumes)
 	registerSerializerImports(imports, produces)
-	alias := deconflictPkg(a.GenOpts.LanguageOpts.ManglePackageName(a.OperationsPackage, defaultOperationsTarget), renameAPIPackage)
+	alias := pkgnames.Deconflict(a.GenOpts.LanguageOpts.ManglePackageName(a.OperationsPackage, defaultOperationsTarget), pkgnames.RenameAPI)
 	if !a.GenOpts.IsClient { // we don't want to inject this import for clients
 		imports[alias] = path.Join(
 			baseImport,
@@ -305,7 +287,7 @@ func (a *appGenerator) makeCodegenApp() (GenApp, error) {
 
 	implAlias := ""
 	if a.GenOpts.ImplementationPackage != "" {
-		implAlias = deconflictPkg(a.GenOpts.LanguageOpts.ManglePackageName(a.GenOpts.ImplementationPackage, defaultImplementationTarget), renameImplementationPackage)
+		implAlias = pkgnames.Deconflict(a.GenOpts.LanguageOpts.ManglePackageName(a.GenOpts.ImplementationPackage, defaultImplementationTarget), pkgnames.RenameImplementation)
 		imports[implAlias] = a.GenOpts.ImplementationPackage
 	}
 
@@ -341,7 +323,7 @@ func (a *appGenerator) makeCodegenApp() (GenApp, error) {
 		}
 	}
 
-	if err = ensureDedupedImports(defaultImports, imports); err != nil {
+	if err := pkgnames.EnsureDedupedImports(defaultImports, imports); err != nil {
 		// guard against internal dev errors
 		return GenApp{}, err
 	}
@@ -361,7 +343,7 @@ func (a *appGenerator) makeCodegenApp() (GenApp, error) {
 
 		bldr := codeGenOpBuilder{
 			ModelsPackage:    a.ModelsPackage,
-			Principal:        principalAlias(a.GenOpts.Principal),
+			Principal:        pkgnames.PrincipalAlias(a.GenOpts.Principal),
 			Target:           a.Target,
 			DefaultImports:   defaultImports,
 			Imports:          imports,
@@ -431,9 +413,9 @@ func (a *appGenerator) makeCodegenApp() (GenApp, error) {
 			// check for possible conflicts that requires import aliasing
 			pth, aliasUsed := defaultImports[bldr.APIPackageAlias]
 			if (a.GenOpts.IsClient && bldr.APIPackageAlias == a.GenOpts.ClientPackage) || // we don't want import to shadow the current package
-				(a.GenOpts.IncludeCLi && bldr.APIPackageAlias == a.GenOpts.CliPackage) ||
+				(a.GenOpts.IncludeCLI && bldr.APIPackageAlias == a.GenOpts.CliPackage) ||
 				(aliasUsed && pth != importPath) { // was already imported with a different target
-				op.PackageAlias = renameOperationPackage(tags, bldr.APIPackageAlias)
+				op.PackageAlias = pkgnames.RenameOperation(tags, bldr.APIPackageAlias)
 				bldr.APIPackageAlias = op.PackageAlias
 			}
 			defaultImports[bldr.APIPackageAlias] = importPath
@@ -441,6 +423,7 @@ func (a *appGenerator) makeCodegenApp() (GenApp, error) {
 
 		genOps = append(genOps, op)
 	}
+	aliasTagPackages(genOps, defaultImports, imports)
 	sort.Sort(genOps)
 
 	opsGroupedByPackage := make(map[string]GenOperations, len(genOps))
@@ -474,9 +457,14 @@ func (a *appGenerator) makeCodegenApp() (GenApp, error) {
 			op.ExtraSchemas = uniqueExtraSchemas
 			vv = append(vv, op)
 
-			consumesInGroup = concatUnique(consumesInGroup, consumesIndex[op.Name])
-			producesInGroup = concatUnique(producesInGroup, producesIndex[op.Name])
+			consumesInGroup = append(consumesInGroup, consumesIndex[op.Name]...)
+			producesInGroup = append(producesInGroup, producesIndex[op.Name]...)
 		}
+		slices.Sort(consumesInGroup)
+		consumesInGroup = slices.Compact(consumesInGroup)
+		slices.Sort(producesInGroup)
+		producesInGroup = slices.Compact(producesInGroup)
+
 		var pkg string
 		if len(vv) > 0 {
 			pkg = vv[0].Package
@@ -501,8 +489,6 @@ func (a *appGenerator) makeCodegenApp() (GenApp, error) {
 		if a.GenOpts.IsClient {
 			// generating extra options to switch media type in client
 			if len(consumesInGroup) > 1 || len(producesInGroup) > 1 {
-				sort.Strings(producesInGroup)
-				sort.Strings(consumesInGroup)
 				options := &GenClientOptions{
 					ProducesMediaTypes: producesInGroup,
 					ConsumesMediaTypes: consumesInGroup,
@@ -518,11 +504,13 @@ func (a *appGenerator) makeCodegenApp() (GenApp, error) {
 
 	var collectedSchemes, extraSchemes []string
 	for _, op := range genOps {
-		collectedSchemes = concatUnique(collectedSchemes, op.Schemes)
-		extraSchemes = concatUnique(extraSchemes, op.ExtraSchemes)
+		collectedSchemes = append(collectedSchemes, op.Schemes...)
+		extraSchemes = append(extraSchemes, op.ExtraSchemes...)
 	}
-	sort.Strings(collectedSchemes)
-	sort.Strings(extraSchemes)
+	slices.Sort(collectedSchemes)
+	collectedSchemes = slices.Compact(collectedSchemes)
+	slices.Sort(extraSchemes)
+	extraSchemes = slices.Compact(extraSchemes)
 
 	host := "localhost"
 	if sw.Host != "" {
@@ -568,17 +556,17 @@ func (a *appGenerator) makeCodegenApp() (GenApp, error) {
 		DefaultImports:             defaultImports,
 		Imports:                    imports,
 		SecurityDefinitions:        security,
-		SecurityRequirements:       securityRequirements(a.SpecDoc.Spec().Security), // top level securityRequirements
+		SecurityRequirements:       specs.SecurityRequirements(a.SpecDoc.Spec().Security), // top level securityRequirements
 		Models:                     genModels,
 		Operations:                 genOps,
 		OperationGroups:            opGroups,
-		Principal:                  principalAlias(a.GenOpts.Principal),
+		Principal:                  pkgnames.PrincipalAlias(a.GenOpts.Principal),
 		SwaggerJSON:                generateReadableSpec(jsonb),
 		FlatSwaggerJSON:            generateReadableSpec(flatjsonb),
 		ExcludeSpec:                a.GenOpts.ExcludeSpec,
 		GenOpts:                    a.GenOpts,
 
-		PrincipalIsNullable: principalIsNullable(a.GenOpts.Principal, a.GenOpts.PrincipalCustomIface),
+		PrincipalIsNullable: pkgnames.PrincipalIsNullable(a.GenOpts.Principal, a.GenOpts.PrincipalCustomIface),
 	}, nil
 }
 

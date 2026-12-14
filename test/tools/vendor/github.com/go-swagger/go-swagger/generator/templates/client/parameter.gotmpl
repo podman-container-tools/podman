@@ -7,6 +7,9 @@
 package {{ .Package }}
 
 import (
+{{- template "importsStdlib" }}
+
+{{- template "importsOpenapi" }}
   "context"
   "fmt"
   "net/http"
@@ -374,38 +377,38 @@ func ({{ .ReceiverName }} *{{ pascalize .Name }}Params) WriteToRequest(r runtime
   {{- if and (not .IsBodyParam) (not .IsFileParam) .IsArray }}
 // bindParam{{ pascalize $.Name }} binds the parameter {{ escapeDoubleQuoted .Name }}.
 func ({{ .ReceiverName }} *{{ pascalize $.Name }}Params) bindParam{{ pascalize .Name }}(formats strfmt.Registry) []string {
-  {{ varname .Child.ValueExpression }}R := {{ if and (not .IsArray) (not .IsStream) (not .IsMap) (.IsNullable) }}*{{end}}{{ .ValueExpression }}
+  {{ .Child.ValueExpression }}R := {{ if and (not .IsArray) (not .IsStream) (not .IsMap) (.IsNullable) }}*{{end}}{{ .ValueExpression }}
 
   {{ template "sliceclientparambinder" . }}
 
-  return {{ varname .Child.ValueExpression }}S
+  return {{ .Child.ValueExpression }}S
 }
   {{- end }}
 {{- end }}
 {{- define "sliceclientparambinder" }}
  {{- if .IsArray }}
- var {{ varname .Child.ValueExpression }}C []string
- for _, {{ varname .Child.ValueExpression }}IR := range {{ varname .Child.ValueExpression }}R { // explode {{ .GoType }}
+ var {{ .Child.ValueExpression }}C []string
+ for _, {{ .Child.ValueExpression }}IR := range {{ .Child.ValueExpression }}R { // explode {{ .GoType }}
    {{ template "sliceclientparambinder" .Child }}
-   {{ varname .Child.ValueExpression }}C = append({{ varname .Child.ValueExpression }}C, {{ varname .Child.ValueExpression }}IV)
+   {{ .Child.ValueExpression }}C = append({{ .Child.ValueExpression }}C, {{ .Child.ValueExpression }}IV)
  }
 
  // {{ .Child.ItemsDepth }}CollectionFormat: {{ printf "%q" .CollectionFormat }}
- {{ varname .Child.ValueExpression }}S := stringutils.JoinByFormat({{ varname .Child.ValueExpression }}C, {{ printf "%q" .CollectionFormat }})
+ {{ .Child.ValueExpression }}S := stringutils.JoinByFormat({{ .Child.ValueExpression }}C, {{ printf "%q" .CollectionFormat }})
    {{- if .Child.Parent }}{{/* NOTE: we cannot expect a "multi" CollectionFormat within an inner array */}}
- {{ varname .Child.ValueExpression }}V := {{ varname .Child.ValueExpression }}S[0]
+ {{ .Child.ValueExpression }}V := {{ .Child.ValueExpression }}S[0]
    {{- end }}
 
  {{- else }}
-   {{ varname .ValueExpression }}IV :=
+   {{ .ValueExpression }}IV :=
    {{- if .IsCustomFormatter }}
-       {{- print " " }}{{ varname .ValueExpression }}IR.String()
+       {{- print " " }}{{ .ValueExpression }}IR.String()
    {{- else if eq .GoType "string" }}
-       {{- print " " }}{{ varname .ValueExpression }}IR
+       {{- print " " }}{{ .ValueExpression }}IR
    {{- else if .Formatter }}
-       {{- print " "}}{{ .Formatter }}({{ varname .ValueExpression }}IR)
+       {{- print " "}}{{ .Formatter }}({{ .ValueExpression }}IR)
    {{- else }}
-       {{- print " " }}fmt.Sprintf("%v", {{ varname .ValueExpression }}IR)
+       {{- print " " }}fmt.Sprintf("%v", {{ .ValueExpression }}IR)
    {{- end }} // {{ .GoType }} as string
  {{- end }}
 {{- end }}

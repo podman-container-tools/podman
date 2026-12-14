@@ -1,0 +1,6 @@
+{{ define "target" }}{{/* The folder where cliModelcli renders. */}}
+{{ joinFilePath .Target (toPackagePath .CliPackage) }}
+{{ end -}}
+{{ define "fileName" }}{{/* The written file name. */}}
+{{ (snakize (pascalize .Name)) }}_model.go
+{{ end -}}

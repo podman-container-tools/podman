@@ -1,0 +1,6 @@
+{{ define "target" }}{{/* The folder where serverBuilder renders. */}}
+{{ joinFilePath .Target (toPackagePath .ServerPackage) (toPackagePath .APIPackage) }}
+{{ end -}}
+{{ define "fileName" }}{{/* The written file name. */}}
+{{ snakize (pascalize .Name) }}_api.go
+{{ end -}}

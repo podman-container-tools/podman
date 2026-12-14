@@ -277,7 +277,7 @@ func ({{.ReceiverName}} *{{ pascalize .Name }}API) Validate() error {
   {{- end }}
   {{ range .SecurityDefinitions }}
   if {{.ReceiverName}}.{{ pascalize .ID }}Auth == nil {
-    unregistered = append(unregistered, "{{if .IsAPIKeyAuth }}{{ pascalize .Name }}{{ else }}{{ pascalize .ID }}{{ end }}Auth")
+    unregistered = append(unregistered, "{{ pascalize .ID }}Auth")
   }
   {{- end }}
   {{ range .Operations }}

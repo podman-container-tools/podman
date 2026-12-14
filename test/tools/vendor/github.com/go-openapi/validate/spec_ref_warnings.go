@@ -6,6 +6,7 @@ package validate
 import (
 	"net/url"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -93,8 +94,10 @@ func absoluteLocalRefPath(r spec.Ref, u *url.URL) (string, bool) {
 		// Remote (http/https) or protocol-relative //host/path: handled by Rule 2.
 		return "", false
 	case len(u.Scheme) == 1:
-		// Windows drive letter: reconstruct from the authored ref string.
-		return cleanRefPath(r.String()), true
+		// Windows drive letter: reconstruct from the authored ref string, without its fragment.
+		pth, _, _ := strings.Cut(r.String(), "#")
+
+		return cleanRefPath(pth), true
 	case !r.HasFullURL && r.HasFullFilePath:
 		return cleanRefPath(u.Path), true
 	default:
@@ -131,15 +134,26 @@ func (s *SpecValidator) localBaseDir() (string, bool) {
 	if u, err := url.Parse(specPath); err == nil && u.Scheme != "" {
 		switch {
 		case u.Scheme == "file":
-			specPath = u.Path
+			return path.Dir(cleanRefPath(u.Path)), true
 		case len(u.Scheme) == 1: // Windows drive letter, treat as local
-			// keep specPath as-is (authored path)
+			return path.Dir(cleanRefPath(specPath)), true
 		default: // http, https, ... : no local base
 			return "", false
 		}
 	}
 
+	// A relative spec path is relative to the working directory. Make it absolute, so that it
+	// compares with an absolute $ref.
+	if abs, err := filepath.Abs(specPath); err == nil {
+		specPath = abs
+	}
+
 	return path.Dir(cleanRefPath(specPath)), true
+}
+
+// isUNCFileURL reports whether r is a file:// URL with a remote host, such as file://host/share/x.
+func isUNCFileURL(r spec.Ref, u *url.URL) bool {
+	return r.HasFileScheme && u.Host != "" && !isDriveHost(u.Host)
 }
 
 // isBeneathBase reports whether the cleaned target path is located within baseDir, i.e. it does

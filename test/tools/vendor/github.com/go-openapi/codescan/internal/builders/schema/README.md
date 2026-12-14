@@ -1071,10 +1071,10 @@ three cases.
 ## <a id="method-mangler"></a>§method-mangler — interface-method JSON-name derivation
 
 Interface methods can't carry struct tags. To pick a JSON property
-name for a method, `Builder.methodMangler` (a
-`mangling.NameMangler` from `go-openapi/swag`) applies the
-acronym-aware lower-first transform: `CreatedAt → createdAt`,
-`ID → id`, `ExternalID → externalId`.
+name for a method, `Builder.methodMangler` (a `mangling.GoMangler`
+from `go-openapi/codegen/mangling`) applies the acronym-aware
+lower-first transform, `JSONName`:
+`CreatedAt → createdAt`, `ID → id`, `ExternalID → externalId`.
 
 ### Principled asymmetry vs the struct path
 
@@ -1119,6 +1119,13 @@ verbatim regardless (see below); the flag only changes the
 no-override fallback. The on/off contract is pinned by
 `testdata/enhancements/interface-no-mangle/` +
 `integration/coverage_skip_jsonify_interface_test.go`.
+
+`methodMangler` is the scan's shared mangler (`ScanCtx.Mangler`), so
+**`Options.TitleCaseCapsRuns`** applies here too: by default a word in
+upper case that is not a known initialism keeps its case (`GetACME` →
+`getACME`); with the option it is title-cased (`getAcme`). Pinned by
+`testdata/enhancements/caps-runs/` +
+`integration/coverage_caps_runs_test.go`.
 
 ### `swagger:name X` is verbatim
 

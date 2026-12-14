@@ -84,6 +84,7 @@ func (f *FlattenCmdOptions) SetFlattenOptions(dflt *analysis.FlattenOpts) (res *
 }
 
 type sharedCommand interface {
+	initOptions(opts ...generator.Option) *generator.GenOpts
 	apply(options *generator.GenOpts)
 	getConfigFile() string
 	generate(options *generator.GenOpts) error
@@ -157,33 +158,47 @@ func (s specOptions) apply(opts *generator.GenOpts) {
 //
 // They apply to every command that generates something out of a spec, whether it is go code or not.
 type outputOptions struct {
-	Target                flags.Filename `default:"./"                                                                                     description:"the base directory for generating the files" group:"shared"                 long:"target" short:"t"`
-	TemplateDir           flags.Filename `description:"alternative template override directory"                                            group:"shared"                                            long:"template-dir"            short:"T"`
-	ConfigFile            flags.Filename `description:"configuration file to use for overriding template options"                          group:"shared"                                            long:"config-file"             short:"C"`
-	AdditionalInitialisms []string       `description:"consecutive capitals that should be considered initialisms"                         group:"shared"                                            long:"additional-initialism"`
-	AllowTemplateOverride bool           `description:"allows overriding protected templates"                                              group:"shared"                                            long:"allow-template-override"`
-	DumpData              bool           `description:"when present dumps the json for the template generator instead of generating files" group:"shared"                                            long:"dump-data"`
-	EnsureTarget          bool           `description:"Create the target directory if it does not already exist"                           group:"shared"                                            long:"ensure-target"`
+	Target                flags.Filename `default:"./"                                                                                     description:"the base directory for generating the files"              group:"shared"                 long:"target"   short:"t"`
+	TemplateDir           flags.Filename `description:"alternative template override directory"                                            group:"shared"                                                         long:"template-dir"            short:"T"`
+	ConfigFile            flags.Filename `description:"configuration file to use for overriding template options"                          group:"shared"                                                         long:"config-file"             short:"C"`
+	AdditionalInitialisms []string       `description:"consecutive capitals that should be considered initialisms"                         group:"shared"                                                         long:"additional-initialism"`
+	AllowTemplateOverride bool           `description:"allows overriding protected templates (deprecated)"                                 group:"shared"                                                         long:"allow-template-override"`
+	DumpData              bool           `description:"when present dumps the json for the template generator instead of generating files" group:"shared"                                                         long:"dump-data"`
+	EnsureTarget          bool           `description:"Create the target directory if it does not already exist"                           group:"shared"                                                         long:"ensure-target"`
+	LegacyNaming          bool           `description:"name things as go-swagger did up to v0.36"                                          group:"shared"                                                         long:"legacy-naming"`
+	TitleCaseCapsRuns     bool           `description:"title-case upper-case words that are not known initialisms: AcmeType, not ACMEType" group:"shared"                                                         long:"title-case-caps-runs"`
+	WithSprig             bool           `description:"add the sprig functions to the templates"                                           group:"shared"                                                         long:"with-sprig"`
+	Parallel              int            `default:"1"                                                                                      description:"number of parallel generation routines (1 is sequential)" group:"shared"                 long:"parallel"`
 }
 
-func (o outputOptions) apply(opts *generator.GenOpts) {
+func (o *outputOptions) apply(opts *generator.GenOpts) {
+	if o.AllowTemplateOverride {
+		log.Printf("warning: deprecated option --allow-template-override is ignored")
+		o.AllowTemplateOverride = false
+	}
+
 	opts.Target = string(o.Target)
 	opts.TemplateDir = string(o.TemplateDir)
-	opts.AllowTemplateOverride = o.AllowTemplateOverride
 	opts.DumpData = o.DumpData
 	opts.WithExtraInitialisms = o.AdditionalInitialisms
 	opts.EnsureTarget = o.EnsureTarget
+	opts.LegacyNaming = o.LegacyNaming
+	opts.TitleCaseCapsRuns = o.TitleCaseCapsRuns
+	opts.WithSprig = o.WithSprig
+	opts.Parallel = o.Parallel
 }
 
 // goCodegenOptions only bear on the go code that is generated.
 //
 // Commands that do not produce go source, such as "generate markdown", do not expose them.
 type goCodegenOptions struct {
-	Template            string         `choice:"stratoscale"                                                                         description:"load contributed templates" group:"shared"               long:"template"`
-	CopyrightFile       flags.Filename `description:"copyright file used to add copyright header"                                    group:"shared"                           long:"copyright-file"        short:"r"`
-	StrictResponders    bool           `description:"Use strict type for the handler return value"                                   long:"strict-responders"`
-	ReturnErrors        bool           `description:"handlers explicitly return an error as the second value"                        group:"shared"                           long:"return-errors"         short:"e"`
-	WithCustomFormatter bool           `description:"use faster custom contributed go import processing instead of the standard one" group:"shared"                           long:"with-custom-formatter"`
+	Template            string         `choice:"stratoscale"                                                          description:"load contributed templates" group:"shared"               long:"template"`
+	CopyrightFile       flags.Filename `description:"copyright file used to add copyright header"                     group:"shared"                           long:"copyright-file"        short:"r"`
+	StrictResponders    bool           `description:"Use strict type for the handler return value"                    long:"strict-responders"`
+	ReturnErrors        bool           `description:"handlers explicitly return an error as the second value"         group:"shared"                           long:"return-errors"         short:"e"`
+	WithCustomFormatter bool           `description:"use faster custom contributed go import processing (deprecated)" group:"shared"                           long:"with-custom-formatter"`
+	InitModule          bool           `description:"write a go.mod in the target when it is in no module"            group:"shared"                           long:"init-module"`
+	ModulePath          string         `description:"module path for --init-module (default: target dir name)"        group:"shared"                           long:"module-path"`
 }
 
 func (g goCodegenOptions) apply(opts *generator.GenOpts) {
@@ -191,7 +206,12 @@ func (g goCodegenOptions) apply(opts *generator.GenOpts) {
 	opts.Copyright = string(g.CopyrightFile)
 	opts.StrictResponders = g.StrictResponders
 	opts.ReturnErrors = g.ReturnErrors
-	opts.WithCustomFormatter = g.WithCustomFormatter
+	opts.InitModule = g.InitModule || g.ModulePath != ""
+	opts.ModulePath = g.ModulePath
+
+	if g.WithCustomFormatter {
+		log.Printf("warning: deprecated option --with-custom-formatter is ignored")
+	}
 }
 
 // sharedOptions are the options common to all code generation commands.
@@ -202,7 +222,7 @@ type sharedOptions struct {
 	pluginOptions
 }
 
-func (s sharedOptions) apply(opts *generator.GenOpts) {
+func (s *sharedOptions) apply(opts *generator.GenOpts) {
 	s.specOptions.apply(opts)
 	s.outputOptions.apply(opts)
 	s.goCodegenOptions.apply(opts)
@@ -218,7 +238,7 @@ type markdownSharedOptions struct {
 	pluginOptions
 }
 
-func (s markdownSharedOptions) apply(opts *generator.GenOpts) {
+func (s *markdownSharedOptions) apply(opts *generator.GenOpts) {
 	s.specOptions.apply(opts)
 	s.outputOptions.apply(opts)
 	s.pluginOptions.apply(opts)
@@ -280,9 +300,8 @@ func createSwagger(s sharedCommand, args []string) error {
 		setDebug(cfg) // viper config Debug
 	}
 
-	// the config layout (if any) is applied as overrides when the generator
-	// finalizes the options in Prepare.
-	opts := generator.NewGenOpts(generator.WithViper(cfg))
+	// initialize option with the profile for that command
+	opts := s.initOptions(generator.WithViper(cfg))
 	s.apply(opts)
 
 	if err = specFromArgs(opts, args); err != nil {

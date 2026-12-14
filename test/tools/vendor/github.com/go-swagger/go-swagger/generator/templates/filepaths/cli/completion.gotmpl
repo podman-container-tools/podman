@@ -1,0 +1,6 @@
+{{ define "target" }}{{/* The folder where cliCompletion renders. */}}
+{{ joinFilePath .Target (toPackagePath .CliPackage) }}
+{{ end -}}
+{{ define "fileName" }}{{/* The written file name. */}}
+autocomplete.go
+{{ end -}}

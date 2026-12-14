@@ -9,21 +9,13 @@ package language
 import (
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
-	"golang.org/x/tools/imports"
-
-	"github.com/go-openapi/swag/mangling"
-
-	golangfuncs "github.com/go-swagger/go-swagger/generator/internal/funcmaps/golang"
+	"github.com/go-swagger/go-swagger/generator/internal/naming"
 )
 
-// DefaultIndent is the default tab width used for Go source formatting.
-const DefaultIndent = 2
-
-// FormatterFunc is a function that processes go code to reformat it, e.g. [golang.org/x/tools/imports.Process]).
-//
-// Formatting options allow for injecting a custom formatter for the generated code. See [WithCustomFormatter].
+// FormatterFunc formats generated go code. See [Options.SetFormatFunc].
 type FormatterFunc func(filename string, src []byte, opts ...FormatOption) ([]byte, error)
 
 // MangleFunc is a function that transforms a name string.
@@ -34,9 +26,12 @@ type FormatOption func(*FormatOpts)
 
 // FormatOpts holds options for code formatting.
 type FormatOpts struct {
-	imports.Options
-
+	// LocalPrefixes are import path prefixes, each grouped on its own between the standard library
+	// and the other imports, in the order given.
 	LocalPrefixes []string
+
+	// GoFumpt applies the gofumpt rules. See [ConfigureGoFumpt].
+	GoFumpt bool
 }
 
 // WithFormatLocalPrefixes adds local prefixes to group imports.
@@ -46,27 +41,22 @@ func WithFormatLocalPrefixes(prefixes ...string) FormatOption {
 	}
 }
 
-// WithFormatOnly tells the formatter to skip imports processing.
-func WithFormatOnly(enabled bool) FormatOption {
+// WithGoFumpt applies the gofumpt rules on top of gofmt.
+func WithGoFumpt(enabled bool) FormatOption {
 	return func(o *FormatOpts) {
-		o.FormatOnly = enabled
+		o.GoFumpt = enabled
 	}
 }
 
 // DefaultFormatOpts is the default set of formatting options.
 var DefaultFormatOpts = FormatOpts{
-	Options: imports.Options{
-		TabIndent: true,
-		TabWidth:  DefaultIndent,
-		Fragment:  true,
-		Comments:  true,
-	},
 	LocalPrefixes: []string{"github.com/go-openapi"},
 }
 
 // FormatOptsWithDefault applies the given options on top of [DefaultFormatOpts].
 func FormatOptsWithDefault(opts []FormatOption) FormatOpts {
 	o := DefaultFormatOpts
+	o.LocalPrefixes = slices.Clone(o.LocalPrefixes) // an option appending to it never writes to the default
 
 	for _, apply := range opts {
 		apply(&o)
@@ -77,19 +67,29 @@ func FormatOptsWithDefault(opts []FormatOption) FormatOpts {
 
 // Options describes a target language to the code generator.
 type Options struct {
-	ReservedWords        []string
-	BaseImportFunc       func(string) (string, error)   `json:"-"`
-	ImportsFunc          func(map[string]string) string `json:"-"`
-	ArrayInitializerFunc func(any) (string, error)      `json:"-"`
-	FormatOnly           bool
-	ExtraInitialisms     []string
-	Mangler              mangling.NameMangler
+	ReservedWords    []string
+	BaseImportFunc   func(string) (string, error) `json:"-"`
+	ExtraInitialisms []string
+	Mangler          naming.Mangler
 
 	reservedWordsSet map[string]struct{}
 	initialized      bool
 	formatFunc       FormatterFunc
 	fileNameFunc     MangleFunc // language specific source file naming rules
 	dirNameFunc      MangleFunc // language specific directory naming rules
+}
+
+// UseLegacyNaming names things as go-swagger did up to v0.36. See [naming.NewLegacy].
+func (l *Options) UseLegacyNaming() {
+	l.Mangler = naming.NewLegacy(l.ExtraInitialisms...)
+}
+
+// UseTitleCasedNaming title-cases a word written in upper case that is not a known initialism: "ACMEChallengeType"
+// gives "AcmeChallengeType". See [naming.NewTitleCased].
+//
+// [Options.UseLegacyNaming] replaces the mangler this sets.
+func (l *Options) UseTitleCasedNaming() {
+	l.Mangler = naming.NewTitleCased(l.ExtraInitialisms...)
 }
 
 // SetFormatFunc sets the formatting function for this language.
@@ -103,10 +103,7 @@ func (l *Options) Init() {
 		return
 	}
 
-	l.Mangler = mangling.NewNameMangler(
-		mangling.WithGoNamePrefixFunc(golangfuncs.PrefixForName),
-		mangling.WithAdditionalInitialisms(l.ExtraInitialisms...),
-	)
+	l.Mangler = naming.New(l.ExtraInitialisms...)
 
 	l.initialized = true
 	l.reservedWordsSet = make(map[string]struct{})
@@ -118,7 +115,7 @@ func (l *Options) Init() {
 
 // MangleName makes sure a reserved word gets a safe name.
 func (l *Options) MangleName(name, suffix string) string {
-	if _, ok := l.reservedWordsSet[l.Mangler.ToFileName(name)]; !ok {
+	if _, ok := l.reservedWordsSet[l.Mangler.FileName(name)]; !ok {
 		return name
 	}
 
@@ -127,7 +124,7 @@ func (l *Options) MangleName(name, suffix string) string {
 
 // MangleVarName makes sure a reserved word gets a safe name.
 func (l *Options) MangleVarName(name string) string {
-	nm := l.Mangler.ToVarName(name)
+	nm := l.Mangler.VarName(name)
 	if _, ok := l.reservedWordsSet[nm]; !ok {
 		return nm
 	}
@@ -141,7 +138,7 @@ func (l *Options) MangleFileName(name string) string {
 		return l.fileNameFunc(name)
 	}
 
-	return l.Mangler.ToFileName(name)
+	return l.Mangler.FileName(name)
 }
 
 // ManglePackageName makes sure a package gets a safe name.
@@ -155,7 +152,7 @@ func (l *Options) ManglePackageName(name, suffix string) string {
 	}
 	pth := filepath.ToSlash(filepath.Clean(name)) // preserve path
 	pkg := importAlias(pth)                       // drop path
-	return l.MangleName(l.Mangler.ToFileName(golangfuncs.PrefixForName(pkg)+pkg), suffix)
+	return l.MangleName(l.Mangler.PackageName(pkg), suffix)
 }
 
 // ManglePackagePath makes sure a full package path gets a safe name.
@@ -179,24 +176,6 @@ func (l *Options) FormatContent(name string, content []byte, opts ...FormatOptio
 
 	// unformatted content
 	return content, nil
-}
-
-// Imports generates the code to import some external packages, possibly aliased.
-func (l *Options) Imports(imports map[string]string) string {
-	if l.ImportsFunc != nil {
-		return l.ImportsFunc(imports)
-	}
-
-	return ""
-}
-
-// ArrayInitializer builds a literal array.
-func (l *Options) ArrayInitializer(data any) (string, error) {
-	if l.ArrayInitializerFunc != nil {
-		return l.ArrayInitializerFunc(data)
-	}
-
-	return "", nil
 }
 
 // BaseImport figures out the base path to generate import statements.

@@ -1,0 +1,6 @@
+{{ define "target" }}{{/* The folder where model renders. */}}
+{{ joinFilePath .Target (toPackagePath .ModelPackage) }}
+{{ end -}}
+{{ define "fileName" }}{{/* The written file name. */}}
+{{ (snakize (pascalize .Name)) }}.go
+{{ end -}}

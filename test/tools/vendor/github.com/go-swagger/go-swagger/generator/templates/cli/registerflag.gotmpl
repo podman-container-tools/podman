@@ -35,10 +35,8 @@
 {{ if .Enum }}
 if err := cmd.RegisterFlagCompletionFunc({{ flagNameVar .Name }},
     func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-        var res []string
-        if err := json.Unmarshal([]byte(`{{ escapeBackticks (json .Enum) }}`), &res); err != nil {
-            panic(err)
-        }
+        {{- /* the values are rendered as strings here: a non-string enum does not decode into []string */}}
+        res := []string{ {{ range .Enum }}{{ printf "%v" . | printf "%q" }}, {{ end }} }
 		return res, cobra.ShellCompDirectiveDefault
 	}); err != nil{
     return err
