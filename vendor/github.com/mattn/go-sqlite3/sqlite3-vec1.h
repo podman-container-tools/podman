@@ -1,5 +1,5 @@
-/* Imported from sqlite/ext/vec1/vec1.c (SQLite 3.55.0).
-** Do not edit; included by sqlite3_opt_vec1_*.c. */
+/* Imported from sqlite/ext/vec1/vec1.c (SQLite trunk check-in 06da2ebb786d787d,
+** 3.55.0 plus upstream fixes). Do not edit; included by sqlite3_opt_vec1_*.c. */
 /*
 ** 2026-02-04
 **
@@ -1894,13 +1894,13 @@ static int vec1JobQueueFinishJobs(Vec1JobQueue *pQueue, int rcin){
   return rcin;
 }
 static void vec1JobQueueFree(Vec1JobQueue *pQueue){}
-static Vec1JobQueue *vec1JobQueueNew(int a){ return 0; }
 static int vec1JobQueueAddJob(
   Vec1JobQueue *pQueue,
   void (*xWork)(void *pCtx),
   int (*xFinish)(void *pCtx, int),
   void *pCtx
 ){
+  (void)pQueue;
   xWork(pCtx);
   return xFinish ? xFinish(pCtx, SQLITE_OK) : SQLITE_OK;
 }
@@ -2233,7 +2233,11 @@ static int vec1KMeansInitOne(
   float *aOut,                    /* Array to populate with centroids */
   u32 *aHist                      /* Array to populate with histogram */
 ){
+#if VEC1_THREADS
   const int nJob = (pQueue ? pQueue->nWorker + 1 : 1);
+#else
+  const int nJob = 1;
+#endif
   const int nElem = pVec->nElem;
   const int nVByte = nElem * sizeof_f32;
 
@@ -7330,7 +7334,7 @@ static int vec1ReadMeta(
     if( SQLITE_ROW==sqlite3_step(pStmt) ){
       int nByte = sqlite3_column_bytes(pStmt, 0);
       rc = vec1BufferGrow(pBuf, nByte + VEC1_META_PADDING);
-      if( rc==SQLITE_OK ){
+      if( rc==SQLITE_OK && nByte>0 ){
         const u8 *a = sqlite3_column_blob(pStmt, 0);
         memcpy(pBuf->a, a, nByte);
         memset(&pBuf->a[nByte], 0, VEC1_META_PADDING);
@@ -9198,6 +9202,13 @@ static int vec1SetupKANNQuery(
     }
   }
 
+  /* If the user has requested {K:0,streaming:1}, change K to 1. It makes
+  ** no difference to the user and eliminates a special case for the query
+  ** code.  */
+  if( rc==SQLITE_OK && p->bStreaming && p->K==0 ){
+    p->K = 1;
+  }
+
   /* If an error occurred, free any dynamic allocations and zero the output
   ** structure before returning. Otherwise, sort the aFilter[] array by
   ** iMeta value. */
@@ -9294,7 +9305,7 @@ static int vec1QueryToSql(Vec1Csr *pCsr){
         zDistance, iNextVar,
         pTab->zDb, pTab->zName, 
         zWhere ? " WHERE " : "", zWhere,
-        pQuery->K
+        (pQuery->bStreaming ? (i64)-1 : pQuery->K)
     );
   }
   if( rc==SQLITE_OK ){
@@ -9385,10 +9396,14 @@ static int vec1FindByRowid(
   Vec1Buffer buf = {0, 0, 0};
   sqlite3_stmt *pSearch = 0;      /* For looping through index entries */
   sqlite3_blob *pBlob = 0;
+  const int nBld = (pTab->mod.hdr.nBucket ? pTab->mod.hdr.nBucket : 1);
 
   assert( (pTab->mod.hdr.flags & VEC1_MODEL_INDEX) );
 
   memset(pOut, 0, sizeof(*pOut));
+  if( iBucket<0 || iBucket>=nBld ){
+    return VEC1_CORRUPT;
+  }
 
   /* Check to see if the index entry for this vector is currently 
   ** in main memory. */
@@ -10105,7 +10120,9 @@ static int vec1ListBuilderFlush(Vec1ListBuilder *p){
       vec1PutU32(&aBlob[4], nEntry);
       vec1PutU32(&aBlob[8], p->nTombstone);
       memcpy(&aBlob[VEC1_LIST_SZHDR], p->bufRowid.a, p->bufRowid.n);
-      memcpy(&aBlob[VEC1_LIST_SZHDR+p->bufRowid.n], p->bufData.a, p->bufData.n);
+      if( p->bufData.n>0 ){
+        memcpy(&aBlob[VEC1_LIST_SZHDR+p->bufRowid.n], p->bufData.a, p->bufData.n);
+      }
 
       if( p->iId>0 ){
         /* If there is an existing entry, remove it */
@@ -10414,8 +10431,10 @@ static int vec1ListBuilderAdd(
 
     /* Write the vector or PQ data */
     if( p->eBlocked==VEC1_BLOCKED_NONE ){
-      memcpy(&p->bufData.a[p->bufData.n], aPQ, p->nVectorSize);
-      p->bufData.n += p->nVectorSize;
+      if( p->nVectorSize>0 ){
+        memcpy(&p->bufData.a[p->bufData.n], aPQ, p->nVectorSize);
+        p->bufData.n += p->nVectorSize;
+      }
     }else{
       const int iEntry = (p->bufRowid.n / p->szRowid);
       const int iBlkOff = (iEntry / VEC1_PQ_BLOCKSIZE) * vs * VEC1_PQ_BLOCKSIZE;
@@ -10662,11 +10681,15 @@ static int vec1AppendMetaValue(
     case SQLITE_TEXT: {
       const char *z = (const char*)sqlite3_value_text(pVal);
       int n = sqlite3_value_bytes(pVal);
-      rc = vec1BufferGrow(pBuf, n+5);
-      if( rc==SQLITE_OK ){
-        pBuf->n += vec1PutVarint(&pBuf->a[pBuf->n], (n*2 + 5));
-        memcpy(&pBuf->a[pBuf->n], z, n);
-        pBuf->n += n;
+      if( z==0 ){
+        rc = SQLITE_NOMEM;
+      }else{
+        rc = vec1BufferGrow(pBuf, n+5);
+        if( rc==SQLITE_OK ){
+          pBuf->n += vec1PutVarint(&pBuf->a[pBuf->n], (n*2 + 5));
+          memcpy(&pBuf->a[pBuf->n], z, n);
+          pBuf->n += n;
+        }
       }
       break;
     }
@@ -11235,7 +11258,6 @@ static int vec1RebuildIndex(Vec1Tab *pTab, int nThread){
 
   if( rc!=SQLITE_OK || (pTab->mod.hdr.flags & VEC1_MODEL_INDEX)==0 ) return rc;
 
-
   /* Allocate a writer object. Create transposed centroids if required. */
   rc = vec1WriterAlloc(pTab, 1, &p);
   if( rc==SQLITE_OK ){
@@ -11565,7 +11587,15 @@ static int vec1FilterMethod(
     }
 
     if( rc==SQLITE_OK ){
-      if( (pTab->mod.hdr.flags & VEC1_MODEL_INDEX)==0 ){
+      if( (pTab->mod.hdr.flags & VEC1_MODEL_INDEX)==0 
+       || pTab->cfg.nElem==0 || pQuery->K==0
+      ){
+        /* If there is no index in %_idx, or if the table does not yet have
+        ** a vector size (and so must be completely empty), just do a regular
+        ** SQL scan of the %_base table. Do this for K=0 queries as well,
+        ** so that the ANN query code does not have to deal with the special
+        ** case.  */
+        assert( pQuery->K>0 || pQuery->bStreaming==0 );
         rc = vec1QueryToSql(pCsr);
         assert( pCsr->pQuery==0 );
         assert( pCsr->bSqlNNQuery );
