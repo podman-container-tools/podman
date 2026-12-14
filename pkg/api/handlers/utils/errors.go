@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	log "github.com/sirupsen/logrus"
+	secretsDefine "go.podman.io/common/pkg/secrets/define"
 	"go.podman.io/podman/v6/libpod/define"
 	"go.podman.io/podman/v6/pkg/errorhandling"
 	"go.podman.io/storage"
@@ -138,4 +139,16 @@ func ProcessBuildError(w http.ResponseWriter, err error) {
 		return
 	}
 	InternalServerError(w, err)
+}
+
+// SecretCreateError writes the error response for a failed secret create.
+func SecretCreateError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, secretsDefine.ErrSecretExists):
+		Error(w, http.StatusConflict, err)
+	case errors.Is(err, secretsDefine.ErrInvalidArg):
+		Error(w, http.StatusBadRequest, err)
+	default:
+		InternalServerError(w, err)
+	}
 }

@@ -30,26 +30,8 @@ var errInvalidPath = errors.New("invalid secrets path")
 // ErrNoSuchSecret indicates that the secret does not exist.
 var ErrNoSuchSecret = define.ErrNoSuchSecret
 
-// errSecretNameInUse indicates that the secret name is already in use.
-var errSecretNameInUse = errors.New("secret name in use")
-
-// errInvalidSecretName indicates that the secret name is invalid.
-var errInvalidSecretName = errors.New("invalid secret name")
-
-// errInvalidDriver indicates that the driver type is invalid.
-var errInvalidDriver = errors.New("invalid driver")
-
-// errInvalidDriverOpt indicates that a driver option is invalid.
-var errInvalidDriverOpt = errors.New("invalid driver option")
-
 // errAmbiguous indicates that a secret is ambiguous.
 var errAmbiguous = errors.New("secret is ambiguous")
-
-// errDataSize indicates that the secret data is too large or too small.
-var errDataSize = errors.New("secret data must be larger than 0 and less than 512000 bytes")
-
-// errIgnoreIfExistsAndReplace indicates that ignoreIfExists and replace cannot be used together.
-var errIgnoreIfExistsAndReplace = errors.New("ignoreIfExists and replace cannot be used together")
 
 // secretsFile is the name of the file that the secrets database will be stored in.
 var secretsFile = "secrets.json"
@@ -157,6 +139,9 @@ func (s *SecretsManager) newID() (string, error) {
 // Store takes a name, creates a secret and stores the secret metadata and the secret payload.
 // It returns a generated ID that is associated with the secret.
 // The max size for secret data is 512kB.
+// If the input is invalid (name, data size, driver or driver options), the
+// error wraps define.ErrInvalidArg. If a secret with that name already exists
+// and neither Replace nor IgnoreIfExists is set, it wraps define.ErrSecretExists.
 func (s *SecretsManager) Store(name string, data []byte, driverType string, options StoreOptions) (string, error) {
 	err := validateSecretName(name)
 	if err != nil {
@@ -164,11 +149,11 @@ func (s *SecretsManager) Store(name string, data []byte, driverType string, opti
 	}
 
 	if len(data) == 0 || len(data) >= maxSecretSize {
-		return "", errDataSize
+		return "", fmt.Errorf("secret data must be larger than 0 and less than %d bytes: %w", maxSecretSize, define.ErrInvalidArg)
 	}
 
 	if options.IgnoreIfExists && options.Replace {
-		return "", errIgnoreIfExistsAndReplace
+		return "", fmt.Errorf("ignoreIfExists and replace cannot be used together: %w", define.ErrInvalidArg)
 	}
 
 	var secr *Secret
@@ -182,7 +167,7 @@ func (s *SecretsManager) Store(name string, data []byte, driverType string, opti
 
 	if exist {
 		if !options.Replace && !options.IgnoreIfExists {
-			return "", fmt.Errorf("%s: %w", name, errSecretNameInUse)
+			return "", fmt.Errorf("%s: %w", name, define.ErrSecretExists)
 		}
 		secr, err = s.lookupSecret(name)
 		if err != nil {
@@ -327,7 +312,7 @@ func (s *SecretsManager) LookupSecretData(nameOrID string) (*Secret, []byte, err
 // validateSecretName checks if the secret name is valid.
 func validateSecretName(name string) error {
 	if len(name) == 0 || len(name) > 253 || strings.ContainsAny(name, ",/=\000") {
-		return fmt.Errorf("secret name %q can not include '=', '/', ',', or the '\\0' (NULL) and be between 1 and 253 characters: %w", name, errInvalidSecretName)
+		return fmt.Errorf("secret name %q can not include '=', '/', ',', or the '\\0' (NULL) and be between 1 and 253 characters: %w", name, define.ErrInvalidArg)
 	}
 	return nil
 }
@@ -339,11 +324,11 @@ func getDriver(name string, opts map[string]string) (SecretsDriver, error) {
 		if path, ok := opts["path"]; ok {
 			return filedriver.NewDriver(path)
 		}
-		return nil, fmt.Errorf("need path for filedriver: %w", errInvalidDriverOpt)
+		return nil, fmt.Errorf("need path for filedriver: %w", define.ErrInvalidArg)
 	case "pass":
 		return passdriver.NewDriver(opts)
 	case "shell":
 		return shelldriver.NewDriver(opts)
 	}
-	return nil, errInvalidDriver
+	return nil, fmt.Errorf("invalid driver %q: %w", name, define.ErrInvalidArg)
 }
