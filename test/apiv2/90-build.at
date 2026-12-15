@@ -27,6 +27,22 @@ labels=$(jq -nr '{h:"8",g:"7",f:"6",e:"5",d:"4",c:"3",b:"2",a:"1"} | @uri')
 t POST "/build?dockerfile=containerfile&t=labelorder&labels=$labels" $CONTAINERFILE_TAR 200
 t GET images/labelorder/history 200 \
   '.[0].CreatedBy~.*LABEL "a"="1" "b"="2" "c"="3" "d"="4" "e"="5" "f"="6" "g"="7" "h"="8"$'
+
+# Both Docker's repeated parameters and a single JSON array must reach /etc/hosts.
+cat > "$TMPD/containerfile" << EOF
+FROM $IMAGE
+RUN grep -Eq '^192[.]0[.]2[.]1[[:space:]]+db$' /etc/hosts && grep -Eq '^192[.]0[.]2[.]2[[:space:]]+web$' /etc/hosts
+EOF
+tar --format=posix -C "$TMPD" -cf "$CONTAINERFILE_TAR" containerfile
+
+t POST "/build?dockerfile=containerfile&nocache=1&extrahosts=db:192.0.2.1&extrahosts=web:192.0.2.2" "$CONTAINERFILE_TAR" 200 \
+  '.aux|select(has("ID")).ID~^sha256:[0-9a-f]\{64\}$'
+hosts=$(jq -nr '["db:192.0.2.1","web:192.0.2.2"] | @uri')
+t POST "/build?dockerfile=containerfile&nocache=1&extrahosts=$hosts" "$CONTAINERFILE_TAR" 200 \
+  '.aux|select(has("ID")).ID~^sha256:[0-9a-f]\{64\}$'
+
+hosts=$(jq -nr '["db:192.0.2.1","web:bad-ip"] | @uri')
+t POST "/build?dockerfile=containerfile&extrahosts=$hosts" "$CONTAINERFILE_TAR" 400
 cleanBuildTest
 
 # --- /libpod/local/build tests

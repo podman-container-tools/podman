@@ -582,8 +582,10 @@ func (s *APIServer) registerImagesHandlers(r *mux.Router) error {
 	//    type: string
 	//    default:
 	//    description: |
-	//      TBD Extra hosts to add to /etc/hosts
-	//      (As of version 1.xx)
+	//      Extra hosts to add to /etc/hosts during the build. Repeat this parameter
+	//      for each `host:ip` entry or pass a single JSON array of entries.
+	//      Use an IPv4 or IPv6 address or `host-gateway`. Entries cannot contain
+	//      control characters. Plain `host:ip` entries also cannot contain whitespace.
 	//  - in: query
 	//    name: nohosts
 	//    type: boolean
@@ -1778,8 +1780,8 @@ func (s *APIServer) registerImagesHandlers(r *mux.Router) error {
 	//    type: string
 	//    default:
 	//    description: |
-	//      TBD Extra hosts to add to /etc/hosts
-	//      (As of version 1.xx)
+	//      Extra hosts to add to /etc/hosts during the build. Pass a single JSON array
+	//      of `host:ip` entries.
 	//  - in: query
 	//    name: nohosts
 	//    type: boolean
@@ -2145,8 +2147,8 @@ func (s *APIServer) registerImagesHandlers(r *mux.Router) error {
 	//    type: string
 	//    default:
 	//    description: |
-	//      TBD Extra hosts to add to /etc/hosts
-	//      (As of version 1.xx)
+	//      Extra hosts to add to /etc/hosts during the build. Pass a single JSON array
+	//      of `host:ip` entries.
 	//  - in: query
 	//    name: nohosts
 	//    type: boolean
