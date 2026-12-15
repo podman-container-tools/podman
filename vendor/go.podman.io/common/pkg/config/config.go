@@ -184,6 +184,14 @@ type ContainersConfig struct {
 	// Containers logs default to truncated container ID as a tag.
 	LogTag string `toml:"log_tag,omitempty"`
 
+	// SyslogAddress is the default address for the syslog log driver.
+	// Empty leaves the driver default unchanged.
+	SyslogAddress string `toml:"syslog_address,omitempty"`
+
+	// SyslogFacility is the default facility for the syslog log driver.
+	// Empty leaves the driver default unchanged.
+	SyslogFacility string `toml:"syslog_facility,omitempty"`
+
 	// Mount to add to all containers
 	Mounts configfile.Slice `toml:"mounts,omitempty"`
 

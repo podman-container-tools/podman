@@ -4,8 +4,10 @@ package integration
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -726,7 +728,162 @@ var _ = Describe("Podman logs", func() {
 			g.Expect(output[1]).To(MatchRegexp(`\x1b\[3[0-9a-z ]+\x1b\[0m`))
 		}).Should(Succeed())
 	})
+
+	It("podman create persists normalized syslog options", func() {
+		SkipIfConmonMajorLessThan(3)
+		ctrName := "syslogopts"
+		session := podmanTest.Podman([]string{
+			"create", "--name", ctrName, "--log-driver", "syslog",
+			"--log-opt", "Syslog-Future-Option=example",
+			"--log-opt", "SYSLOG-ADDRESS=",
+			ALPINE,
+		})
+		session.WaitWithDefaultTimeout()
+		Expect(session).To(ExitCleanly())
+
+		inspect := podmanTest.Podman([]string{"inspect", "--format", "{{json .HostConfig.LogConfig.Config}}", ctrName})
+		inspect.WaitWithDefaultTimeout()
+		Expect(inspect).To(ExitCleanly())
+		Expect(inspect.OutputToString()).To(ContainSubstring(`"syslog-future-option":"example"`))
+		Expect(inspect.OutputToString()).To(ContainSubstring(`"syslog-address":""`))
+	})
+
+	It("podman logs with log-driver=syslog errors", func() {
+		SkipIfConmonMajorLessThan(3)
+		ctrName := "syslogctr"
+		logc := podmanTest.Podman([]string{"run", "--name", ctrName, "--log-driver", "syslog", "--log-opt", "syslog-facility=local0", "--log-opt", "tag=harbor", ALPINE, "echo", "podman"})
+		logc.WaitWithDefaultTimeout()
+		Expect(logc).To(ExitCleanly())
+		Expect(logc.OutputToString()).To(Equal("podman"))
+
+		inspect := podmanTest.Podman([]string{"inspect", "--format", "{{.HostConfig.LogConfig.Type}} {{index .HostConfig.LogConfig.Config \"syslog-facility\"}} {{.HostConfig.LogConfig.Tag}}", ctrName})
+		inspect.WaitWithDefaultTimeout()
+		Expect(inspect).To(ExitCleanly())
+		Expect(inspect.OutputToString()).To(Equal("syslog local0 harbor"))
+
+		logs := podmanTest.Podman([]string{"logs", ctrName})
+		logs.WaitWithDefaultTimeout()
+		Expect(logs).To(ExitWithError(125, "this container is using the 'syslog' log driver, cannot read logs: output was forwarded to syslog and is not stored locally"))
+	})
+
+	It("podman create uses syslog defaults from containers.conf", func() {
+		SkipIfConmonMajorLessThan(3)
+		useContainersConfOverride(`
+[containers]
+log_driver = "syslog"
+log_tag = "{{.Name}}"
+syslog_address = "udp://127.0.0.1:514"
+syslog_facility = "local0"
+`)
+		ctrName := "syslogconf"
+		session := podmanTest.Podman([]string{"create", "--name", ctrName, ALPINE})
+		session.WaitWithDefaultTimeout()
+		Expect(session).To(ExitCleanly())
+
+		inspect := podmanTest.Podman([]string{"inspect", "--format", `{{.HostConfig.LogConfig.Type}} {{index .HostConfig.LogConfig.Config "syslog-address"}} {{index .HostConfig.LogConfig.Config "syslog-facility"}} {{.HostConfig.LogConfig.Tag}}`, ctrName})
+		inspect.WaitWithDefaultTimeout()
+		Expect(inspect).To(ExitCleanly())
+		Expect(inspect.OutputToString()).To(Equal("syslog udp://127.0.0.1:514 local0 {{.Name}}"))
+	})
+
+	It("podman --log-opt overrides a containers.conf syslog default", func() {
+		SkipIfConmonMajorLessThan(3)
+		useContainersConfOverride(`
+[containers]
+log_driver = "syslog"
+log_tag = "{{.Name}}"
+syslog_address = "udp://127.0.0.1:514"
+syslog_facility = "local0"
+`)
+		ctrName := "syslogoverride"
+		session := podmanTest.Podman([]string{"create", "--name", ctrName, "--log-opt", "syslog-facility=local1", ALPINE})
+		session.WaitWithDefaultTimeout()
+		Expect(session).To(ExitCleanly())
+
+		inspect := podmanTest.Podman([]string{"inspect", "--format", `{{.HostConfig.LogConfig.Type}} {{index .HostConfig.LogConfig.Config "syslog-address"}} {{index .HostConfig.LogConfig.Config "syslog-facility"}} {{.HostConfig.LogConfig.Tag}}`, ctrName})
+		inspect.WaitWithDefaultTimeout()
+		Expect(inspect).To(ExitCleanly())
+		Expect(inspect.OutputToString()).To(Equal("syslog udp://127.0.0.1:514 local1 {{.Name}}"))
+	})
+
+	It("podman --log-driver journald does not apply containers.conf syslog defaults", func() {
+		SkipIfJournaldUnavailable()
+		useContainersConfOverride(`
+[containers]
+log_driver = "syslog"
+log_tag = "{{.Name}}"
+syslog_address = "udp://127.0.0.1:514"
+syslog_facility = "local0"
+`)
+		ctrName := "syslogjournald"
+		session := podmanTest.Podman([]string{"create", "--name", ctrName, "--log-driver", "journald", ALPINE})
+		session.WaitWithDefaultTimeout()
+		Expect(session).To(ExitCleanly())
+
+		inspect := podmanTest.Podman([]string{"inspect", "--format", "{{json .HostConfig.LogConfig}}", ctrName})
+		inspect.WaitWithDefaultTimeout()
+		Expect(inspect).To(ExitCleanly())
+		Expect(inspect.OutputToString()).To(ContainSubstring(`"Type":"journald"`))
+		Expect(inspect.OutputToString()).To(ContainSubstring(`"Tag":"{{.Name}}"`))
+		Expect(inspect.OutputToString()).ToNot(ContainSubstring("syslog-address"))
+		Expect(inspect.OutputToString()).ToNot(ContainSubstring("syslog-facility"))
+	})
+
+	It("podman syslog without containers.conf address or facility leaves them unset", func() {
+		SkipIfConmonMajorLessThan(3)
+		useContainersConfOverride(`
+[containers]
+log_driver = "syslog"
+log_tag = "{{.Name}}"
+`)
+		ctrName := "syslogempty"
+		session := podmanTest.Podman([]string{"create", "--name", ctrName, ALPINE})
+		session.WaitWithDefaultTimeout()
+		Expect(session).To(ExitCleanly())
+
+		inspect := podmanTest.Podman([]string{"inspect", "--format", "{{json .HostConfig.LogConfig}}", ctrName})
+		inspect.WaitWithDefaultTimeout()
+		Expect(inspect).To(ExitCleanly())
+		Expect(inspect.OutputToString()).To(ContainSubstring(`"Type":"syslog"`))
+		Expect(inspect.OutputToString()).To(ContainSubstring(`"Tag":"{{.Name}}"`))
+		Expect(inspect.OutputToString()).ToNot(ContainSubstring("syslog-address"))
+		Expect(inspect.OutputToString()).ToNot(ContainSubstring("syslog-facility"))
+	})
+
+	It("podman delivers syslog output to the containers.conf address", func() {
+		SkipIfConmonMajorLessThan(3)
+		conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
+		Expect(err).ToNot(HaveOccurred())
+		defer conn.Close()
+
+		useContainersConfOverride(fmt.Sprintf(`
+[containers]
+log_driver = "syslog"
+syslog_address = "udp://127.0.0.1:%d"
+`, conn.LocalAddr().(*net.UDPAddr).Port))
+
+		const marker = "syslog-conf-delivery"
+		session := podmanTest.Podman([]string{"run", "--rm", ALPINE, "echo", marker})
+		session.WaitWithDefaultTimeout()
+		Expect(session).To(ExitCleanly())
+
+		Expect(conn.SetReadDeadline(time.Now().Add(5 * time.Second))).To(Succeed())
+		buf := make([]byte, 4096)
+		n, err := conn.Read(buf)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(string(buf[:n])).To(ContainSubstring(marker))
+	})
 })
+
+func useContainersConfOverride(content string) {
+	GinkgoHelper()
+	conffile := filepath.Join(podmanTest.TempDir, "containers-override.conf")
+	Expect(os.WriteFile(conffile, []byte(content), 0o644)).To(Succeed())
+	GinkgoT().Setenv("CONTAINERS_CONF_OVERRIDE", conffile)
+	if IsRemote() {
+		podmanTest.RestartRemoteService()
+	}
+}
 
 func setLangEnv(lang string) func() {
 	oldLang, okLang := os.LookupEnv("LANG")

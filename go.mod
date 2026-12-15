@@ -192,3 +192,7 @@ require (
 	gopkg.in/tomb.v1 v1.0.0-20141024135613-dd632973f1e7 // indirect
 	tags.cncf.io/container-device-interface/specs-go v1.1.1 // indirect
 )
+
+// Syslog containers.conf fields from https://github.com/podman-container-tools/container-libs/pull/1421
+// until that change is in the container-libs commit required above.
+replace go.podman.io/common => github.com/jankaluza/container-libs/common v0.0.0-20261209064353-3131f8cc5f3b
