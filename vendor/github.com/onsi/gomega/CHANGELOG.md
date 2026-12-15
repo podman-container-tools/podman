@@ -6,6 +6,12 @@
 
 ### Maintenance
 
+## 1.45.1
+
+### Maintenance
+- The minimum supported Go is now 1.26.7, as ginkgo/v2 v2.37.0 requires it [779a21f]
+- Update dependencies, notably ginkgo/v2 v2.37.0 and golang.org/x/net v0.65.0 [779a21f]
+
 ## 1.45.0
 
 ### Features
