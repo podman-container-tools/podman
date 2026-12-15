@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"encoding/json"
 	"os/exec"
 	"os/user"
 	"strings"
@@ -14,6 +15,22 @@ import (
 	. "github.com/onsi/gomega"
 	. "go.podman.io/podman/v6/test/utils"
 )
+
+type hypervPrepStatus struct {
+	Status                     string `json:"status"`
+	RegistryEntries            []any  `json:"registryEntries"`
+	HasRequiredRegistryEntries bool   `json:"hasRequiredRegistryEntries"`
+	IsGroupMember              bool   `json:"isGroupMember"`
+	IsGroupMembershipActive    bool   `json:"isGroupMembershipActive"`
+}
+
+func getHypervPrepStatus() hypervPrepStatus {
+	GinkgoHelper()
+	session := podmanTest.PodmanExitCleanly("system", "hyperv-prep", "--status", "--format=json")
+	var status hypervPrepStatus
+	Expect(json.Unmarshal(session.Out.Contents(), &status)).To(Succeed())
+	return status
+}
 
 var _ = Describe("podman system hyperv-prep", func() {
 	It("rejects incompatible flags together", func() {
@@ -29,6 +46,45 @@ var _ = Describe("podman system hyperv-prep", func() {
 		session = podmanTest.Podman([]string{"system", "hyperv-prep", "--status", "--registry-only"})
 		session.WaitWithDefaultTimeout()
 		Expect(session).To(ExitWithError(125, "none of the others can be"))
+	})
+
+	It("rejects --format without --status", func() {
+		for _, args := range [][]string{
+			{"--format=json"},
+			{"--format", "{{.Status}}"},
+			{"--format="},
+			{"--reset", "--format=json"},
+		} {
+			session := podmanTest.Podman(append([]string{"system", "hyperv-prep"}, args...))
+			session.WaitWithDefaultTimeout()
+			Expect(session).To(ExitWithError(125, "'--format' can only be used with '--status'"))
+		}
+	})
+
+	It("rejects an invalid --format template", func() {
+		session := podmanTest.Podman([]string{"system", "hyperv-prep", "--status", "--format", "{{.Invalid"})
+		session.WaitWithDefaultTimeout()
+		Expect(session).To(ExitWithError(125, "template:"))
+	})
+
+	It("--status --format outputs JSON and Go templates", func() {
+		status := getHypervPrepStatus()
+		Expect(status.Status).To(BeElementOf("applied", "partiallyApplied", "notApplied"))
+		Expect(status.RegistryEntries).ToNot(BeNil())
+
+		session := podmanTest.PodmanExitCleanly("system", "hyperv-prep", "--status", "--format", "{{.Status}}")
+		Expect(session.OutputToString()).To(Equal(status.Status))
+
+		session = podmanTest.PodmanExitCleanly("system", "hyperv-prep", "--status", "--format", "{{.HasRequiredRegistryEntries}} {{.IsGroupMember}}")
+		Expect(session.OutputToString()).To(MatchRegexp(`^(true|false) (true|false)$`))
+
+		session = podmanTest.PodmanExitCleanly("system", "hyperv-prep", "--status", "--format", "{{json .}}")
+		var fromTemplate hypervPrepStatus
+		Expect(json.Unmarshal(session.Out.Contents(), &fromTemplate)).To(Succeed())
+		Expect(fromTemplate.Status).To(Equal(status.Status))
+
+		session = podmanTest.PodmanExitCleanly("system", "hyperv-prep", "--status")
+		Expect(session.OutputToString()).To(ContainSubstring("Status: " + status.Status))
 	})
 
 	It("--registry-only leaves the Hyper-V Administrators group unchanged", func() {
@@ -83,6 +139,13 @@ var _ = Describe("podman system hyperv-prep", func() {
 		Expect(session).Should(ExitCleanly())
 		Expect(session.OutputToString()).To(ContainSubstring("No vsock registry entries found"))
 		Expect(session.OutputToString()).To(ContainSubstring("Current user is NOT a member"))
+		Expect(session.OutputToString()).To(ContainSubstring("Status: notApplied"))
+
+		status := getHypervPrepStatus()
+		Expect(status.Status).To(Equal("notApplied"))
+		Expect(status.RegistryEntries).To(BeEmpty())
+		Expect(status.HasRequiredRegistryEntries).To(BeFalse())
+		Expect(status.IsGroupMember).To(BeFalse())
 
 		// Run hyperv-prep to create registry entries
 		session = podmanTest.Podman([]string{"system", "hyperv-prep"})
@@ -111,12 +174,25 @@ var _ = Describe("podman system hyperv-prep", func() {
 		Expect(session.OutputToString()).To(ContainSubstring("Network"))
 		Expect(session.OutputToString()).To(ContainSubstring("Events"))
 		Expect(session.OutputToString()).To(ContainSubstring("Fileserver"))
+		Expect(session.OutputToString()).To(ContainSubstring("Status: applied"))
+
+		// The group membership only becomes active after logging in again,
+		// so IsGroupMembershipActive isn't checked here.
+		status = getHypervPrepStatus()
+		Expect(status.Status).To(Equal("applied"))
+		Expect(len(status.RegistryEntries)).To(BeNumerically(">=", 2+expectedVSockNum))
+		Expect(status.HasRequiredRegistryEntries).To(BeTrue())
+		Expect(status.IsGroupMember).To(BeTrue())
 
 		// Reset the entries to clean up
 		session = podmanTest.Podman([]string{"system", "hyperv-prep", "--reset", "--force"})
 		session.WaitWithDefaultTimeout()
 		Expect(session).Should(ExitCleanly())
 		Expect(session.OutputToString()).To(ContainSubstring("Successfully removed"))
+
+		status = getHypervPrepStatus()
+		Expect(status.Status).To(Equal("notApplied"))
+		Expect(status.RegistryEntries).To(BeEmpty())
 	})
 })
 

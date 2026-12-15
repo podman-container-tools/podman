@@ -13,7 +13,10 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"go.podman.io/common/pkg/completion"
+	"go.podman.io/common/pkg/report"
+	"go.podman.io/podman/v6/cmd/podman/common"
 	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/cmd/podman/utils"
 	"go.podman.io/podman/v6/cmd/podman/validate"
 	"go.podman.io/podman/v6/pkg/machine/hyperv"
 	"go.podman.io/podman/v6/pkg/machine/hyperv/vsock"
@@ -24,6 +27,29 @@ const (
 	mountsFlag       = "mounts"
 	registryOnlyFlag = "registry-only"
 )
+
+type prepState string
+
+const (
+	prepApplied          prepState = "applied"
+	prepPartiallyApplied prepState = "partiallyApplied"
+	prepNotApplied       prepState = "notApplied"
+)
+
+type registryEntryStatus struct {
+	Key        string `json:"key"`
+	Purpose    string `json:"purpose"`
+	Port       uint64 `json:"port"`
+	Persistent bool   `json:"persistent"`
+}
+
+type prepStatus struct {
+	Status                     prepState             `json:"status"`
+	RegistryEntries            []registryEntryStatus `json:"registryEntries"`
+	HasRequiredRegistryEntries bool                  `json:"hasRequiredRegistryEntries"`
+	IsGroupMember              bool                  `json:"isGroupMember"`
+	IsGroupMembershipActive    bool                  `json:"isGroupMembershipActive"`
+}
 
 var (
 	hypervPrepDescription = `Command for Windows administrators who need to configure an host for running Hyper-V-based Podman machines.
@@ -45,9 +71,11 @@ var (
 		Example: `podman system hyperv-prep
 podman system hyperv-prep --registry-only
 podman system hyperv-prep --status
+podman system hyperv-prep --status --format=json
 podman system hyperv-prep --reset --force`,
 	}
 	showStatus   bool
+	statusFormat string
 	resetEntries bool
 	registryOnly bool
 	mounts       int
@@ -60,6 +88,7 @@ func init() {
 	})
 	flags := hypervPrepCommand.Flags()
 	flags.BoolVar(&showStatus, "status", false, "Show vsock registry entries and Hyper-V group membership status")
+	flags.StringVar(&statusFormat, "format", "", "Format the status output to JSON or a Go template")
 	flags.BoolVar(&resetEntries, "reset", false, "Remove all Podman vsock registry entries and optionally remove user from Hyper-V Administrators group")
 	flags.BoolVar(&registryOnly, registryOnlyFlag, false, "Only create or remove the vsock registry entries, leaving the Hyper-V Administrators group unchanged")
 	flags.BoolVarP(&force, "force", "f", false, "Don't ask for confirmation during reset. Valid only when used with --reset.")
@@ -69,15 +98,22 @@ func init() {
 	hypervPrepCommand.MarkFlagsMutuallyExclusive("status", "force")
 	hypervPrepCommand.MarkFlagsMutuallyExclusive("status", registryOnlyFlag)
 	_ = hypervPrepCommand.RegisterFlagCompletionFunc(mountsFlag, completion.AutocompleteNone)
+	_ = hypervPrepCommand.RegisterFlagCompletionFunc("format", common.AutocompleteFormat(&prepStatus{}))
 }
 
-func hypervPrep(_ *cobra.Command, _ []string) error {
+func hypervPrep(cmd *cobra.Command, _ []string) error {
+	formatSet := cmd.Flags().Changed("format")
+	if formatSet && !showStatus {
+		return errors.New("'--format' can only be used with '--status'")
+	}
+
 	// --status can run without administrator privileges
 	if showStatus {
-		if err := doStatusForRegistries(); err != nil {
-			return err
+		status := getPrepStatus()
+		if formatSet {
+			return printFormattedStatus(cmd, status)
 		}
-		doStatusForGroupMembership()
+		printStatus(status)
 		return nil
 	}
 
@@ -158,37 +194,88 @@ func doPreparationForGroupMembership() error {
 	return nil
 }
 
-func doStatusForRegistries() error {
-	purposes := []vsock.HVSockPurpose{vsock.Network, vsock.Events, vsock.Fileserver}
-	fmt.Printf("Hyper-V vsock registry entries:\n")
-	foundAny := false
-	for _, purpose := range purposes {
+func getPrepStatus() prepStatus {
+	status := prepStatus{
+		RegistryEntries:            []registryEntryStatus{},
+		HasRequiredRegistryEntries: vsock.CheckIfHVSockRegistryEntriesExist(mounts),
+		IsGroupMembershipActive:    hyperv.IsHyperVAdminsGroupMember(),
+	}
+
+	for _, purpose := range []vsock.HVSockPurpose{vsock.Network, vsock.Events, vsock.Fileserver} {
 		entries, err := vsock.LoadAllHVSockRegistryEntriesByPurpose(purpose)
 		if err != nil {
 			logrus.Debugf("Error loading registry entries for %s: %v", purpose.String(), err)
 			continue
 		}
-
-		if len(entries) > 0 {
-			foundAny = true
-			for _, entry := range entries {
-				fmt.Print(entry)
-			}
+		for _, entry := range entries {
+			status.RegistryEntries = append(status.RegistryEntries, registryEntryStatus{
+				Key:        entry.KeyName,
+				Purpose:    entry.Purpose.String(),
+				Port:       entry.Port,
+				Persistent: entry.KeepAfterMachineRemove,
+			})
 		}
 	}
-	if !foundAny {
-		fmt.Println("  No vsock registry entries found.")
+
+	inGroup, err := hyperv.IsCurrentUserInHyperVAdminGroup()
+	if err != nil {
+		logrus.Debugf("Error checking Hyper-V Administrators group membership: %v", err)
 	}
-	return nil
+	status.IsGroupMember = inGroup || status.IsGroupMembershipActive
+
+	switch {
+	case status.HasRequiredRegistryEntries && status.IsGroupMember:
+		status.Status = prepApplied
+	case len(status.RegistryEntries) == 0 && !status.IsGroupMember:
+		status.Status = prepNotApplied
+	default:
+		status.Status = prepPartiallyApplied
+	}
+	return status
 }
 
-func doStatusForGroupMembership() {
+func printStatus(status prepStatus) {
+	fmt.Println("Hyper-V vsock registry entries:")
+	if len(status.RegistryEntries) == 0 {
+		fmt.Println("  No vsock registry entries found.")
+	}
+	for _, entry := range status.RegistryEntries {
+		persistent := ""
+		if entry.Persistent {
+			persistent = " (persistent)"
+		}
+		fmt.Printf("- Key: %s\n  Purpose: %s\n  Port: %d%s\n", entry.Key, entry.Purpose, entry.Port, persistent)
+	}
+	if len(status.RegistryEntries) > 0 && !status.HasRequiredRegistryEntries {
+		fmt.Println("  Some required vsock registry entries are missing.")
+	}
+
 	fmt.Println("Hyper-V Administrators group membership:")
-	if hyperv.IsHyperVAdminsGroupMember() {
+	switch {
+	case status.IsGroupMembershipActive:
 		fmt.Println("  Current user is a member")
-	} else {
+	case status.IsGroupMember:
+		fmt.Println("  Current user is a member, but must log out and log back in for it to take effect")
+	default:
 		fmt.Println("  Current user is NOT a member")
 	}
+
+	fmt.Printf("Status: %s\n", status.Status)
+}
+
+func printFormattedStatus(cmd *cobra.Command, status prepStatus) error {
+	if report.IsJSON(statusFormat) {
+		return utils.PrintGenericJSON(status)
+	}
+
+	rpt := report.New(os.Stdout, cmd.Name())
+	defer rpt.Flush()
+
+	rpt, err := rpt.Parse(report.OriginUnknown, statusFormat)
+	if err != nil {
+		return err
+	}
+	return rpt.Execute(status)
 }
 
 func doResetForRegistries() error {
