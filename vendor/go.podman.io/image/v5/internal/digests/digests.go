@@ -144,3 +144,10 @@ func (o Options) MustUseSet() digest.Algorithm {
 	}
 	return ""
 }
+
+// DefaultOnly returns true if o will never affect choice of an algorithm if there is a pre-existing one.
+func (o Options) DefaultOnly() bool {
+	// We don’t do .ensureInitialized() because that would require an extra error value just for that.
+	// This should not be a part of any public API either way.
+	return o.mustUse == "" && o.prefer == ""
+}

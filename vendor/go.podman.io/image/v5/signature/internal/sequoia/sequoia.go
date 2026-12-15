@@ -149,7 +149,7 @@ func (m *SigningMechanism) ImportKeys(blob []byte) ([]string, error) {
 
 	keyIdentities := []string{}
 	count := C.go_sequoia_import_result_get_count(result)
-	for i := range C.size_t(count) {
+	for i := range count {
 		var cerr *C.SequoiaError
 		cKeyIdentity := C.go_sequoia_import_result_get_content(result, i, &cerr)
 		if cerr != nil {

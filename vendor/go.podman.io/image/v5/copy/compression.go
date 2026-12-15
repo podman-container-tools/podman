@@ -126,7 +126,7 @@ const (
 func (ic *imageCopier) blobPipelineCompressionStep(stream *sourceStream, canModifyBlob bool, srcInfo types.BlobInfo,
 	detected bpDetectCompressionStepData,
 ) (*bpCompressionStepData, error) {
-	// WARNING: If you are adding new reasons to change the blob, update also the OptimizeDestinationImageAlreadyExists
+	// WARNING: If you are adding new reasons to change the blob, update also the canAvoidCopyEntirely
 	// short-circuit conditions
 	layerCompressionChangeSupported := ic.src.CanChangeLayerCompression(stream.info.MediaType)
 	if !layerCompressionChangeSupported {
