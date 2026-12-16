@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -36,7 +37,14 @@ func ExecCmd(name string, args ...string) (string, error) {
 
 // ExecCmdWithStdStreams execute a command with the specified standard streams.
 func ExecCmdWithStdStreams(stdin io.Reader, stdout, stderr io.Writer, env []string, name string, args ...string) error {
+	return ExecCmdWithStdStreamsAndAttributes(stdin, stdout, stderr, env, nil, name, args...)
+}
+
+// ExecCmdWithStdStreamsAndAttributes executes a command with the specified
+// standard streams, environment, and process attributes.
+func ExecCmdWithStdStreamsAndAttributes(stdin io.Reader, stdout, stderr io.Writer, env []string, sysProcAttr *syscall.SysProcAttr, name string, args ...string) error {
 	cmd := exec.Command(name, args...)
+	cmd.SysProcAttr = sysProcAttr
 	cmd.Stdin = stdin
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr

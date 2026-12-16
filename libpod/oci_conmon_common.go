@@ -220,7 +220,7 @@ func (r *ConmonOCIRuntime) StartContainer(ctr *Container) error {
 	if path, ok := os.LookupEnv("PATH"); ok {
 		env = append(env, fmt.Sprintf("PATH=%s", path))
 	}
-	if err := utils.ExecCmdWithStdStreams(os.Stdin, os.Stdout, os.Stderr, env, r.path, append(r.runtimeFlags, "start", ctr.ID())...); err != nil {
+	if err := utils.ExecCmdWithStdStreamsAndAttributes(os.Stdin, os.Stdout, os.Stderr, env, &syscall.SysProcAttr{Setpgid: true}, r.path, append(r.runtimeFlags, "start", ctr.ID())...); err != nil {
 		return err
 	}
 
@@ -248,7 +248,7 @@ func (r *ConmonOCIRuntime) UpdateContainer(ctr *Container, resources *spec.Linux
 	defer os.Remove(tempFile)
 
 	args = append(args, additionalArgs...)
-	return utils.ExecCmdWithStdStreams(os.Stdin, os.Stdout, os.Stderr, env, r.path, append(args, ctr.ID())...)
+	return utils.ExecCmdWithStdStreamsAndAttributes(os.Stdin, os.Stdout, os.Stderr, env, &syscall.SysProcAttr{Setpgid: true}, r.path, append(args, ctr.ID())...)
 }
 
 func generateResourceFile(res *spec.LinuxResources) (string, []string, error) {
@@ -312,7 +312,7 @@ func (r *ConmonOCIRuntime) killContainer(ctr *Container, signal uint, all, captu
 		stderrBuffer = new(bytes.Buffer)
 		stderr = stderrBuffer
 	}
-	if err := utils.ExecCmdWithStdStreams(os.Stdin, os.Stdout, stderr, env, r.path, args...); err != nil {
+	if err := utils.ExecCmdWithStdStreamsAndAttributes(os.Stdin, os.Stdout, stderr, env, &syscall.SysProcAttr{Setpgid: true}, r.path, args...); err != nil {
 		rErr := err
 		// quick check if ctr pid is still alive
 		if err := unix.Kill(ctr.state.PID, 0); err == unix.ESRCH {
@@ -434,7 +434,7 @@ func (r *ConmonOCIRuntime) DeleteContainer(ctr *Container) error {
 		return err
 	}
 	env := []string{fmt.Sprintf("XDG_RUNTIME_DIR=%s", runtimeDir)}
-	return utils.ExecCmdWithStdStreams(os.Stdin, os.Stdout, os.Stderr, env, r.path, append(r.runtimeFlags, "delete", "--force", ctr.ID())...)
+	return utils.ExecCmdWithStdStreamsAndAttributes(os.Stdin, os.Stdout, os.Stderr, env, &syscall.SysProcAttr{Setpgid: true}, r.path, append(r.runtimeFlags, "delete", "--force", ctr.ID())...)
 }
 
 // PauseContainer pauses the given container.
@@ -444,7 +444,7 @@ func (r *ConmonOCIRuntime) PauseContainer(ctr *Container) error {
 		return err
 	}
 	env := []string{fmt.Sprintf("XDG_RUNTIME_DIR=%s", runtimeDir)}
-	return utils.ExecCmdWithStdStreams(os.Stdin, os.Stdout, os.Stderr, env, r.path, append(r.runtimeFlags, "pause", ctr.ID())...)
+	return utils.ExecCmdWithStdStreamsAndAttributes(os.Stdin, os.Stdout, os.Stderr, env, &syscall.SysProcAttr{Setpgid: true}, r.path, append(r.runtimeFlags, "pause", ctr.ID())...)
 }
 
 // UnpauseContainer unpauses the given container.
@@ -454,7 +454,7 @@ func (r *ConmonOCIRuntime) UnpauseContainer(ctr *Container) error {
 		return err
 	}
 	env := []string{fmt.Sprintf("XDG_RUNTIME_DIR=%s", runtimeDir)}
-	return utils.ExecCmdWithStdStreams(os.Stdin, os.Stdout, os.Stderr, env, r.path, append(r.runtimeFlags, "resume", ctr.ID())...)
+	return utils.ExecCmdWithStdStreamsAndAttributes(os.Stdin, os.Stdout, os.Stderr, env, &syscall.SysProcAttr{Setpgid: true}, r.path, append(r.runtimeFlags, "resume", ctr.ID())...)
 }
 
 // This filters out ENOTCONN errors which can happen on FreeBSD if the
@@ -787,7 +787,7 @@ func (r *ConmonOCIRuntime) CheckpointContainer(ctr *Container, options Container
 	var runtimeCheckpointStarted time.Time
 	err = r.withContainerSocketLabel(ctr, func() error {
 		runtimeCheckpointStarted = time.Now()
-		return utils.ExecCmdWithStdStreams(os.Stdin, os.Stdout, os.Stderr, env, r.path, args...)
+		return utils.ExecCmdWithStdStreamsAndAttributes(os.Stdin, os.Stdout, os.Stderr, env, &syscall.SysProcAttr{Setpgid: true}, r.path, args...)
 	})
 
 	runtimeCheckpointDuration := func() int64 {
