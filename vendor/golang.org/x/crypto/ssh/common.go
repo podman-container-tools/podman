@@ -85,10 +85,10 @@ var (
 	// package in preference order, excluding those with security issues.
 	supportedKexAlgos = []string{
 		KeyExchangeMLKEM768X25519,
-		KeyExchangeCurve25519,
-		KeyExchangeECDHP256,
 		KeyExchangeECDHP384,
 		KeyExchangeECDHP521,
+		KeyExchangeCurve25519,
+		KeyExchangeECDHP256,
 		KeyExchangeDH14SHA256,
 		KeyExchangeDH16SHA512,
 		KeyExchangeDHGEXSHA256,
@@ -97,10 +97,10 @@ var (
 	// algorithms in preference order.
 	defaultKexAlgos = []string{
 		KeyExchangeMLKEM768X25519,
-		KeyExchangeCurve25519,
-		KeyExchangeECDHP256,
 		KeyExchangeECDHP384,
 		KeyExchangeECDHP521,
+		KeyExchangeCurve25519,
+		KeyExchangeECDHP256,
 		KeyExchangeDH14SHA256,
 		InsecureKeyExchangeDH14SHA1,
 	}

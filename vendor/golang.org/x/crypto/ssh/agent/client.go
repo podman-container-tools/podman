@@ -2,14 +2,26 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// Package agent implements the ssh-agent protocol, and provides both
+// Package agent implements the ssh-agent protocol ([RFC 9987]), and provides both
 // a client and a server. The client can talk to a standard ssh-agent
 // that uses UNIX sockets, and one could implement an alternative
 // ssh-agent process using the sample server.
 //
-// References:
+// # Security Considerations
 //
-//	[PROTOCOL.agent]: https://tools.ietf.org/html/draft-miller-ssh-agent-00
+// The agent protocol has no transport security, authentication,
+// or operation-level access control. Any client which can reach a
+// connection served by [ServeAgent] can access any methods of the [Agent],
+// including adding or removing keys or signing arbitrary data.
+//
+// [ServeAgent] and [NewKeyring] do not disclose private key material to clients.
+//
+// Denial of service attacks are not in the threat model of this package.
+// A crash or excessive resource consumption in the ssh-agent client or server
+// caused by a malicious or misbehaving peer may be a bug, but is not considered
+// a security bug.
+//
+// [RFC 9987]: https://www.rfc-editor.org/info/rfc9987/
 package agent
 
 import (
