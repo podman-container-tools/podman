@@ -110,6 +110,15 @@ func (ir *ImageEngine) Prune(_ context.Context, opts entities.ImagePruneOptions)
 		}
 	}
 	options := new(images.PruneOptions).WithAll(opts.All).WithFilters(filters).WithExternal(opts.External).WithBuildCache(opts.BuildCache)
+	if opts.ReservedSpace != 0 {
+		options.WithReservedSpace(opts.ReservedSpace)
+	}
+	if opts.MaxUsedSpace != 0 {
+		options.WithMaxUsedSpace(opts.MaxUsedSpace)
+	}
+	if opts.MinFreeSpace != 0 {
+		options.WithMinFreeSpace(opts.MinFreeSpace)
+	}
 	reports, err := images.Prune(ir.ClientCtx, options)
 	if err != nil {
 		return nil, err

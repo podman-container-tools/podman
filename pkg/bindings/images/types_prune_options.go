@@ -76,3 +76,48 @@ func (o *PruneOptions) GetFilters() map[string][]string {
 	}
 	return o.Filters
 }
+
+// WithReservedSpace set field ReservedSpace to given value
+func (o *PruneOptions) WithReservedSpace(value int64) *PruneOptions {
+	o.ReservedSpace = &value
+	return o
+}
+
+// GetReservedSpace returns value of field ReservedSpace
+func (o *PruneOptions) GetReservedSpace() int64 {
+	if o.ReservedSpace == nil {
+		var z int64
+		return z
+	}
+	return *o.ReservedSpace
+}
+
+// WithMaxUsedSpace set field MaxUsedSpace to given value
+func (o *PruneOptions) WithMaxUsedSpace(value int64) *PruneOptions {
+	o.MaxUsedSpace = &value
+	return o
+}
+
+// GetMaxUsedSpace returns value of field MaxUsedSpace
+func (o *PruneOptions) GetMaxUsedSpace() int64 {
+	if o.MaxUsedSpace == nil {
+		var z int64
+		return z
+	}
+	return *o.MaxUsedSpace
+}
+
+// WithMinFreeSpace set field MinFreeSpace to given value
+func (o *PruneOptions) WithMinFreeSpace(value int64) *PruneOptions {
+	o.MinFreeSpace = &value
+	return o
+}
+
+// GetMinFreeSpace returns value of field MinFreeSpace
+func (o *PruneOptions) GetMinFreeSpace() int64 {
+	if o.MinFreeSpace == nil {
+		var z int64
+		return z
+	}
+	return *o.MinFreeSpace
+}

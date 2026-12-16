@@ -132,8 +132,8 @@ func PruneBuildCache(w http.ResponseWriter, r *http.Request) {
 		// only keep-storage was valid before 1.48
 		opts.ReservedSpace = query.KeepStorage
 	}
-	if opts.ReservedSpace < 0 || opts.MaxUsedSpace < 0 || opts.MinFreeSpace < 0 {
-		utils.Error(w, http.StatusBadRequest, errors.New("space limits must not be negative"))
+	if err := utils.ValidatePruneSpaceLimits(opts.ReservedSpace, opts.MaxUsedSpace, opts.MinFreeSpace); err != nil {
+		utils.Error(w, http.StatusBadRequest, err)
 		return
 	}
 	hasLimits := opts.ReservedSpace != 0 || opts.MaxUsedSpace != 0 || opts.MinFreeSpace != 0

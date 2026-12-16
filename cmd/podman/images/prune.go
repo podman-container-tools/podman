@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/docker/go-units"
 	"github.com/spf13/cobra"
 	"go.podman.io/common/pkg/completion"
 	"go.podman.io/podman/v6/cmd/podman/common"
@@ -28,9 +29,12 @@ var (
 		Example:           `podman image prune`,
 	}
 
-	pruneOpts = entities.ImagePruneOptions{}
-	force     bool
-	filter    = []string{}
+	pruneOpts     = entities.ImagePruneOptions{}
+	force         bool
+	filter        = []string{}
+	reservedSpace string
+	maxUsedSpace  string
+	minFreeSpace  string
 )
 
 func init() {
@@ -53,9 +57,44 @@ func init() {
 	filterFlagName := "filter"
 	flags.StringArrayVar(&filter, filterFlagName, []string{}, "Provide filter values (e.g. 'label=<key>=<value>')")
 	_ = pruneCmd.RegisterFlagCompletionFunc(filterFlagName, common.AutocompletePruneFilters)
+
+	reservedSpaceFlagName := "reserved-space"
+	flags.StringVar(&reservedSpace, reservedSpaceFlagName, "", "Amount of disk space to keep for prunable images (e.g. '10GB')")
+	_ = pruneCmd.RegisterFlagCompletionFunc(reservedSpaceFlagName, completion.AutocompleteNone)
+
+	maxUsedSpaceFlagName := "max-used-space"
+	flags.StringVar(&maxUsedSpace, maxUsedSpaceFlagName, "", "Maximum amount of disk space prunable images may use (e.g. '20GB')")
+	_ = pruneCmd.RegisterFlagCompletionFunc(maxUsedSpaceFlagName, completion.AutocompleteNone)
+
+	minFreeSpaceFlagName := "min-free-space"
+	flags.StringVar(&minFreeSpace, minFreeSpaceFlagName, "", "Target amount of free disk space after pruning (e.g. '5GB')")
+	_ = pruneCmd.RegisterFlagCompletionFunc(minFreeSpaceFlagName, completion.AutocompleteNone)
+
+	pruneCmd.MarkFlagsMutuallyExclusive("build-cache", reservedSpaceFlagName)
+	pruneCmd.MarkFlagsMutuallyExclusive("build-cache", maxUsedSpaceFlagName)
+	pruneCmd.MarkFlagsMutuallyExclusive("build-cache", minFreeSpaceFlagName)
 }
 
 func prune(cmd *cobra.Command, _ []string) error {
+	for _, s := range []struct {
+		flag string
+		val  string
+		dest *int64
+	}{
+		{"reserved-space", reservedSpace, &pruneOpts.ReservedSpace},
+		{"max-used-space", maxUsedSpace, &pruneOpts.MaxUsedSpace},
+		{"min-free-space", minFreeSpace, &pruneOpts.MinFreeSpace},
+	} {
+		if s.val == "" {
+			continue
+		}
+		size, err := units.RAMInBytes(s.val)
+		if err != nil {
+			return fmt.Errorf("invalid value for --%s: %w", s.flag, err)
+		}
+		*s.dest = size
+	}
+
 	if !force {
 		reader := bufio.NewReader(os.Stdin)
 		fmt.Printf("%s", createPruneWarningMessage(pruneOpts))
@@ -86,8 +125,12 @@ func prune(cmd *cobra.Command, _ []string) error {
 
 func createPruneWarningMessage(pruneOpts entities.ImagePruneOptions) string {
 	question := "Are you sure you want to continue? [y/N] "
-	if pruneOpts.All {
-		return "WARNING! This command removes all images without at least one container associated with them.\n" + question
+	var limits string
+	if pruneOpts.ReservedSpace != 0 || pruneOpts.MaxUsedSpace != 0 || pruneOpts.MinFreeSpace != 0 {
+		limits = "Only enough of them to satisfy the space limits will be removed, oldest first.\n"
 	}
-	return "WARNING! This command removes all dangling images.\n" + question
+	if pruneOpts.All {
+		return "WARNING! This command removes all images without at least one container associated with them.\n" + limits + question
+	}
+	return "WARNING! This command removes all dangling images.\n" + limits + question
 }

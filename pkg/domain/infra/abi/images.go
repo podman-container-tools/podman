@@ -117,7 +117,8 @@ func (ir *ImageEngine) Prune(ctx context.Context, opts entities.ImagePruneOption
 		numPreviouslyRemovedImages = numRemovedImages
 	}
 
-	if opts.BuildCache || opts.All {
+	hasLimits := opts.ReservedSpace != 0 || opts.MaxUsedSpace != 0 || opts.MinFreeSpace != 0
+	if opts.BuildCache || (opts.All && !hasLimits) {
 		// Clean build cache if any
 		if err := volumes.CleanCacheMount(); err != nil {
 			return nil, err

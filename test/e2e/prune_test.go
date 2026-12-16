@@ -655,4 +655,60 @@ var _ = Describe("Podman prune", func() {
 		Expect(after.OutputToString()).ShouldNot(ContainSubstring("none"))
 		Expect(after.OutputToString()).Should(ContainSubstring("notleaker"))
 	})
+
+	It("podman image prune space limits", func() {
+		podmanTest.BuildImage(pruneImage, "alpine_bash:latest", "true")
+		session := podmanTest.Podman([]string{"untag", "alpine_bash:latest"})
+		session.WaitWithDefaultTimeout()
+		Expect(session).Should(ExitCleanly())
+
+		// A reserve larger than everything keeps all dangling images
+		session = podmanTest.Podman([]string{"image", "prune", "-f", "--reserved-space", "1PB"})
+		session.WaitWithDefaultTimeout()
+		Expect(session).Should(ExitCleanly())
+		Expect(session.OutputToStringArray()).To(BeEmpty())
+
+		session = podmanTest.Podman([]string{"images", "-a", "--filter", "dangling=true", "-q"})
+		session.WaitWithDefaultTimeout()
+		Expect(session).Should(ExitCleanly())
+		Expect(session.OutputToStringArray()).ToNot(BeEmpty())
+
+		// A tiny max-used-space removes them
+		session = podmanTest.Podman([]string{"image", "prune", "-f", "--max-used-space", "1"})
+		session.WaitWithDefaultTimeout()
+		Expect(session).Should(ExitCleanly())
+		Expect(session.OutputToStringArray()).ToNot(BeEmpty())
+
+		session = podmanTest.Podman([]string{"images", "-a", "--filter", "dangling=true", "-q"})
+		session.WaitWithDefaultTimeout()
+		Expect(session).Should(ExitCleanly())
+		Expect(session.OutputToStringArray()).To(BeEmpty())
+	})
+
+	It("podman image prune space limit errors", func() {
+		session := podmanTest.Podman([]string{"image", "prune", "-f", "--max-used-space", "nope"})
+		session.WaitWithDefaultTimeout()
+		Expect(session).Should(ExitWithError(125, `invalid value for --max-used-space`))
+
+		session = podmanTest.Podman([]string{"image", "prune", "-f", "--build-cache", "--reserved-space", "1GB"})
+		session.WaitWithDefaultTimeout()
+		Expect(session).Should(ExitWithError(125, `[build-cache reserved-space] were all set`))
+	})
+
+	It("podman image prune --all with space limits keeps build cache", func() {
+		podmanTest.AddImageToRWStore(ALPINE)
+		session := podmanTest.Podman([]string{"build", "--pull-never", "--file", "build/cache/Dockerfilecachewrite", "build/cache/"})
+		session.WaitWithDefaultTimeout()
+		Expect(session).Should(ExitCleanly())
+
+		// A limit larger than the store removes nothing, including the build cache
+		session = podmanTest.Podman([]string{"image", "prune", "-a", "-f", "--max-used-space", "1PB"})
+		session.WaitWithDefaultTimeout()
+		Expect(session).Should(ExitCleanly())
+		Expect(session.OutputToStringArray()).To(BeEmpty())
+
+		session = podmanTest.Podman([]string{"build", "--pull-never", "--file", "build/cache/Dockerfilecacheread", "build/cache/"})
+		session.WaitWithDefaultTimeout()
+		Expect(session).Should(ExitCleanly())
+	})
 })

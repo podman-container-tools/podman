@@ -1340,6 +1340,24 @@ func (s *APIServer) registerImagesHandlers(r *mux.Router) error {
 	//    description: |
 	//      Remove persistent build cache created by build instructions such as `--mount=type=cache`.
 	//  - in: query
+	//    name: reservedspace
+	//    type: integer
+	//    description: |
+	//      Amount of disk space in bytes to keep for prunable images. A value of 0 means no limit. Cannot be combined with buildcache.
+	//      (As of Podman version v6.3)
+	//  - in: query
+	//    name: maxusedspace
+	//    type: integer
+	//    description: |
+	//      Maximum amount of disk space in bytes prunable images may use. A value of 0 means no limit. Cannot be combined with buildcache.
+	//      (As of Podman version v6.3)
+	//  - in: query
+	//    name: minfreespace
+	//    type: integer
+	//    description: |
+	//      Target amount of free disk space in bytes after pruning. A value of 0 means no limit. Cannot be combined with buildcache.
+	//      (As of Podman version v6.3)
+	//  - in: query
 	//    name: filters
 	//    type: string
 	//    description: |
@@ -1354,6 +1372,8 @@ func (s *APIServer) registerImagesHandlers(r *mux.Router) error {
 	// responses:
 	//   200:
 	//     $ref: "#/responses/imagesPruneLibpod"
+	//   400:
+	//     $ref: "#/responses/badParamError"
 	//   500:
 	//     $ref: '#/responses/internalError'
 	r.Handle(VersionedPath("/libpod/images/prune"), s.APIHandler(libpod.PruneImages)).Methods(http.MethodPost)
