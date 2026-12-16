@@ -2,6 +2,7 @@ package internal
 
 import (
 	"errors"
+	"fmt"
 	"math/rand"
 	"os"
 	"path"
@@ -10,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/onsi/ginkgo/v2/ginkgo/command"
 	"github.com/onsi/ginkgo/v2/types"
 )
 
@@ -63,6 +65,9 @@ type TestSuite struct {
 	HasProgrammaticFocus bool
 	State                TestSuiteState
 
+	// ReportPrefix names this suite's reports among the suites of a run; NamespacedName when empty
+	ReportPrefix string
+
 	// ReportOfVanishedPrimaryProc is the report of a parallel run in which process 1 exited without reporting the end of its suite, and so wrote no report
 	ReportOfVanishedPrimaryProc *types.Report
 }
@@ -81,6 +86,29 @@ func (ts TestSuite) NamespacedName() string {
 		return ts.PackageName
 	}
 	return name
+}
+
+func (ts TestSuite) reportPrefix() string {
+	if ts.ReportPrefix != "" {
+		return ts.ReportPrefix
+	}
+	return ts.NamespacedName()
+}
+
+// AssignReportPrefixes gives suites that share a NamespacedName distinct report prefixes: _2, _3 ... in suite order
+func AssignReportPrefixes(suites TestSuites) {
+	taken := map[string]bool{}
+	for idx := range suites {
+		if suites[idx].State.Is(TestSuiteStateSkippedByFilter) {
+			continue
+		}
+		name := suites[idx].NamespacedName()
+		for n := 2; taken[name]; n++ {
+			name = fmt.Sprintf("%s_%d", suites[idx].NamespacedName(), n)
+		}
+		taken[name] = true
+		suites[idx].ReportPrefix = name
+	}
 }
 
 type TestSuites []TestSuite
@@ -183,6 +211,22 @@ func FindSuites(args []string, cliConfig types.CLIConfig, allowPrecompiled bool)
 
 	return suites
 }
+
+// VerifyPackagePathsExist aborts when a package argument does not exist; FindSuites would skip it without a word.
+// It is not part of FindSuites because watch calls that every second, and a package may come and go while it watches.
+func VerifyPackagePathsExist(args []string) {
+	for _, arg := range args {
+		if _, err := os.Stat(strings.TrimSuffix(arg, "/...")); err != nil {
+			// -p takes no value, so `-p 2` leaves 2 as a package argument
+			if bareNumber.MatchString(arg) {
+				command.AbortWith("Could not find package %q: %s\n-p takes no value; to set the number of parallel processes use --procs=%s", arg, err, arg)
+			}
+			command.AbortWith("Could not find package %q: %s", arg, err)
+		}
+	}
+}
+
+var bareNumber = regexp.MustCompile(`^[0-9]+$`)
 
 // SplitSkipPackage splits a --skip-package value on commas, trimming each entry and dropping empty ones:
 // an empty filter would match every package.

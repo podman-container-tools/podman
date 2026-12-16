@@ -30,7 +30,7 @@ func GoVersion(ctx context.Context, inv Invocation, r *Runner) (int, error) {
 	// Set GO111MODULE=off so that we are immune to errors in go.{work,mod}.
 	// Unfortunately, this breaks the Go 1.21+ toolchain directive and
 	// may affect the set of ReleaseTags; see #68495.
-	inv.Env = append(inv.Env[:len(inv.Env):len(inv.Env)], "GO111MODULE=off")
+	inv.Env = append(slices.Clip(inv.Env), "GO111MODULE=off")
 
 	stdoutBytes, err := r.Run(ctx, inv)
 	if err != nil {

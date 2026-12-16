@@ -4,14 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path"
+	"path/filepath"
 
 	"github.com/onsi/ginkgo/v2/types"
 )
 
 // GenerateJSONReport produces a JSON-formatted report at the passed in destination
 func GenerateJSONReport(report types.Report, destination string) error {
-	if err := os.MkdirAll(path.Dir(destination), 0770); err != nil {
+	if err := os.MkdirAll(filepath.Dir(destination), 0770); err != nil {
 		return err
 	}
 	f, err := os.Create(destination)
@@ -51,7 +51,7 @@ func MergeAndCleanupJSONReports(sources []string, destination string) ([]string,
 		allReports = append(allReports, reports...)
 	}
 
-	if err := os.MkdirAll(path.Dir(destination), 0770); err != nil {
+	if err := os.MkdirAll(filepath.Dir(destination), 0770); err != nil {
 		return messages, err
 	}
 	f, err := os.Create(destination)

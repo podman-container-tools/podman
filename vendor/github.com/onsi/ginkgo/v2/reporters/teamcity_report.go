@@ -11,7 +11,7 @@ package reporters
 import (
 	"fmt"
 	"os"
-	"path"
+	"path/filepath"
 	"strings"
 
 	"github.com/onsi/ginkgo/v2/types"
@@ -28,7 +28,7 @@ func tcEscape(s string) string {
 }
 
 func GenerateTeamcityReport(report types.Report, dst string) error {
-	if err := os.MkdirAll(path.Dir(dst), 0770); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dst), 0770); err != nil {
 		return err
 	}
 	f, err := os.Create(dst)

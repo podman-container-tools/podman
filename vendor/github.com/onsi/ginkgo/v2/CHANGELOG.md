@@ -6,6 +6,66 @@
 
 ### Maintenance
 
+## 2.38.0
+
+### 🚨 Ordered containers now tear down in the reverse of setup 🚨
+
+This release fixes a long-standing bug in `Ordered` containers. On the spec that ends an `Ordered` container (its last spec, or one that ends it early by failing, being interrupted or skipping the rest), Ginkgo now tears things down in the reverse of the order it set them up, one layer at a time from the inside out.  Each layer runs its `AfterEach` nodes, then the `DeferCleanup` callbacks its setup registered, newest first:
+1. what was set up inside the container for the spec, including the spec's own `DeferCleanup` callbacks;
+2. the container itself: its `AfterAll` nodes, then the `DeferCleanup` callbacks registered in its `BeforeAll` and `AfterAll` nodes;
+3. what was set up outside it (the per-spec nodes declared outside the container, and the `OncePerOrdered` nodes around it), in the reverse of the order it ran, each `AfterEach` unwinding with the last `BeforeEach` of its own kind (plain or `OncePerOrdered`) declared at its level.
+
+For example:
+
+```go
+Describe("outer", func() {
+    BeforeEach(func() { DeferCleanup(opoBECleanup) }, OncePerOrdered) // OPO-BE
+    AfterEach(opoAE, OncePerOrdered)                                  // OPO-AE
+    BeforeEach(func() { DeferCleanup(beCleanup) })                    // BE
+    AfterEach(ae)                                                     // AE
+
+    Context("container", Ordered, func() {
+        BeforeAll(func() { DeferCleanup(baCleanup) }) // BA
+        AfterAll(aa)                                  // AA
+        AfterEach(iae)                                // IAE
+
+        It("first", ...)
+        It("last", func() { DeferCleanup(itCleanup) })
+    })
+})
+```
+
+Setup runs `OPO-BE`, `BE`, `BA`.  Teardown of the last spec:
+
+- **Before:** `IAE`, `AA`, `OPO-AE`, `AE`, `itCleanup`, `beCleanup`, `opoBECleanup`, `baCleanup`
+- **After:** `IAE`, `itCleanup`, `AA`, `baCleanup`, `AE`, `beCleanup`, `OPO-AE`, `opoBECleanup`
+
+Every other spec is torn down as before.
+
+**This may be a breaking change.** Compared with v2.37.0, on the spec that ends the container:
+- the spec's own `DeferCleanup` callbacks, and those registered by `BeforeEach`, `JustBeforeEach`, `AfterEach` and `JustAfterEach` nodes inside the container, now run before the `AfterAll` instead of after it; so do the `DeferCleanup` callbacks of `JustBeforeEach` and `JustAfterEach` nodes declared outside the container, and those of a `OncePerOrdered` `JustBeforeEach` or `JustAfterEach` set up after the `BeforeAll`;
+- the `DeferCleanup` callbacks registered in the `BeforeAll` and `AfterAll` now run right after the `AfterAll`, before the outer `AfterEach` nodes and the outer `BeforeEach` nodes' cleanups, instead of last;
+- `OncePerOrdered` `AfterEach` nodes now run just before the cleanups of their `OncePerOrdered` `BeforeEach` (after the outer per-spec nodes declared after it) instead of right after the `AfterAll`, and `OncePerOrdered` `BeforeEach` cleanups run after the `BeforeAll`'s instead of before them;
+- when several teardown nodes fail, the one reported as the spec's failure may differ.
+
+The docs section "Tearing down an Ordered Container" spells out the full order. **If this breaks your suite, please open an issue describing your setup so we can consider what to do. (#1284)**
+
+### Features
+- `--json-report`, `--gojson-report`, `--junit-report` and `--teamcity-report` now honour an absolute path exactly as given, with or without `--output-dir`.  With `--keep-separate-reports`, each suite's report lands in that path's directory prefixed with the suite's name (e.g. `/ci/out/api_report.xml`).
+
+### Fixes
+- When `Skip()` is called in the `BeforeAll` of a container nested in an `Ordered` container, and that nested container holds the last spec, the outer `AfterAll` nodes and the `DeferCleanup` callbacks registered in the outer `BeforeAll` nodes now run.  They used to never run.  The same goes for a `Skip()` in a `OncePerOrdered` `BeforeEach` that runs once for the nested container. (#980)
+- `ginkgo`, `ginkgo build`, `ginkgo watch` and `ginkgo labels` now fail with an error naming a package argument that doesn't exist.  They used to skip it without a word, so `ginkgo -p 2 ./pkg` (`-p` takes no value) ran `./pkg` and passed.  When the missing argument is a bare number, the error hints to use `--procs=N`. (#1397)
+- With `--fail-fast`, or once the suite timeout elapses, a failing spec in an `Ordered` container decorated with `ContinueOnFailure` now runs the `AfterAll` nodes and the `DeferCleanup` callbacks registered in the `BeforeAll` nodes before the remaining specs are skipped.  They used to never run.
+- An `Ordered` container's `AfterAll` nodes and the `DeferCleanup` callbacks registered in its `BeforeAll` nodes (and its `OncePerOrdered` `AfterEach` and `JustAfterEach` nodes) now run when its remaining specs are skipped by an interrupt or an abort that lands between two specs, by a suite timeout that elapses in a `ReportAfterEach`, or by a `ReportAfterEach` that fails a spec (with `--fail-fast`, or without `ContinueOnFailure`).  They run with the first skipped spec, which is reported as failed if one of them fails; why it was skipped is kept in a report entry named `Skipped`, shown with the failure and included in the JSON and JUnit reports.  The same goes when a `ReportBeforeEach` fails the last spec of a container.  They used to never run.
+- When a late teardown node of an `Ordered` container (an `AfterAll`, a `DeferCleanup` registered in a `BeforeAll`, or a `OncePerOrdered` `AfterEach` or `JustAfterEach`) fails after the spec running it called `Skip()`, the spec is now reported as failed with that failure, and the `Skip()` message is kept in a report entry named `Skipped`.  The spec used to stay skipped with the failure hidden in its additional failures, and the suite passed.  As with any failed spec, the rest of the container's specs are then skipped unless it is decorated with `ContinueOnFailure`; after a `Skip()` in a `BeforeAll`, they now report "an earlier spec in an ordered container failed" rather than "Skip() was called in BeforeAll".  A spec with `FlakeAttempts` is not retried in that case.
+- When a `BeforeEach` or `JustBeforeEach` from an enclosing container skips, fails or is interrupted on a spec after a nested `Ordered` container's `BeforeAll` has run, that container's `AfterAll` nodes now run whenever the spec ends the container's specs (it is the last one, or the rest will be skipped).  The same goes for `OncePerOrdered` `AfterEach` and `JustAfterEach` nodes once their `OncePerOrdered` `BeforeEach` or `JustBeforeEach` has run.  They used to be dropped while the setup node's `DeferCleanup` callbacks still ran.
+- Suites that share a name (e.g. `foo` and `nested/foo` when run from `nested`) no longer overwrite each other's reports when `--output-dir` or `--keep-separate-reports` is set, and the merged report no longer loses one of them.  The later suite's report is prefixed `foo_2_`, `foo_3_` and so on.
+- When a teardown node aborts the suite after an earlier teardown node failed, the earlier failure is now kept in the spec's additional failures.  It used to be lost.
+
+### Maintenance
+- Updated dependencies, including gomega v1.45.0, golang.org/x/tools v0.54.0, golang.org/x/sys v0.51.0 and golang.org/x/net v0.65.0.
+
 ## 2.37.0
 
 This release fixes a long standing painful issue.  Going forward if a parallel process panics, Ginkgos output will include details of the panic and which spec was running on the process at the time.  With this change it should generally no longer be necessary to change settings on the output interceptor (the former workaround).
