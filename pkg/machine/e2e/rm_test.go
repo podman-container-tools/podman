@@ -61,6 +61,22 @@ var _ = Describe("podman machine rm", func() {
 		Expect(err).ToNot(HaveOccurred())
 		Expect(sysConnOutput.outputToString()).To(ContainSubstring(name + "--true"))
 
+		// Removing a machine that is not the default keeps the default connection
+		name3 := randomString()
+		i = new(initMachine)
+		session, err = mb.setName(name3).setCmd(i.withFakeImage(mb)).run()
+		Expect(err).ToNot(HaveOccurred())
+		Expect(session).To(Exit(0))
+
+		rm = rmMachine{}
+		removeSession, err = mb.setName(name3).setCmd(rm.withForce()).run()
+		Expect(err).ToNot(HaveOccurred())
+		Expect(removeSession).To(Exit(0))
+
+		sysConnOutput, err = mb.setCmd(bm.withPodmanCommand([]string{"system", "connection", "list", "--format", "{{.Name}}--{{.Default}}"})).run()
+		Expect(err).ToNot(HaveOccurred())
+		Expect(sysConnOutput.outputToString()).To(ContainSubstring(name + "--true"))
+
 		rm = rmMachine{}
 		removeSession, err = mb.setName(name).setCmd(rm.withForce()).run()
 		Expect(err).ToNot(HaveOccurred())
