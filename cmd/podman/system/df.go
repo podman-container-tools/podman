@@ -1,8 +1,8 @@
 package system
 
 import (
-	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"strings"
@@ -45,15 +45,16 @@ func init() {
 	flags.BoolVarP(&dfOptions.Verbose, "verbose", "v", false, "Show detailed information on disk usage")
 
 	formatFlagName := "format"
-	flags.StringVar(&dfOptions.Format, formatFlagName, "", "Pretty-print images using a Go template")
-	_ = dfSystemCommand.RegisterFlagCompletionFunc(formatFlagName, common.AutocompleteFormat(&dfSummary{}))
+	flags.StringVar(&dfOptions.Format, formatFlagName, "", "Format disk usage using JSON or a Go template")
+	_ = dfSystemCommand.RegisterFlagCompletionFunc(formatFlagName, func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		if dfOptions.Verbose {
+			return common.AutocompleteFormat(&dfVerboseReport{})(cmd, args, toComplete)
+		}
+		return common.AutocompleteFormat(&dfSummary{})(cmd, args, toComplete)
+	})
 }
 
 func df(cmd *cobra.Command, _ []string) error {
-	if dfOptions.Format != "" && dfOptions.Verbose {
-		return errors.New("cannot combine --format and --verbose flags")
-	}
-
 	reports, err := registry.ContainerEngine().SystemDf(cmd.Context(), dfOptions)
 	if err != nil {
 		return err
@@ -172,6 +173,10 @@ func printJSON(data []*dfSummary) error {
 }
 
 func printVerbose(cmd *cobra.Command, reports *entities.SystemDfReport) error {
+	if cmd.Flags().Changed("format") {
+		return printVerboseFormat(os.Stdout, reports, dfOptions.Format)
+	}
+
 	rpt := report.New(os.Stdout, cmd.Name())
 	defer rpt.Flush()
 
@@ -230,6 +235,58 @@ func printVerbose(cmd *cobra.Command, reports *entities.SystemDfReport) error {
 		return err
 	}
 	return writeTemplate(rpt, hdrs, dfVolumes)
+}
+
+func printVerboseFormat(output io.Writer, reports *entities.SystemDfReport, format string) error {
+	// Copy the report so nil sections can become empty slices: JSON output then
+	// always has arrays instead of null for containers and volumes.
+	verbose := *reports
+	if verbose.Containers == nil {
+		verbose.Containers = []*entities.SystemDfContainerReport{}
+	}
+	if verbose.Volumes == nil {
+		verbose.Volumes = []*entities.SystemDfVolumeReport{}
+	}
+	data := dfVerboseReport{
+		SystemDfReport: &verbose,
+		Images:         make([]dfVerboseImage, 0, len(reports.Images)),
+	}
+	for _, image := range reports.Images {
+		data.Images = append(data.Images, dfVerboseImage{
+			SystemDfImageReport: image,
+			ID:                  "sha256:" + strings.TrimPrefix(image.ImageID, "sha256:"),
+			VirtualSize:         units.HumanSize(float64(image.Size)),
+		})
+	}
+	if report.IsJSON(format) {
+		bytes, err := json.MarshalIndent(data, "", "    ")
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(output, string(bytes))
+		return err
+	}
+
+	rpt := report.New(output, "system df")
+	defer rpt.Flush()
+
+	// Verbose templates receive the complete report, not one summary row at a time.
+	rpt, err := rpt.Parse(report.OriginUnknown, format)
+	if err != nil {
+		return err
+	}
+	return rpt.Execute(data)
+}
+
+type dfVerboseReport struct {
+	*entities.SystemDfReport
+	Images []dfVerboseImage
+}
+
+type dfVerboseImage struct {
+	*entities.SystemDfImageReport
+	ID          string
+	VirtualSize string
 }
 
 func writeTemplate(rpt *report.Formatter, hdrs []map[string]string, output any) error {
