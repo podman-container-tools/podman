@@ -36,6 +36,7 @@ func BuildLabelsCommand() command.Command {
 }
 
 func ListLabels(args []string, cliConfig types.CLIConfig) {
+	internal.VerifyPackagePathsExist(args)
 	suites := internal.FindSuites(args, cliConfig, false).WithoutState(internal.TestSuiteStateSkippedByFilter)
 	if len(suites) == 0 {
 		command.AbortWith("Found no test suites")

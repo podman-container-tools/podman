@@ -977,20 +977,11 @@ func ParseProcMaps(rd io.Reader) ([]*Mapping, error) {
 func parseProcMapsFromScanner(s *bufio.Scanner) ([]*Mapping, error) {
 	var mapping []*Mapping
 
-	var attrs []string
-	const delimiter = "="
-	r := strings.NewReplacer()
 	for s.Scan() {
-		line := r.Replace(removeLoggingInfo(s.Text()))
+		line := removeLoggingInfo(s.Text())
 		m, err := parseMappingEntry(line)
 		if err != nil {
 			if err == errUnrecognized {
-				// Recognize assignments of the form: attr=value, and replace
-				// $attr with value on subsequent mappings.
-				if attr := strings.SplitN(line, delimiter, 2); len(attr) == 2 {
-					attrs = append(attrs, "$"+strings.TrimSpace(attr[0]), strings.TrimSpace(attr[1]))
-					r = strings.NewReplacer(attrs...)
-				}
 				// Ignore any unrecognized entries
 				continue
 			}

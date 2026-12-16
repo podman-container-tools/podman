@@ -117,16 +117,16 @@ func runSerial(suite TestSuite, ginkgoConfig types.SuiteConfig, reporterConfig t
 		goFlagsConfig.MutexProfile = AbsPathForGeneratedAsset(goFlagsConfig.MutexProfile, suite, cliConfig, 0)
 	}
 	if reporterConfig.JSONReport != "" {
-		reporterConfig.JSONReport = AbsPathForGeneratedAsset(reporterConfig.JSONReport, suite, cliConfig, 0)
+		reporterConfig.JSONReport = AbsPathForGeneratedReport(reporterConfig.JSONReport, suite, cliConfig)
 	}
 	if reporterConfig.GoJSONReport != "" {
-		reporterConfig.GoJSONReport = AbsPathForGeneratedAsset(reporterConfig.GoJSONReport, suite, cliConfig, 0)
+		reporterConfig.GoJSONReport = AbsPathForGeneratedReport(reporterConfig.GoJSONReport, suite, cliConfig)
 	}
 	if reporterConfig.JUnitReport != "" {
-		reporterConfig.JUnitReport = AbsPathForGeneratedAsset(reporterConfig.JUnitReport, suite, cliConfig, 0)
+		reporterConfig.JUnitReport = AbsPathForGeneratedReport(reporterConfig.JUnitReport, suite, cliConfig)
 	}
 	if reporterConfig.TeamcityReport != "" {
-		reporterConfig.TeamcityReport = AbsPathForGeneratedAsset(reporterConfig.TeamcityReport, suite, cliConfig, 0)
+		reporterConfig.TeamcityReport = AbsPathForGeneratedReport(reporterConfig.TeamcityReport, suite, cliConfig)
 	}
 
 	args, err := types.GenerateGinkgoTestRunArgs(ginkgoConfig, reporterConfig, goFlagsConfig)
@@ -204,16 +204,16 @@ func runParallel(suite TestSuite, ginkgoConfig types.SuiteConfig, reporterConfig
 	defer server.Close()
 
 	if reporterConfig.JSONReport != "" {
-		reporterConfig.JSONReport = AbsPathForGeneratedAsset(reporterConfig.JSONReport, suite, cliConfig, 0)
+		reporterConfig.JSONReport = AbsPathForGeneratedReport(reporterConfig.JSONReport, suite, cliConfig)
 	}
 	if reporterConfig.GoJSONReport != "" {
-		reporterConfig.GoJSONReport = AbsPathForGeneratedAsset(reporterConfig.GoJSONReport, suite, cliConfig, 0)
+		reporterConfig.GoJSONReport = AbsPathForGeneratedReport(reporterConfig.GoJSONReport, suite, cliConfig)
 	}
 	if reporterConfig.JUnitReport != "" {
-		reporterConfig.JUnitReport = AbsPathForGeneratedAsset(reporterConfig.JUnitReport, suite, cliConfig, 0)
+		reporterConfig.JUnitReport = AbsPathForGeneratedReport(reporterConfig.JUnitReport, suite, cliConfig)
 	}
 	if reporterConfig.TeamcityReport != "" {
-		reporterConfig.TeamcityReport = AbsPathForGeneratedAsset(reporterConfig.TeamcityReport, suite, cliConfig, 0)
+		reporterConfig.TeamcityReport = AbsPathForGeneratedReport(reporterConfig.TeamcityReport, suite, cliConfig)
 	}
 
 	for proc := 1; proc <= numProcs; proc++ {

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path"
 	"path/filepath"
 
 	"github.com/onsi/ginkgo/v2/internal/reporters"
@@ -15,7 +14,7 @@ import (
 func GenerateGoTestJSONReport(report types.Report, destination string) error {
 	// walk report and generate test2json-compatible objects
 	// JSON-encode the objects into filename
-	if err := os.MkdirAll(path.Dir(destination), 0770); err != nil {
+	if err := os.MkdirAll(filepath.Dir(destination), 0770); err != nil {
 		return err
 	}
 	f, err := os.Create(destination)
@@ -48,7 +47,7 @@ func MergeAndCleanupGoTestJSONReports(sources []string, destination string) ([]s
 		readSources = append(readSources, source)
 	}
 
-	if err := os.MkdirAll(path.Dir(destination), 0770); err != nil {
+	if err := os.MkdirAll(filepath.Dir(destination), 0770); err != nil {
 		return messages, err
 	}
 	if err := os.WriteFile(destination, merged, 0666); err != nil {

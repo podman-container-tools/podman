@@ -16,7 +16,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -335,7 +335,7 @@ func GenerateJUnitReportWithConfig(report types.Report, dst string, config Junit
 		TestSuites: []JUnitTestSuite{suite},
 	}
 
-	if err := os.MkdirAll(path.Dir(dst), 0770); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dst), 0770); err != nil {
 		return err
 	}
 	f, err := os.Create(dst)
@@ -376,7 +376,7 @@ func MergeAndCleanupJUnitReports(sources []string, dst string) ([]string, error)
 		mergedReport.TestSuites = append(mergedReport.TestSuites, report.TestSuites...)
 	}
 
-	if err := os.MkdirAll(path.Dir(dst), 0770); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dst), 0770); err != nil {
 		return messages, err
 	}
 	f, err := os.Create(dst)
