@@ -108,8 +108,9 @@ func RemoveConnections(machines map[string]bool, names ...string) error {
 	return nil
 }
 
-// setNewDefaultConnection iterates through the available system connections and
-// sets the first available connection as the new default
+// setNewDefaultConnection removes the named system connections and, if the
+// default connection was one of them, sets the first available connection as
+// the new default
 func setNewDefaultConnection(cfg *config.ConnectionsFile, dest *config.Destination, service *string, names ...string) {
 	// delete the connection associated with the names and if that connection is
 	// the default, reset the default connection
@@ -125,6 +126,11 @@ func setNewDefaultConnection(cfg *config.ConnectionsFile, dest *config.Destinati
 		if cfg.Connection.Default == name {
 			cfg.Connection.Default = ""
 		}
+	}
+
+	// The default connection was not removed, keep it.
+	if cfg.Connection.Default != "" {
+		return
 	}
 
 	// If there is a podman-machine-default system connection, immediately set that as the new default

@@ -107,6 +107,14 @@ func TestRemoveConnections(t *testing.T) {
 			wantDefault:     "other",
 		},
 		{
+			name:            "default is kept when another machine is removed",
+			connections:     []string{"m2", "m2-root", "m3", "m3-root", "podman-machine-default", "podman-machine-default-root"},
+			defaultConn:     "m2",
+			remove:          []string{"m3", "m3-root"},
+			wantConnections: []string{"m2", "m2-root", "podman-machine-default", "podman-machine-default-root"},
+			wantDefault:     "m2",
+		},
+		{
 			name:            "default moves to podman-machine-default",
 			connections:     []string{"test", "test-root", "podman-machine-default", "podman-machine-default-root"},
 			defaultConn:     "test",
