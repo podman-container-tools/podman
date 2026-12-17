@@ -1,7 +1,7 @@
 package matchers
 
 import (
-	"fmt"
+	"strings"
 
 	"github.com/onsi/gomega/format"
 	"github.com/onsi/gomega/types"
@@ -30,8 +30,30 @@ func (m *OrMatcher) Match(actual any) (success bool, err error) {
 }
 
 func (m *OrMatcher) FailureMessage(actual any) (message string) {
-	// not the most beautiful list of matchers, but not bad either...
-	return format.Message(actual, fmt.Sprintf("To satisfy at least one of these matchers: %s", m.Matchers))
+	messages := make([]string, len(m.Matchers))
+	for i, nested := range m.Matchers {
+		messages[i] = nested.FailureMessage(actual)
+	}
+	return bulletedMessage(actual, "To satisfy at least one of these matchers:", messages)
+}
+
+func bulletedMessage(actual any, heading string, messages []string) string {
+	expected := format.Message(actual, "")
+	b := strings.Builder{}
+	b.WriteString(heading)
+	if len(messages) == 0 {
+		b.WriteString(" []")
+	}
+	for _, msg := range messages {
+		b.WriteString("\n- ")
+		// only a message that restates the same actual is trimmed; a matcher that formats something else
+		// (WithTransform's transformed value, HaveHTTPStatus's response) keeps its own header
+		msg = strings.TrimPrefix(msg, expected)
+		// a trailing newline (gstruct's MatchAllFields) would otherwise leave a line holding only the indent
+		msg = strings.TrimSuffix(msg, "\n")
+		b.WriteString(strings.ReplaceAll(msg, "\n", "\n  "))
+	}
+	return format.Message(actual, b.String())
 }
 
 func (m *OrMatcher) NegatedFailureMessage(actual any) (message string) {

@@ -1,9 +1,6 @@
 package matchers
 
 import (
-	"fmt"
-
-	"github.com/onsi/gomega/format"
 	"github.com/onsi/gomega/types"
 )
 
@@ -31,8 +28,11 @@ func (m *AndMatcher) FailureMessage(actual any) (message string) {
 }
 
 func (m *AndMatcher) NegatedFailureMessage(actual any) (message string) {
-	// not the most beautiful list of matchers, but not bad either...
-	return format.Message(actual, fmt.Sprintf("To not satisfy all of these matchers: %s", m.Matchers))
+	messages := make([]string, len(m.Matchers))
+	for i, nested := range m.Matchers {
+		messages[i] = nested.NegatedFailureMessage(actual)
+	}
+	return bulletedMessage(actual, "To not satisfy all of these matchers:", messages)
 }
 
 func (m *AndMatcher) MatchMayChangeInTheFuture(actual any) bool {
