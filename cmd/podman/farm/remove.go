@@ -65,6 +65,7 @@ func rm(_ *cobra.Command, args []string) error {
 			return errors.New("no existing farms; nothing to remove")
 		}
 
+		defaultRemoved := false
 		for _, k := range args {
 			if _, ok := cfg.Farm.List[k]; !ok {
 				if !rmOpts.Ignore {
@@ -76,6 +77,7 @@ func rm(_ *cobra.Command, args []string) error {
 			deletedFarms = append(deletedFarms, k)
 			if k == cfg.Farm.Default {
 				cfg.Farm.Default = ""
+				defaultRemoved = true
 			}
 		}
 		// Return error if none of the given farms were deleted
@@ -83,8 +85,9 @@ func rm(_ *cobra.Command, args []string) error {
 			return fmt.Errorf("failed to delete farms %q", args)
 		}
 
-		// Set a new default farm if the current default farm has been removed
-		if cfg.Farm.Default == "" && cfg.Farm.List != nil {
+		// Set a new default farm if the current default farm has been removed.
+		// Map iteration order is random, so any remaining farm may be picked.
+		if defaultRemoved && cfg.Farm.List != nil {
 			for k := range cfg.Farm.List {
 				cfg.Farm.Default = k
 				break

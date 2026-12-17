@@ -11,6 +11,8 @@ podman\-farm\-remove - Delete one or more farms
 ## DESCRIPTION
 Delete one or more farms.
 
+If the default farm is removed, one of the remaining farms is chosen at random as the new default farm.
+
 ## OPTIONS
 
 #### **--all**, **-a**
