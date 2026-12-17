@@ -5158,8 +5158,54 @@ invalid kube kind
 		// Removing a 2nd should succeed as well even if no volume matches
 		podmanTest.PodmanExitCleanly("kube", "play", "--down", "--force", kubeYaml)
 
-		// volume should not be deleted on teardown
+		// volume should be deleted on teardown with --force
 		exists := podmanTest.Podman([]string{"volume", "exists", volName})
+		exists.WaitWithDefaultTimeout()
+		Expect(exists).To(ExitWithError(1, ""))
+	})
+
+	const claimName = "shared-claim"
+	const namespacedPVC = `apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ` + claimName + `
+  namespace: example
+`
+	podWithSharedClaim := func(name string) string {
+		GinkgoHelper()
+		ctr := getCtr(withVolumeMount("/data", "", false))
+		pod := getPod(withPodName(name), withVolume(getPersistentVolumeClaimVolume(claimName)), withCtr(ctr))
+		doc, err := getKubeYaml("pod", pod)
+		Expect(err).ToNot(HaveOccurred())
+		return doc
+	}
+
+	It("teardown volume --force with one Pod referencing a declared PVC", func() {
+		Expect(generateMultiDocKubeYaml([]string{podWithSharedClaim("first"), namespacedPVC}, kubeYaml)).To(Succeed())
+
+		podmanTest.PodmanExitCleanly("kube", "play", "--start=false", kubeYaml)
+		down := podmanTest.PodmanExitCleanly("kube", "down", "--force", kubeYaml)
+		Expect(strings.Count(down.OutputToString(), claimName)).To(Equal(1))
+	})
+
+	It("teardown volume --force with two Pods referencing a declared PVC", func() {
+		docs := []string{podWithSharedClaim("first"), podWithSharedClaim("second"), namespacedPVC}
+		Expect(generateMultiDocKubeYaml(docs, kubeYaml)).To(Succeed())
+
+		podmanTest.PodmanExitCleanly("kube", "play", "--start=false", kubeYaml)
+		down := podmanTest.PodmanExitCleanly("kube", "down", "--force", kubeYaml)
+		Expect(strings.Count(down.OutputToString(), claimName)).To(Equal(1))
+	})
+
+	It("teardown volume --force with two Pods sharing a claim without a PVC document", func() {
+		docs := []string{podWithSharedClaim("first"), podWithSharedClaim("second")}
+		Expect(generateMultiDocKubeYaml(docs, kubeYaml)).To(Succeed())
+
+		podmanTest.PodmanExitCleanly("kube", "play", "--start=false", kubeYaml)
+		down := podmanTest.PodmanExitCleanly("kube", "down", "--force", kubeYaml)
+		Expect(strings.Count(down.OutputToString(), claimName)).To(Equal(1))
+
+		exists := podmanTest.Podman([]string{"volume", "exists", claimName})
 		exists.WaitWithDefaultTimeout()
 		Expect(exists).To(ExitWithError(1, ""))
 	})
