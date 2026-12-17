@@ -1067,3 +1067,198 @@ EOF
         "$install_dir/$base-app" \
         "$install_dir/users/$base"
 }
+
+@test "quadlet verb - duplicate quadlet names in different search directories" {
+    local base="dupq-$(safename)"
+    local name="${base}.container"
+    local service_name=$(quadlet_to_service_name "$name")
+    local install_dir=$(get_quadlet_install_dir)
+
+    # A search directory that takes precedence over the install directory:
+    # /run/containers/systemd for root, $XDG_RUNTIME_DIR/containers/systemd
+    # for rootless.
+    local higher_dir
+    if is_rootless; then
+        higher_dir="$XDG_RUNTIME_DIR/containers/systemd"
+    else
+        higher_dir="/run/containers/systemd"
+    fi
+    mkdir -p "$higher_dir"
+
+    cat > "$PODMAN_TMPDIR/$name" <<EOF
+[Container]
+Image=$IMAGE
+ContainerName=${base}-installed
+EOF
+
+    # Same-named Quadlet in the higher-precedence directory. The Quadlet
+    # generator uses the first file with a given name in search path order
+    # and ignores the rest.
+    cat > "$higher_dir/$name" <<EOF
+[Container]
+Image=$IMAGE
+ContainerName=${base}-higher
+EOF
+
+    # Installing the quadlet also reloads systemd, so the generator sees
+    # both files.
+    run_podman quadlet install "$PODMAN_TMPDIR/$name"
+    assert "$output" =~ "$install_dir/$name" "install output should contain the installed path"
+
+    # Both Quadlets are listed, in search path order: the higher-precedence
+    # one first. Regression test: duplicates used to collapse into a single
+    # entry pointing at the shadowed file plus a bogus empty entry, and a
+    # spurious "Unexpected unit returned by systemd" error was logged.
+    run_podman quadlet list --noheading --filter "name=$name" --format '{{.Path}}'
+    assert "${#lines[@]}" -eq 2 "list should show both duplicate quadlets, got: $output"
+    assert "${lines[0]}" =~ "$higher_dir/$name" "first entry should be the higher-precedence quadlet"
+    assert "${lines[1]}" =~ "$install_dir/$name" "second entry should be the installed quadlet"
+
+    # The generated unit was created from the higher-precedence quadlet.
+    run systemctl cat "$service_name"
+    assert "$output" =~ "SourcePath=$higher_dir/$name" "generator should use the higher-precedence quadlet"
+
+    # Neither quadlet belongs to an application, so removing the quadlet
+    # by name is ambiguous and must fail, listing all matching files.
+    run_podman 125 quadlet rm "$name"
+    assert "$output" =~ "ambiguous" "rm should refuse to remove an ambiguous quadlet name"
+    assert "$output" =~ "$higher_dir/$name" "ambiguity error should list the higher-precedence quadlet"
+    assert "$output" =~ "$install_dir/$name" "ambiguity error should list the installed quadlet"
+
+    # Both files must still be in place.
+    test -f "$higher_dir/$name" || die "higher-precedence quadlet should not have been removed"
+    test -f "$install_dir/$name" || die "installed quadlet should not have been removed"
+
+    # --application cannot disambiguate these files because neither
+    # belongs to an application; remove them directly.
+    rm -f "$higher_dir/$name" "$install_dir/$name"
+    systemctl daemon-reload
+
+    run_podman quadlet list --filter "name=$name"
+    assert "$output" !~ "$name" "list should not contain the quadlet after removal"
+
+    run systemctl status "$service_name"
+    assert $status -eq 4 "systemd unit should not exist after removing all duplicates"
+}
+
+@test "quadlet verb - duplicate quadlet names in applications can be disambiguated with --application" {
+    local base="dupapp-$(safename)"
+    local name="${base}.container"
+
+    # Two quadlet files with the same name but different contents, installed
+    # into two different applications.
+    mkdir -p "$PODMAN_TMPDIR/one-src" "$PODMAN_TMPDIR/two-src"
+    cat > "$PODMAN_TMPDIR/one-src/$name" <<EOF
+[Container]
+Image=$IMAGE
+Environment=APP=ONE
+EOF
+    cat > "$PODMAN_TMPDIR/two-src/$name" <<EOF
+[Container]
+Image=$IMAGE
+Environment=APP=TWO
+EOF
+
+    run_podman quadlet install --application "${base}-one" "$PODMAN_TMPDIR/one-src/$name"
+    run_podman quadlet install --application "${base}-two" "$PODMAN_TMPDIR/two-src/$name"
+
+    # Both files exist on disk.
+    run_podman quadlet list --noheading --filter "name=$name" --format '{{.Path}}'
+    assert "${#lines[@]}" -eq 2 "list should show both installed quadlets, got: $output"
+
+    # Printing the ambiguous name fails and lists all matching files.
+    run_podman 125 quadlet print "$name"
+    assert "$output" =~ "ambiguous" "print should refuse an ambiguous quadlet name"
+    assert "$output" =~ "${base}-one/$name" "ambiguity error should list the first application's quadlet"
+    assert "$output" =~ "${base}-two/$name" "ambiguity error should list the second application's quadlet"
+
+    # --application disambiguates print.
+    run_podman quadlet print --application "${base}-one" "$name"
+    assert "$output" =~ "APP=ONE" "print --application should print the quadlet of the given application"
+
+    run_podman quadlet print --application "${base}-two" "$name"
+    assert "$output" =~ "APP=TWO" "print --application should print the quadlet of the given application"
+
+    # An application that does not contain the quadlet is an error.
+    run_podman 125 quadlet print --application "nonexistent-${base}" "$name"
+    assert "$output" =~ "not found in application" "print with a wrong application should fail"
+
+    # Removing the ambiguous name fails.
+    run_podman 125 quadlet rm "$name"
+    assert "$output" =~ "ambiguous" "rm should refuse an ambiguous quadlet name"
+
+    # The quadlets are part of applications, so removing them requires
+    # --recursive, just like without --application.
+    run_podman 125 quadlet rm --application "${base}-one" "$name"
+    assert "$output" =~ "recursive option is not set" "rm of an application quadlet requires --recursive"
+
+    # --application cannot be combined with --all.
+    run_podman 125 quadlet rm --all --application "${base}-one"
+    assert "$output" =~ "cannot be used with --all" "rm --all should fail when --application is passed"
+
+    # --application cannot be used when removing an application itself.
+    run_podman 125 quadlet rm --application "${base}-one" "${base}-two"
+    assert "$output" =~ "cannot be used when removing an application" "rm --application should fail for an application name"
+
+    # Removing with --application and --recursive removes only the one
+    # application; the other application and its quadlet survive.
+    run_podman quadlet rm --recursive --application "${base}-one" "$name"
+    assert "$output" =~ "$name" "rm --application should remove the quadlet"
+
+    local install_dir=$(get_quadlet_install_dir)
+    if [[ -d "$install_dir/${base}-one" ]]; then
+        die "application folder should not exist after removal"
+    fi
+    test -f "$install_dir/${base}-two/$name" || die "the other application's quadlet should still exist"
+
+    # With only one quadlet left, the name is no longer ambiguous.
+    run_podman quadlet print "$name"
+    assert "$output" =~ "APP=TWO" "print should now print the only remaining quadlet"
+
+    # Clean up the remaining application.
+    run_podman quadlet rm --recursive --application "${base}-two" "$name"
+}
+
+@test "quadlet verb - install warns when installed quadlet is shadowed" {
+    local base="dupwarn-$(safename)"
+    local name="${base}.container"
+
+    cat > "$PODMAN_TMPDIR/$name" <<EOF
+[Container]
+Image=$IMAGE
+EOF
+
+    # Install the same quadlet name into two applications. The generator
+    # uses the lexicographically first application directory; the second
+    # install is shadowed and must warn about it.
+    run_podman quadlet install --application "${base}-one" "$PODMAN_TMPDIR/$name"
+    assert "$output" !~ "Warning" "first install should not warn"
+
+    run_podman quadlet install --application "${base}-two" "$PODMAN_TMPDIR/$name"
+    assert "$output" =~ "Warning" "second install should warn about the shadowed quadlet"
+    assert "$output" =~ "${base}-one/$name" "warning should name the shadowing quadlet"
+
+    # Both files exist on disk; both are listed.
+    run_podman quadlet list --noheading --filter "name=$name" --format '{{.Path}}'
+    assert "${#lines[@]}" -eq 2 "list should show both installed quadlets, got: $output"
+
+    # Clean up the applications created by this test.
+    local install_dir=$(get_quadlet_install_dir)
+    rm -rf "$install_dir/${base}-one" "$install_dir/${base}-two"
+}
+
+@test "quadlet verb - install rejects .quadlets files with duplicate FileNames" {
+    local quadlets_file=$PODMAN_TMPDIR/dupnames.quadlets
+    cat > $quadlets_file <<EOF
+# FileName=samename
+[Container]
+Image=$IMAGE
+---
+# FileName=samename
+[Container]
+Image=$IMAGE
+EOF
+
+    run_podman 125 quadlet install $quadlets_file
+    assert "$output" =~ "duplicate FileName" "install should reject duplicate FileNames"
+}

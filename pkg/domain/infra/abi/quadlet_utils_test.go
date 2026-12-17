@@ -243,3 +243,108 @@ func TestGetQuadlets(t *testing.T) {
 		t.Errorf("getQuadlets on missing directory = %v, want empty", got)
 	}
 }
+
+func TestCollectQuadlets(t *testing.T) {
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+
+	writeQuadlet := func(dir, name string) {
+		t.Helper()
+		err := os.WriteFile(filepath.Join(dir, name), []byte("[Container]\nImage=docker.io/library/alpine:latest\n"), 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Two Quadlets with the same name in different search directories, one
+	// Quadlet only in the second directory, and a template Quadlet present
+	// in both directories.
+	writeQuadlet(dirA, "dup.container")
+	writeQuadlet(dirB, "dup.container")
+	writeQuadlet(dirB, "only-b.container")
+	writeQuadlet(dirA, "tmpl@.container")
+	writeQuadlet(dirB, "tmpl@.container")
+
+	quadletDirs := []string{dirA, dirB}
+	rootDirs := []string{dirA, dirB}
+
+	reports, reportsByService, concreteServiceNames, templateServiceNames := collectQuadlets(quadletDirs, rootDirs)
+
+	// All five Quadlet files are reported, in search path order (each
+	// directory in order, files within a directory in lexical order): the
+	// Quadlet generator uses the first one it finds for a given name, so
+	// the reports must preserve that order.
+	wantPaths := []string{
+		filepath.Join(dirA, "dup.container"),
+		filepath.Join(dirA, "tmpl@.container"),
+		filepath.Join(dirB, "dup.container"),
+		filepath.Join(dirB, "only-b.container"),
+		filepath.Join(dirB, "tmpl@.container"),
+	}
+	var gotPaths []string
+	for _, report := range reports {
+		gotPaths = append(gotPaths, report.Path)
+	}
+	if !slices.Equal(gotPaths, wantPaths) {
+		t.Errorf("collectQuadlets reports = %v, want %v", gotPaths, wantPaths)
+	}
+
+	// Statuses are not determined here; they are filled in by the caller
+	// after querying systemd.
+	for _, report := range reports {
+		if report.Status != "Not loaded" {
+			t.Errorf("report for %q has status %q, want %q", report.Path, report.Status, "Not loaded")
+		}
+	}
+
+	// Each service name is queried only once, even when multiple Quadlets
+	// generate it.
+	wantConcrete := []string{"dup.service", "only-b.service"}
+	if !slices.Equal(concreteServiceNames, wantConcrete) {
+		t.Errorf("concreteServiceNames = %v, want %v", concreteServiceNames, wantConcrete)
+	}
+	wantTemplates := []string{"tmpl@.service"}
+	if !slices.Equal(templateServiceNames, wantTemplates) {
+		t.Errorf("templateServiceNames = %v, want %v", templateServiceNames, wantTemplates)
+	}
+
+	// All Quadlets generating a service name are kept.
+	if got := len(reportsByService["dup.service"]); got != 2 {
+		t.Errorf("reportsByService[dup.service] has %d entries, want 2", got)
+	}
+	if got := len(reportsByService["tmpl@.service"]); got != 2 {
+		t.Errorf("reportsByService[tmpl@.service] has %d entries, want 2", got)
+	}
+	if got := len(reportsByService["only-b.service"]); got != 1 {
+		t.Errorf("reportsByService[only-b.service] has %d entries, want 1", got)
+	}
+
+	// The first report for a duplicated service name is the Quadlet the
+	// generator uses.
+	dupReports := reportsByService["dup.service"]
+	if dupReports[0].Path != filepath.Join(dirA, "dup.container") {
+		t.Errorf("first dup.service report = %q, want %q", dupReports[0].Path, filepath.Join(dirA, "dup.container"))
+	}
+}
+
+func TestCollectQuadletsInvalidQuadlet(t *testing.T) {
+	dir := t.TempDir()
+	// A Quadlet file that cannot be parsed must still be reported, with
+	// its error as status, and must not end up in the service name lists.
+	err := os.WriteFile(filepath.Join(dir, "broken.container"), []byte("this is not a unit file\n===\n"), 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reports, reportsByService, concreteServiceNames, templateServiceNames := collectQuadlets([]string{dir}, []string{dir})
+
+	if len(reports) != 1 {
+		t.Fatalf("collectQuadlets reported %d Quadlets, want 1", len(reports))
+	}
+	if reports[0].Status == "" || reports[0].Status == "Not loaded" {
+		t.Errorf("invalid Quadlet status = %q, want an error message", reports[0].Status)
+	}
+	if len(reportsByService) != 0 || len(concreteServiceNames) != 0 || len(templateServiceNames) != 0 {
+		t.Errorf("invalid Quadlet must not contribute service names, got reports=%v concrete=%v templates=%v", reportsByService, concreteServiceNames, templateServiceNames)
+	}
+}

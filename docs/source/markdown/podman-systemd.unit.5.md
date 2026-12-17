@@ -43,6 +43,37 @@ Quadlet files for non-root users can be placed in the following directories:
  * /usr/share/containers/systemd/users/${UID}
  * /usr/share/containers/systemd/users/
 
+### Duplicate Quadlet files
+
+More than one Quadlet file with the same name can exist in the search paths,
+for example one in `/etc/containers/systemd` and one in
+`/usr/share/containers/systemd`, or one in each of two Quadlet application
+subdirectories. Quadlet files are identified by their file name, not by their
+contents. The Quadlet generator searches the directories in the order defined
+by the search paths above and uses the first file with a given name; files
+with the same name found later are ignored.
+
+Within a single search directory, files in subdirectories (Quadlet
+applications) are searched after the files in the directory itself, so a
+Quadlet in the top level of a search directory takes precedence over a
+Quadlet with the same name in one of its application subdirectories. Sibling
+subdirectories are searched in alphabetical order.
+
+Two Quadlet files should not generate the same systemd service file name,
+for example by setting the same `ServiceName=` key in both files or by using
+Quadlets of different types with the same base name (e.g.
+`myquadlet.container` and `myquadlet.kube`); the service file generated for
+one of them would overwrite the service file of the other one.
+
+`podman quadlet list` lists all Quadlet files found in the search paths,
+including duplicates, in search path order; the first entry with a given
+name is the one the generator uses. `podman quadlet rm` and `podman quadlet
+print` refuse to operate on a name that matches more than one Quadlet file,
+because it is not clear which file is meant; the error lists all matching
+files. Use `--application` to specify which application the Quadlet belongs
+to in order to disambiguate. `podman quadlet rm --all` removes all Quadlet
+files regardless of duplicate names.
+
 ### Using symbolic links
 
 Quadlet supports using symbolic links for the base of the search paths and inside them.

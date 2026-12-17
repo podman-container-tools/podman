@@ -10,6 +10,8 @@ podman\-quadlet\-list - List installed quadlets (alias ls)
 
 List all Quadlets configured for the current user. Outputs the following by default: quadlet name, systemd unit name, file path, status, application and pod.
 
+Note: Multiple Quadlet files can share the same name, for example when they exist in different search directories or in different application subdirectories. All of them are listed, in search path order; the Quadlet generator uses the first file with a given name and ignores the rest. See **podman-systemd.unit(5)** for details on how duplicate Quadlet names are resolved.
+
 ## OPTIONS
 
 #### **--filter**, **-f**=*filter*

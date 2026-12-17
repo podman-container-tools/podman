@@ -32,6 +32,11 @@ var (
 	// ErrNoSuchQuadlet indicates the requested quadlet does not exist
 	ErrNoSuchQuadlet = errors.New("no such quadlet")
 
+	// ErrAmbiguousQuadlet indicates that multiple Quadlets with the given
+	// name exist in the Quadlet search paths and the request does not
+	// specify which of them is meant.
+	ErrAmbiguousQuadlet = errors.New("ambiguous quadlet")
+
 	// ErrDepExists indicates that the current object has dependencies and
 	// cannot be removed before them.
 	ErrDepExists = errors.New("dependency exists")
