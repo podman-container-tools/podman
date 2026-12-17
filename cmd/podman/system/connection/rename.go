@@ -2,6 +2,7 @@ package connection
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/spf13/cobra"
 	"go.podman.io/common/pkg/config"
@@ -44,6 +45,19 @@ func rename(_ *cobra.Command, args []string) error {
 
 		if cfg.Connection.Default == args[0] {
 			cfg.Connection.Default = args[1]
+		}
+
+		// Update farms that use the renamed connection
+		for k, v := range cfg.Farm.List {
+			index := slices.Index(v, args[0])
+			if index == -1 {
+				continue
+			}
+			if slices.Contains(v, args[1]) {
+				cfg.Farm.List[k] = slices.Delete(v, index, index+1)
+			} else {
+				v[index] = args[1]
+			}
 		}
 
 		return nil
