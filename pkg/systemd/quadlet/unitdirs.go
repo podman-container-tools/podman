@@ -19,6 +19,31 @@ func IsExtSupported(filename string) bool {
 	return ok
 }
 
+// GetUnitFilesInDir returns the paths of all Quadlet files directly stored in
+// the given directory, i.e. all files whose name has a supported Quadlet
+// extension, in lexical order. Subdirectories are skipped. This is the file
+// selection used by the Quadlet generator when generating unit files; other
+// consumers, e.g. `podman quadlet list`, should use it as well to stay
+// consistent with what the generator processes.
+func GetUnitFilesInDir(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+
+	files := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		if IsExtSupported(entry.Name()) {
+			files = append(files, filepath.Join(dir, entry.Name()))
+		}
+	}
+
+	return files, nil
+}
+
 // This returns default install paths for .Quadlet files for `rootless` and `root` user.
 // Defaults to `/etc/containers/systemd` for root user and `$XDG_CONFIG_HOME/containers/systemd`
 // for rootless users.

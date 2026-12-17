@@ -996,3 +996,74 @@ EOF
         die "application directory should not exist after --all --recursive removal"
     fi
 }
+
+# `podman quadlet list` must scan the same directories as the Quadlet
+# generator does when generating unit files: directories that are
+# intentionally ignored during generation - drop-in directories and,
+# when running as root, the "users" subdirectories handled by the user
+# generator - must not be listed.
+@test "quadlet verb - list only includes quadlets from generator directories" {
+    local base="qlist-gen-$(safename)"
+    local install_dir=$(get_quadlet_install_dir)
+    mkdir -p "$install_dir"
+
+    # A top-level quadlet: listed without an application.
+    cat > "$install_dir/$base-top.container" <<EOF
+[Container]
+Image=$IMAGE
+EOF
+
+    # An application with a nested quadlet: both are listed with the
+    # application name.
+    mkdir -p "$install_dir/$base-app/sub"
+    cat > "$install_dir/$base-app/$base-one.container" <<EOF
+[Container]
+Image=$IMAGE
+EOF
+    cat > "$install_dir/$base-app/sub/$base-nested.container" <<EOF
+[Container]
+Image=$IMAGE
+EOF
+
+    # Quadlets inside drop-in directories are not used for unit
+    # generation and must not be listed.
+    mkdir -p "$install_dir/$base-top.container.d"
+    cat > "$install_dir/$base-top.container.d/$base-dropin.container" <<EOF
+[Container]
+Image=$IMAGE
+EOF
+
+    run_podman quadlet list --noheading --filter "name=$base*" --format '{{.Name}}:{{.App}}'
+
+    # The top-level quadlet is listed without an application; check for
+    # the exact line so that a non-empty application cannot slip by.
+    local found=0
+    for line in "${lines[@]}"; do
+        if [ "$line" = "$base-top.container:" ]; then
+            found=1
+        fi
+    done
+    assert "$found" -eq 1 "top-level quadlet should be listed without an application"
+
+    assert "$output" =~ "$base-one.container:$base-app" "application quadlet should be listed with its application name"
+    assert "$output" =~ "$base-nested.container:$base-app" "nested quadlet should be listed with its application name"
+    assert "$output" !~ "$base-dropin.container" "quadlet in a drop-in directory must not be listed"
+
+    # As root, the "users" subdirectories belong to the user generator
+    # and must not be listed.
+    if ! is_rootless; then
+        mkdir -p "$install_dir/users/$base"
+        cat > "$install_dir/users/$base/$base-user.container" <<EOF
+[Container]
+Image=$IMAGE
+EOF
+        run_podman quadlet list --noheading --filter "name=$base-user.container"
+        assert "$output" !~ "$base-user.container" "quadlets below users/ must not be listed as root"
+    fi
+
+    # Clean up everything this test created.
+    rm -rf "$install_dir/$base-top.container" \
+        "$install_dir/$base-top.container.d" \
+        "$install_dir/$base-app" \
+        "$install_dir/users/$base"
+}

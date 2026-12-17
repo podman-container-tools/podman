@@ -79,32 +79,67 @@ func generateQuadletFilters(filters []string) (QuadletFilter, error) {
 	}, nil
 }
 
-func getQuadlets(dir string) ([]string, error) {
-	reports := make([]string, 0)
-
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			if !errors.Is(err, fs.ErrNotExist) {
-				logrus.Warnf("Error descending into path %s: %v", path, err)
-			}
-			return filepath.SkipDir
-		}
-
-		if d.IsDir() {
-			return nil
-		}
-
-		if systemdquadlet.IsExtSupported(d.Name()) {
-			reports = append(reports, path)
-		}
-
-		return nil
-	})
+// getQuadlets returns the paths of all Quadlet files directly stored in the
+// given directory, as selected by systemdquadlet.GetUnitFilesInDir - the same
+// selection the Quadlet generator applies when loading unit files.
+// Subdirectories are not scanned; callers must pass every directory that
+// should be searched for Quadlets, e.g. all directories returned by
+// systemdquadlet.GetUnitDirs. Directories that cannot be read are warned
+// about and skipped instead of failing the whole listing.
+func getQuadlets(dir string) []string {
+	files, err := systemdquadlet.GetUnitFilesInDir(dir)
 	if err != nil {
-		return nil, err
+		if !errors.Is(err, fs.ErrNotExist) {
+			logrus.Warnf("Error reading Quadlet directory %s: %v", dir, err)
+		}
+		return nil
 	}
 
-	return reports, nil
+	return files
+}
+
+// getQuadletApplication returns the name of the application the Quadlet at
+// the given path belongs to, or an empty string if it does not belong to
+// one. An application is a group of Quadlets stored in a subdirectory of a
+// root unit directory; the application name is the first path component of
+// the Quadlet's path relative to the root unit directory it is stored in.
+func getQuadletApplication(rootDirs []string, quadletPath string) string {
+	base := filepath.Base(quadletPath)
+
+	var app string
+	var appRelLen int
+
+	for _, root := range rootDirs {
+		rel, err := filepath.Rel(root, quadletPath)
+		if err != nil {
+			continue
+		}
+
+		// The Quadlet is stored directly in this root directory and
+		// therefore not part of an application. This also makes sure
+		// that, e.g., a rootless Quadlet stored in its own user's UID
+		// directory is not reported as part of an application named
+		// after that directory.
+		if rel == "." || rel == base {
+			return ""
+		}
+
+		// The Quadlet is not stored within this root directory.
+		if rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			continue
+		}
+
+		// A Quadlet can be nested in multiple root directories (for
+		// rootless users both the "users" directory and the user's own
+		// UID directory are roots); the deepest root directory wins,
+		// which is the one with the shortest relative path.
+		if appRelLen == 0 || len(rel) < appRelLen {
+			appRelLen = len(rel)
+			app, _, _ = strings.Cut(rel, string(os.PathSeparator))
+		}
+	}
+
+	return app
 }
 
 func getAllQuadlets(ctx context.Context, conn *dbus.Conn) ([]*entities.ListQuadlet, error) {
@@ -113,30 +148,34 @@ func getAllQuadlets(ctx context.Context, conn *dbus.Conn) ([]*entities.ListQuadl
 	// Service name -> quadlet
 	partialReports := make(map[string]entities.ListQuadlet)
 
-	// Get the root paths of all quadlets available to the current user
-	quadletDirs := systemdquadlet.GetUnitDirs(rootless.IsRootless(), false)
+	isRootless := rootless.IsRootless()
+
+	// Get the paths of all quadlets available to the current user. These are
+	// the exact same directories the Quadlet generator scans when generating
+	// unit files, including its filtering of directories that do not contain
+	// Quadlets for the current user. For example, when running as root, the
+	// "users" subdirectories of the system unit directories and all their
+	// contents are ignored because they are handled by the user generator.
+	quadletDirs := systemdquadlet.GetUnitDirs(isRootless, true)
+
+	// The root unit directories are needed to determine the application a
+	// Quadlet belongs to.
+	rootDirs := systemdquadlet.GetUnitDirs(isRootless, false)
 
 	concreteServiceNames := make([]string, 0)
 	templateServiceNames := make([]string, 0)
 
 	// for every quadlet dir, let's get the quadlets
 	for _, dir := range quadletDirs {
-		quadlets, err := getQuadlets(dir)
-		if err != nil {
-			return nil, err
-		}
+		quadlets := getQuadlets(dir)
 
 		// for every quadlet we found, let's get the corresponding service name
 		for _, quadlet := range quadlets {
 			basename := filepath.Base(quadlet)
-			app := ""
 
-			// Let's compare how "nested" the quadlet is
-			// if he is not at the root directory we use the first directory as app name
-			rel, err := filepath.Rel(dir, quadlet)
-			if err == nil && rel != basename {
-				app = strings.Split(rel, string(filepath.Separator))[0]
-			}
+			// A Quadlet stored in a subdirectory of a root unit directory
+			// is part of the application named after that subdirectory.
+			app := getQuadletApplication(rootDirs, quadlet)
 
 			report := entities.ListQuadlet{
 				Name: basename,
