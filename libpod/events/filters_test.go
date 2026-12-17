@@ -108,3 +108,35 @@ func TestGenerateEventFilter_KnownFilters(t *testing.T) {
 		})
 	}
 }
+
+// TestGenerateEventFilters_Label verifies that an event must match every label
+// filter, while repeated filters with another key match any of the values.
+func TestGenerateEventFilters_Label(t *testing.T) {
+	event := Event{
+		Type:   Container,
+		Name:   "ctr",
+		Status: Start,
+		Details: Details{
+			Attributes: map[string]string{"a": "1", "b": "2"},
+		},
+	}
+
+	tests := []struct {
+		name      string
+		filters   []string
+		wantMatch bool
+	}{
+		{"all labels match", []string{"label=a=1", "label=b=2"}, true},
+		{"one label value differs", []string{"label=a=0", "label=b=2"}, false},
+		{"one label key is missing", []string{"label=a", "label=c"}, false},
+		{"other keys match any value", []string{"event=stop", "event=start", "label=a=1"}, true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			filterMap, err := generateEventFilters(tc.filters, "", "")
+			require.NoError(t, err)
+			require.Equal(t, tc.wantMatch, applyFilters(&event, filterMap))
+		})
+	}
+}
