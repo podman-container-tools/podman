@@ -46,6 +46,19 @@ func TestCleanupStaleGVProxyFailsWithoutPIDFile(t *testing.T) {
 	require.ErrorContains(t, err, "reading gvproxy PID file")
 }
 
+// EnsureWinProxy must not launch a second proxy when the machine's named
+// pipe is already being served.
+func TestEnsureWinProxyAlreadyServing(t *testing.T) {
+	pipeName, closePipe := testNamedPipe(t)
+	defer func() { _ = closePipe() }()
+
+	// testNamedPipe creates \\.\pipe\podman-machine-test-<pid>; the machine
+	// name that maps to it through WithPodmanPrefix is machine-test-<pid>.
+	name := pipeName[len("podman-"):]
+	err := EnsureWinProxy(WinProxyOpts{Name: name})
+	require.NoError(t, err)
+}
+
 // CreateNewItemWithPowerShell creates a new item using PowerShell.
 // It's an helper to easily create junctions on Windows (as well as other file types).
 // It constructs a PowerShell command to create a new item at the specified path with the given item type.

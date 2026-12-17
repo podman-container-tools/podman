@@ -11,6 +11,7 @@
 		</HarvestDirectory>
 		<BindPath Include="..\docs" />
 		<Compile Include="podman-main.wxs;podman-ui-main.wxs;podman-ui-welcome-dlg.wxs" />
+		<EmbeddedResource Include="l10n\en-us.wxl" />
 	</ItemGroup>
 	<ItemGroup>
 		<PackageReference Include="PanelSwWixExtension4" Version="5.4.5.422" />
