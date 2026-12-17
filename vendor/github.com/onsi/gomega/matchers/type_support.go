@@ -28,6 +28,9 @@ type omegaMatcher interface {
 }
 
 func isBool(a any) bool {
+	if a == nil {
+		return false
+	}
 	return reflect.TypeOf(a).Kind() == reflect.Bool
 }
 
@@ -40,16 +43,25 @@ func isNumber(a any) bool {
 }
 
 func isInteger(a any) bool {
+	if a == nil {
+		return false
+	}
 	kind := reflect.TypeOf(a).Kind()
 	return reflect.Int <= kind && kind <= reflect.Int64
 }
 
 func isUnsignedInteger(a any) bool {
+	if a == nil {
+		return false
+	}
 	kind := reflect.TypeOf(a).Kind()
 	return reflect.Uint <= kind && kind <= reflect.Uint64
 }
 
 func isFloat(a any) bool {
+	if a == nil {
+		return false
+	}
 	kind := reflect.TypeOf(a).Kind()
 	return reflect.Float32 <= kind && kind <= reflect.Float64
 }
