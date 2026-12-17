@@ -338,5 +338,20 @@ farm2 [QA] false true
 			Expect(session).Should(ExitCleanly())
 			Expect(session.OutputToString()).To(Equal(""))
 		})
+
+		It("renaming a connection updates farms", func() {
+			listFarms := []string{"farm", "list", "--format", "{{.Name}} {{.Connections}}"}
+			podmanTest.PodmanExitCleanly("farm", "create", "farm1", "QA", "QB")
+			podmanTest.PodmanExitCleanly("farm", "create", "farm2", "QA")
+
+			podmanTest.PodmanExitCleanly("system", "connection", "rename", "QA", "QE")
+			session := podmanTest.PodmanExitCleanly(listFarms...)
+			Expect(session.OutputToStringArray()).To(Equal([]string{"farm1 [QE QB]", "farm2 [QE]"}))
+
+			// Renaming onto a connection that is already in the farm must not duplicate it
+			podmanTest.PodmanExitCleanly("system", "connection", "rename", "QE", "QB")
+			session = podmanTest.PodmanExitCleanly(listFarms...)
+			Expect(session.OutputToStringArray()).To(Equal([]string{"farm1 [QB]", "farm2 [QB]"}))
+		})
 	})
 })
