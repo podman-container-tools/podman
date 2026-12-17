@@ -541,6 +541,12 @@ func (c *Container) generateInspectContainerHostConfig(ctrSpec *spec.Spec, named
 		if ctrSpec.Process.OOMScoreAdj != nil {
 			hostConfig.OomScoreAdj = *ctrSpec.Process.OOMScoreAdj
 		}
+		if ctrSpec.Process.Scheduler != nil {
+			// Report the policy the way it is given on the command
+			// line, e.g. "ext" for "SCHED_EXT".
+			policy := string(ctrSpec.Process.Scheduler.Policy)
+			hostConfig.SchedPolicy = strings.ToLower(strings.TrimPrefix(policy, "SCHED_"))
+		}
 	}
 
 	hostConfig.SecurityOpt = c.GetSecurityOptions()

@@ -957,6 +957,9 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 	if c.OCIRuntime != "" {
 		s.OCIRuntime = c.OCIRuntime
 	}
+	if c.SchedPolicy != "" {
+		s.SchedPolicy = c.SchedPolicy
+	}
 	if c.Restart != "" {
 		policy, retries, err := util.ParseRestartPolicy(c.Restart)
 		if err != nil {

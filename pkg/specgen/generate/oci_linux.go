@@ -350,6 +350,24 @@ func SpecGenToOCI(_ context.Context, s *specgen.SpecGenerator, rt *libpod.Runtim
 		g.SetProcessOOMScoreAdj(*s.OOMScoreAdj)
 	}
 
+	if s.SchedPolicy != "" {
+		var policy spec.LinuxSchedulerPolicy
+		switch strings.ToLower(s.SchedPolicy) {
+		case "other":
+			policy = spec.SchedOther
+		case "batch":
+			policy = spec.SchedBatch
+		case "idle":
+			policy = spec.SchedIdle
+		case "ext":
+			// SCHED_EXT is not defined in the OCI runtime spec yet.
+			policy = "SCHED_EXT"
+		default:
+			return nil, fmt.Errorf("invalid scheduling policy %q", s.SchedPolicy)
+		}
+		g.Config.Process.Scheduler = &spec.Scheduler{Policy: policy}
+	}
+
 	setProcOpts(s, &g)
 	roFS := false
 	if s.ReadOnlyFilesystem != nil {
