@@ -1574,14 +1574,14 @@ func (ic *ContainerEngine) playKubePVC(ctx context.Context, mountLabel string, p
 			if err != nil {
 				return nil, fmt.Errorf("cannot convert uid %s to integer: %w", v, err)
 			}
-			volOptions = append(volOptions, libpod.WithVolumeUID(uid))
+			volOptions = append(volOptions, libpod.WithVolumeUID(uid), libpod.WithVolumeNoChown())
 			opts["UID"] = v
 		case util.VolumeGIDAnnotation:
 			gid, err := strconv.Atoi(v)
 			if err != nil {
 				return nil, fmt.Errorf("cannot convert gid %s to integer: %w", v, err)
 			}
-			volOptions = append(volOptions, libpod.WithVolumeGID(gid))
+			volOptions = append(volOptions, libpod.WithVolumeGID(gid), libpod.WithVolumeNoChown())
 			opts["GID"] = v
 		case util.VolumeMountOptsAnnotation:
 			opts["o"] = v
