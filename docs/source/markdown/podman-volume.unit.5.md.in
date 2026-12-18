@@ -83,10 +83,10 @@ performance and robustness reasons.
 The format of the name is the same as when passed to `podman pull`. So, it supports using
 `:tag` or digests to guarantee the specific image version.
 
-Special case:
-
-* If the `name` of the image ends with `.image`, Quadlet will use the image
-pulled by the corresponding `.image` file, and the generated systemd service contains a dependency on the `$name-image.service` (or the service name set in the .image file). Note: the corresponding `.image` file must exist.
+If the image name ends with `.image` or `.build`, Quadlet uses the image
+pulled or built by the referenced unit and adds a dependency on its generated
+service. For example, Quadlet looks for `app@blue.image` first and falls back
+to `app@.image` if the instance is missing.
 
 ### `Label=`
 

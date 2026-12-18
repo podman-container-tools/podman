@@ -574,6 +574,44 @@ EOF
     run_podman network rm $network_name_instance
 }
 
+@test "quadlet - explicit volume template instances" {
+    local name=$(safename)
+    local template="data-$name"
+    local quadlet_tmpdir=$(mktemp -d --tmpdir="$PODMAN_TMPDIR" quadlet.XXXXXX)
+    cat > "$PODMAN_TMPDIR/$template@.volume" <<EOF
+[Volume]
+VolumeName=%i
+Label=instance=%i
+EOF
+    run_quadlet "$PODMAN_TMPDIR/$template@.volume" "$quadlet_tmpdir"
+
+    cat > "$PODMAN_TMPDIR/$name.container" <<EOF
+[Container]
+Image=$IMAGE
+Exec=top
+Volume=$template@%N-config.volume:/config
+Volume=$template@%N-data.volume:/data
+EOF
+    run_quadlet "$PODMAN_TMPDIR/$name.container" "$quadlet_tmpdir"
+
+    run_podman 1 volume exists "$name-config"
+    run_podman 1 volume exists "$name-data"
+    service_setup "$QUADLET_SERVICE_NAME"
+
+    local dest
+    for dest in config data; do
+        # Only the volume service sets this label, so an auto-created volume would fail.
+        run_podman volume inspect --format '{{.Labels.instance}}' "$name-$dest"
+        assert "$output" = "$name-$dest" "volume template created the $dest instance"
+
+        run_podman container inspect --format "{{range .Mounts}}{{if eq .Destination \"/$dest\"}}{{.Name}}{{end}}{{end}}" "$QUADLET_CONTAINER_NAME"
+        assert "$output" = "$name-$dest" "container mounted the $dest instance at /$dest"
+    done
+
+    service_cleanup "$QUADLET_SERVICE_NAME" failed
+    run_podman volume rm "$name-config" "$name-data"
+}
+
 # A quadlet container depends on a named quadlet volume
 @test "quadlet - named volume dependency" {
     local volume_name="v-$(safename)"

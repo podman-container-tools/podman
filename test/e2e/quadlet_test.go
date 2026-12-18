@@ -1299,6 +1299,7 @@ BOGUS=foo
 		Entry("noimage.container", "noimage.container", "converting \"noimage.container\": no Image or Rootfs key specified"),
 		Entry("pod.non-quadlet.container", "pod.non-quadlet.container", "converting \"pod.non-quadlet.container\": pod test-pod is not Quadlet based"),
 		Entry("pod.not-found.container", "pod.not-found.container", "converting \"pod.not-found.container\": quadlet pod unit not-found.pod does not exist"),
+		Entry("Container - Missing volume template", "volume.template-not-found.container", "requested Quadlet source missing@logs.volume was not found"),
 		Entry("subidmapping-with-remap.container", "subidmapping-with-remap.container", "converting \"subidmapping-with-remap.container\": deprecated Remap keys are set along with explicit mapping keys"),
 		Entry("userns-with-remap.container", "userns-with-remap.container", "converting \"userns-with-remap.container\": deprecated Remap keys are set along with explicit mapping keys"),
 		Entry("reloadboth.container", "reloadboth.container", "converting \"reloadboth.container\": ReloadCmd and ReloadSignal are mutually exclusive but both are set"),
@@ -1357,6 +1358,7 @@ BOGUS=foo
 		Entry("Container - Quadlet Network overriding service name", "network.quadlet.servicename.container", []string{"service-name.network"}),
 		Entry("Container - Quadlet Volume overriding service name", "volume.servicename.container", []string{"service-name.volume"}),
 		Entry("Container - Pod with %N specifier", "podspecifier.container", []string{"podspecifier.pod"}),
+		Entry("Container - Default name of a pod template instance", "pod-instance.container", []string{"group@.pod"}),
 		Entry("Container - Pod with %N specifier and ServiceName", "podspecifier.servicename.container", []string{"pod-specifier-svc.pod"}),
 		Entry("Container - Quadlet build with multiple tags", "build.multiple-tags.container", []string{"multiple-tags.build"}),
 		Entry("Container - Artifact Mount", "artifact-mount.container", []string{"basic.artifact"}),
@@ -1386,6 +1388,12 @@ BOGUS=foo
 				"template-dependency@.network",
 			},
 		),
+		Entry(
+			"Container - Explicit template instance dependencies",
+			"template-instance.container",
+			[]string{"data@.volume", "data@worker-cache.volume", "template-dependency@.network"},
+		),
+		Entry("Container - Reuse a container template instance's network", "network.template-instance.container", []string{"template@.container"}),
 
 		Entry("Volume - Quadlet image (.build)", "build.quadlet.volume", []string{"basic.build"}),
 		Entry("Volume - Quadlet image (.image)", "image.quadlet.volume", []string{"basic.image"}),
@@ -1445,6 +1453,7 @@ BOGUS=foo
 		Entry("Pod - Quadlet Volume", "volume.pod", []string{"basic.volume"}),
 		Entry("Pod - Quadlet Network overriding service name", "network.servicename.quadlet.pod", []string{"service-name.network"}),
 		Entry("Pod - Quadlet Volume overriding service name", "volume.servicename.pod", []string{"service-name.volume"}),
+		Entry("Pod - Start a container with a specific pod instance", "group@.pod", []string{"pod-instance.container"}),
 		Entry(
 			"Pod - Do not autostart a container with pod",
 			"startwithpod.pod",
