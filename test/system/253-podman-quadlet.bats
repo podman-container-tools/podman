@@ -1106,13 +1106,21 @@ EOF
     assert "$output" =~ "$install_dir/$name" "install output should contain the installed path"
 
     # Both Quadlets are listed, in search path order: the higher-precedence
-    # one first. Regression test: duplicates used to collapse into a single
-    # entry pointing at the shadowed file plus a bogus empty entry, and a
-    # spurious "Unexpected unit returned by systemd" error was logged.
-    run_podman quadlet list --noheading --filter "name=$name" --format '{{.Path}}'
+    # one first, and the shadowed one marked as such. Regression test:
+    # duplicates used to collapse into a single entry pointing at the
+    # shadowed file plus a bogus empty entry, and a spurious "Unexpected
+    # unit returned by systemd" error was logged.
+    run_podman quadlet list --noheading --filter "name=$name" --format '{{.Path}} shadowed={{.Shadowed}}'
     assert "${#lines[@]}" -eq 2 "list should show both duplicate quadlets, got: $output"
-    assert "${lines[0]}" =~ "$higher_dir/$name" "first entry should be the higher-precedence quadlet"
-    assert "${lines[1]}" =~ "$install_dir/$name" "second entry should be the installed quadlet"
+    assert "${lines[0]}" =~ "$higher_dir/$name shadowed=$" "first entry should be the higher-precedence quadlet and must not be shadowed"
+    assert "${lines[1]}" =~ "$install_dir/$name shadowed=shadowed" "second entry should be the installed quadlet and must be marked as shadowed"
+
+    # The default output marks shadowed Quadlets in the SHADOWED column.
+    run_podman quadlet list --filter "name=$name"
+    assert "${#lines[@]}" -eq 3 "list should show a heading and both duplicate quadlets, got: $output"
+    assert "${lines[0]}" =~ "SHADOWED" "list heading should include a SHADOWED column"
+    assert "${lines[1]}" !~ "shadowed" "first entry should not be marked as shadowed, got: ${lines[0]}"
+    assert "${lines[2]}" =~ "shadowed" "second entry should be marked as shadowed, got: ${lines[2]}"
 
     # The generated unit was created from the higher-precedence quadlet.
     run systemctl cat "$service_name"
@@ -1162,9 +1170,13 @@ EOF
     run_podman quadlet install --application "${base}-one" "$PODMAN_TMPDIR/one-src/$name"
     run_podman quadlet install --application "${base}-two" "$PODMAN_TMPDIR/two-src/$name"
 
-    # Both files exist on disk.
-    run_podman quadlet list --noheading --filter "name=$name" --format '{{.Path}}'
+    # Both files exist on disk. The Quadlet generator uses the file in the
+    # lexicographically first application directory; the other file is
+    # marked as shadowed.
+    run_podman quadlet list --noheading --filter "name=$name" --format '{{.Path}} shadowed={{.Shadowed}}'
     assert "${#lines[@]}" -eq 2 "list should show both installed quadlets, got: $output"
+    assert "${lines[0]}" =~ "${base}-one/$name shadowed=$" "quadlet in the first application must not be shadowed"
+    assert "${lines[1]}" =~ "${base}-two/$name shadowed=shadowed" "quadlet in the second application must be marked as shadowed"
 
     # Printing the ambiguous name fails and lists all matching files.
     run_podman 125 quadlet print "$name"
@@ -1238,9 +1250,12 @@ EOF
     assert "$output" =~ "Warning" "second install should warn about the shadowed quadlet"
     assert "$output" =~ "${base}-one/$name" "warning should name the shadowing quadlet"
 
-    # Both files exist on disk; both are listed.
-    run_podman quadlet list --noheading --filter "name=$name" --format '{{.Path}}'
+    # Both files exist on disk; both are listed. The shadowed Quadlet is
+    # marked as such.
+    run_podman quadlet list --noheading --filter "name=$name" --format '{{.Path}} shadowed={{.Shadowed}}'
     assert "${#lines[@]}" -eq 2 "list should show both installed quadlets, got: $output"
+    assert "${lines[0]}" =~ "${base}-one/$name shadowed=$" "first install must not be shadowed"
+    assert "${lines[1]}" =~ "${base}-two/$name shadowed=shadowed" "second install must be marked as shadowed"
 
     # Clean up the applications created by this test.
     local install_dir=$(get_quadlet_install_dir)

@@ -147,17 +147,23 @@ func getQuadletApplication(rootDirs []string, quadletPath string) string {
 // service names they generate (split into concrete and template unit
 // names, in discovery order).
 //
-// Multiple Quadlet files can generate the same service name: the Quadlet
-// generator uses the first Quadlet it finds in search path order and
-// silently ignores later ones with the same name. We keep all of them so
-// that `podman quadlet list` shows every Quadlet file on disk and
-// `podman quadlet rm` can remove all of them. Because reports are returned
-// in search path order, the first report for a given service name is the
-// Quadlet the generator actually uses. reportsByService maps each service
-// name to all Quadlets generating it.
+// Multiple Quadlet files can share the same file name: the Quadlet
+// generator uses the first file with a given name in search path order and
+// silently ignores later ones. We keep all of them so that `podman quadlet
+// list` shows every Quadlet file on disk and `podman quadlet rm` can remove
+// all of them. Reports are returned in search path order and later
+// duplicates are marked as shadowed in the returned reports. Like the
+// generator, a file name is only considered taken once a file with that
+// name was successfully parsed; an invalid Quadlet file does not shadow
+// later files with the same name. reportsByService maps each service name
+// to all Quadlets generating it.
 func collectQuadlets(quadletDirs, rootDirs []string) (reports []*entities.ListQuadlet, reportsByService map[string][]*entities.ListQuadlet, concreteServiceNames, templateServiceNames []string) {
 	reportsByService = make(map[string][]*entities.ListQuadlet)
 	seenServiceNames := make(map[string]struct{})
+	// Quadlet file names for which the generator found a valid Quadlet
+	// file earlier in search path order; later files with the same name
+	// are shadowed and ignored by the generator.
+	seenFileNames := make(map[string]struct{})
 
 	// for every quadlet dir, let's get the quadlets
 	for _, dir := range quadletDirs {
@@ -181,6 +187,9 @@ func collectQuadlets(quadletDirs, rootDirs []string) (reports []*entities.ListQu
 				// status set here or below.
 				Status: entities.QuadletStatusNotLoaded,
 			}
+			if _, seen := seenFileNames[basename]; seen {
+				report.Shadowed = true
+			}
 			reports = append(reports, report)
 
 			serviceName, unit, err := getQuadletServiceNameAndUnit(quadlet)
@@ -188,6 +197,10 @@ func collectQuadlets(quadletDirs, rootDirs []string) (reports []*entities.ListQu
 				report.Status = err.Error()
 				continue
 			}
+			// The file was parsed successfully, so the generator will
+			// use it for this file name and shadow any later files with
+			// the same name.
+			seenFileNames[basename] = struct{}{}
 
 			if pod, ok := unit.Lookup(systemdquadlet.ContainerGroup, systemdquadlet.KeyPod); ok {
 				report.Pod = pod

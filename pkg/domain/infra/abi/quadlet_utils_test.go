@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"go.podman.io/podman/v6/pkg/domain/entities"
 )
 
 func TestValidateApplicationName(t *testing.T) {
@@ -297,6 +299,15 @@ func TestCollectQuadlets(t *testing.T) {
 		}
 	}
 
+	// Later Quadlets with a name already used by an earlier Quadlet file
+	// are shadowed; the first file with a given name is not.
+	wantShadowed := []bool{false, false, true, false, true}
+	for i, report := range reports {
+		if report.Shadowed != wantShadowed[i] {
+			t.Errorf("report for %q has Shadowed = %v, want %v", report.Path, report.Shadowed, wantShadowed[i])
+		}
+	}
+
 	// Each service name is queried only once, even when multiple Quadlets
 	// generate it.
 	wantConcrete := []string{"dup.service", "only-b.service"}
@@ -347,4 +358,95 @@ func TestCollectQuadletsInvalidQuadlet(t *testing.T) {
 	if len(reportsByService) != 0 || len(concreteServiceNames) != 0 || len(templateServiceNames) != 0 {
 		t.Errorf("invalid Quadlet must not contribute service names, got reports=%v concrete=%v templates=%v", reportsByService, concreteServiceNames, templateServiceNames)
 	}
+}
+
+func TestCollectQuadletsShadowing(t *testing.T) {
+	const invalidContent = "this is not a unit file\n===\n"
+	const validContent = "[Container]\nImage=docker.io/library/alpine:latest\n"
+
+	writeFile := func(t *testing.T, dir, name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// findReport returns the report for the given path.
+	findReport := func(t *testing.T, reports []*entities.ListQuadlet, path string) *entities.ListQuadlet {
+		t.Helper()
+		for _, report := range reports {
+			if report.Path == path {
+				return report
+			}
+		}
+		t.Fatalf("no report found for %q", path)
+		return nil
+	}
+
+	t.Run("invalid quadlet does not shadow a later valid one", func(t *testing.T) {
+		dirA := t.TempDir()
+		dirB := t.TempDir()
+		writeFile(t, dirA, "dup.container", invalidContent)
+		writeFile(t, dirB, "dup.container", validContent)
+
+		// Like the Quadlet generator, an invalid Quadlet file does not
+		// count as the first valid file with its name; the generator
+		// skips it and uses a later file with the same name.
+		reports, _, _, _ := collectQuadlets([]string{dirA, dirB}, []string{dirA, dirB})
+		if len(reports) != 2 {
+			t.Fatalf("collectQuadlets reported %d Quadlets, want 2", len(reports))
+		}
+		if report := findReport(t, reports, filepath.Join(dirA, "dup.container")); report.Shadowed {
+			t.Errorf("invalid Quadlet in first directory must not be marked as shadowed")
+		}
+		if report := findReport(t, reports, filepath.Join(dirB, "dup.container")); report.Shadowed {
+			t.Errorf("valid Quadlet in later directory must not be marked as shadowed by an invalid Quadlet")
+		}
+	})
+
+	t.Run("valid quadlet shadows a later invalid one", func(t *testing.T) {
+		dirA := t.TempDir()
+		dirB := t.TempDir()
+		writeFile(t, dirA, "dup.container", validContent)
+		writeFile(t, dirB, "dup.container", invalidContent)
+
+		reports, _, _, _ := collectQuadlets([]string{dirA, dirB}, []string{dirA, dirB})
+		if len(reports) != 2 {
+			t.Fatalf("collectQuadlets reported %d Quadlets, want 2", len(reports))
+		}
+		if report := findReport(t, reports, filepath.Join(dirA, "dup.container")); report.Shadowed {
+			t.Errorf("valid Quadlet in first directory must not be marked as shadowed")
+		}
+		// The later Quadlet is shadowed even though it is invalid; it
+		// carries its error status as well.
+		report := findReport(t, reports, filepath.Join(dirB, "dup.container"))
+		if !report.Shadowed {
+			t.Errorf("invalid Quadlet in later directory must be marked as shadowed")
+		}
+		if report.Status == "" || report.Status == "Not loaded" {
+			t.Errorf("invalid Quadlet status = %q, want an error message", report.Status)
+		}
+	})
+
+	t.Run("three copies shadow all but the first valid one", func(t *testing.T) {
+		dirA := t.TempDir()
+		dirB := t.TempDir()
+		dirC := t.TempDir()
+		writeFile(t, dirA, "dup.container", invalidContent)
+		writeFile(t, dirB, "dup.container", invalidContent)
+		writeFile(t, dirC, "dup.container", validContent)
+
+		dirs := []string{dirA, dirB, dirC}
+		reports, _, _, _ := collectQuadlets(dirs, dirs)
+		if len(reports) != 3 {
+			t.Fatalf("collectQuadlets reported %d Quadlets, want 3", len(reports))
+		}
+		// Neither invalid Quadlet shadows the valid one; the valid one
+		// is the first valid file with this name.
+		for _, dir := range dirs {
+			if report := findReport(t, reports, filepath.Join(dir, "dup.container")); report.Shadowed {
+				t.Errorf("Quadlet in %q must not be marked as shadowed", dir)
+			}
+		}
+	})
 }

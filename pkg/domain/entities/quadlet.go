@@ -67,6 +67,13 @@ type ListQuadlet struct {
 	// Pod is the pod Quadlet file referenced by Pod= in [Container]
 	// Empty for quadlet types that do not support Pod=
 	Pod string
+	// Shadowed is set to true if the Quadlet file is shadowed by another
+	// Quadlet file with the same name in a location the Quadlet generator
+	// searches first. The generator uses the shadowing Quadlet and ignores
+	// this one. Invalid Quadlet files never shadow other Quadlets, since
+	// the generator skips them while looking for the first valid file with
+	// a given name.
+	Shadowed bool
 }
 
 // QuadletRemoveOptions contains parameters for removing Quadlets

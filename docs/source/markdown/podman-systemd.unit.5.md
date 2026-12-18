@@ -67,12 +67,14 @@ one of them would overwrite the service file of the other one.
 
 `podman quadlet list` lists all Quadlet files found in the search paths,
 including duplicates, in search path order; the first entry with a given
-name is the one the generator uses. `podman quadlet rm` and `podman quadlet
-print` refuse to operate on a name that matches more than one Quadlet file,
-because it is not clear which file is meant; the error lists all matching
-files. Use `--application` to specify which application the Quadlet belongs
-to in order to disambiguate. `podman quadlet rm --all` removes all Quadlet
-files regardless of duplicate names.
+name is the one the generator uses. Duplicates that the generator ignores
+because an earlier file with the same name takes precedence are marked as
+`shadowed` in the output of `podman quadlet list`. `podman quadlet rm` and
+`podman quadlet print` refuse to operate on a name that matches more than
+one Quadlet file, because it is not clear which file is meant; the error
+lists all matching files. Use `--application` to specify which application
+the Quadlet belongs to in order to disambiguate. `podman quadlet rm --all`
+removes all Quadlet files regardless of duplicate names.
 
 ### Using symbolic links
 

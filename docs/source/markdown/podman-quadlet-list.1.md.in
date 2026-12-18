@@ -8,9 +8,9 @@ podman\-quadlet\-list - List installed quadlets (alias ls)
 
 ## DESCRIPTION
 
-List all Quadlets configured for the current user. Outputs the following by default: quadlet name, systemd unit name, file path, status, application and pod.
+List all Quadlets configured for the current user. Outputs the following by default: quadlet name, systemd unit name, file path, status, application, pod and whether the Quadlet is shadowed.
 
-Note: Multiple Quadlet files can share the same name, for example when they exist in different search directories or in different application subdirectories. All of them are listed, in search path order; the Quadlet generator uses the first file with a given name and ignores the rest. See **podman-systemd.unit(5)** for details on how duplicate Quadlet names are resolved.
+Note: Multiple Quadlet files can share the same name, for example when they exist in different search directories or in different application subdirectories. All of them are listed, in search path order; the Quadlet generator uses the first file with a given name and ignores the rest. Ignored Quadlets are marked as `shadowed` in the output, see the SHADOWED column. See **podman-systemd.unit(5)** for details on how duplicate Quadlet names are resolved.
 
 ## OPTIONS
 
@@ -30,7 +30,7 @@ Supported filters:
 
 #### **--format**=*format*
 
-Pretty-print output to JSON or using a Go template (default "{{range .}}{{.Name}}\t{{.UnitName}}\t{{.Path}}\t{{.Status}}\t{{.App}}\t{{.Pod}}\n{{end -}}")
+Pretty-print output to JSON or using a Go template (default "{{range .}}{{.Name}}\t{{.UnitName}}\t{{.Path}}\t{{.Status}}\t{{.App}}\t{{.Pod}}\t{{.Shadowed}}\n{{end -}}")
 
 Print results with a Go template.
 
@@ -40,6 +40,7 @@ Print results with a Go template.
 | .Name           | Name of the Quadlet file                         |
 | .Path           | Quadlet file path on disk                        |
 | .Pod            | Pod quadlet file from `Pod=` in `[Container]` (empty if not set) |
+| .Shadowed       | `shadowed` if the Quadlet file is shadowed by another Quadlet file with the same name that the Quadlet generator uses instead; the generator ignores shadowed Quadlets. Empty otherwise. In JSON output, the boolean field `Shadowed` is used instead. |
 | .Status         | Quadlet status corresponding to systemd unit (`Not loaded` and `loaded template` are from podman, other values are from systemd)    |
 | .UnitName       | Systemd unit name corresponding to quadlet       |
 
@@ -51,7 +52,7 @@ Simple list command
 
 ```
 $ podman quadlet list
-NAME                            UNIT NAME                     PATH ON DISK                                                          STATUS      APPLICATION  POD
+NAME                            UNIT NAME                     PATH ON DISK                                                          STATUS      APPLICATION  POD        SHADOWED
 test-service-quadlet.container  test-service-quadlet.service  /home/user/.config/containers/systemd/test-service-quadlet.container  Not loaded
 sample-quadlet.container        sample-quadlet.service        /home/user/.config/containers/systemd/sample-quadlet.container        Not loaded               sample-quadlet.pod
 sample-quadlet.pod              sample-quadlet-pod.service    /home/user/.config/containers/systemd/sample-quadlet.pod              Not loaded
@@ -62,7 +63,7 @@ Filter list by name.
 
 ```
 $ podman quadlet list --filter 'name=test*'
-NAME                             UNIT NAME                      PATH ON DISK                                                           STATUS      APPLICATION  POD
+NAME                             UNIT NAME                      PATH ON DISK                                                           STATUS      APPLICATION  POD        SHADOWED
 test-service-quadlet.container   test-service-quadlet.service   /home/user/.config/containers/systemd/test-service-quadlet.container   Not loaded
 test-with-pod.container          test-with-pod.service          /home/user/.config/containers/systemd/test-with-pod.container          Not loaded               mypod.pod
 ```
@@ -70,9 +71,19 @@ test-with-pod.container          test-with-pod.service          /home/user/.conf
 
 Filter list by pod.
 $ podman quadlet list --filter 'pod=mypod'
-NAME                             UNIT NAME                      PATH ON DISK                                                           STATUS      APPLICATION  POD
+NAME                             UNIT NAME                      PATH ON DISK                                                           STATUS      APPLICATION  POD        SHADOWED
 test-with-pod-1.container        test-with-pod-1.service        /home/user/.config/containers/systemd/test-with-pod-1.container        Not loaded               mypod.pod
 test-with-pod-2.container        test-with-pod-2.service        /home/user/.config/containers/systemd/test-with-pod-2.container        Not loaded               mypod.pod
+
+
+Duplicate Quadlets are all listed; the ones the Quadlet generator ignores because another Quadlet file with the same name takes precedence are marked as shadowed.
+
+```
+$ podman quadlet list --filter 'name=demo.container'
+NAME            UNIT NAME     PATH ON DISK                                                  STATUS      APPLICATION  POD         SHADOWED
+demo.container  demo.service  /home/user/.config/containers/systemd/app-one/demo.container  Not loaded  app-one
+demo.container  demo.service  /home/user/.config/containers/systemd/app-two/demo.container  Not loaded  app-two                  shadowed
+```
 
 
 Format list output for a specific field.
