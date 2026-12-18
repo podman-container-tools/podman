@@ -36,13 +36,15 @@ Valid _mode_ values are:
 
 * `rootful mode`: The `--userns=auto` flag requires that the user name __containers__ be specified in the /etc/subuid and /etc/subgid files, with an unused range of subordinate user IDs that Podman containers are allowed to allocate.  Example: `containers:2147483647:2147483648`.
 
-* `rootless mode`: The users range from the /etc/subuid and /etc/subgid files will be used. Note running a single container without using --userns=auto will use the entire range of UIDs and not allow further subdividing. See subuid(5).
+* `rootless mode`: The users range from the /etc/subuid and /etc/subgid files will be used. See subuid(5).
 
 Podman allocates unique ranges of UIDs and GIDs from the `containers` subordinate user IDs. The size of the ranges is based on the number of UIDs required in the image. The number of UIDs and GIDs can be overridden with the `size` option.
 
 The option `--userns=keep-id` uses all the subuids and subgids of the user.
 The option `--userns=nomap` uses all the subuids and subgids of the user except the user's own ID.
-Using `--userns=auto` when starting new containers does not work as long as any containers exist that were started with `--userns=nomap` or `--userns=keep-id` without limiting the user namespace size.
+The option `--userns=host` runs in the caller's user namespace and does not consume subordinate ranges.
+
+Containers using `--userns=keep-id` or `--userns=nomap` can consume subordinate ranges and prevent later `--userns=auto` allocations. However, `--userns=host` containers do not block `--userns=auto` containers, and they can coexist even when their in-container UIDs map to the same underlying host UID/GID. Coexistence depends on creation order, mapping sizes, and storage checks. For example, starting a `--userns=keep-id` container after an `--userns=auto` container may succeed depending on available ranges, but both containers will then map different in-container UIDs to the same host UID/GID.
 
   Valid `auto` options:
 
