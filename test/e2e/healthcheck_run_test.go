@@ -544,6 +544,46 @@ HEALTHCHECK CMD ls -l / 2>&1`, ALPINE)
 		Expect(hc).Should(ExitWithError(125, "Error: healthcheck command exceeded timeout of 3s"))
 	})
 
+	It("podman healthcheck - startup health timeout shorter than regular timeout", func() {
+		ctrName := "c-h-" + RandomString(6)
+		podmanTest.PodmanExitCleanly(
+			"run", "-d", "--name", ctrName,
+			"--health-cmd", "true",
+			"--health-interval=disable",
+			"--health-timeout=10s",
+			"--health-startup-cmd", "top",
+			"--health-startup-interval=disable",
+			"--health-startup-timeout=2s",
+			ALPINE, "top",
+		)
+
+		hc := podmanTest.Podman([]string{"healthcheck", "run", ctrName})
+		hc.WaitWithTimeout(15)
+		Expect(hc).Should(ExitWithError(125, "Error: healthcheck command exceeded timeout of 2s"))
+	})
+
+	It("podman healthcheck - startup health timeout longer than regular timeout", func() {
+		ctrName := "c-h-" + RandomString(6)
+		podmanTest.PodmanExitCleanly(
+			"run", "-d", "--name", ctrName,
+			"--health-cmd", "top",
+			"--health-interval=disable",
+			"--health-timeout=1s",
+			"--health-startup-cmd", "sleep 3",
+			"--health-startup-interval=disable",
+			"--health-startup-timeout=10s",
+			ALPINE, "top",
+		)
+
+		hc := podmanTest.Podman([]string{"healthcheck", "run", ctrName})
+		hc.WaitWithTimeout(15)
+		Expect(hc).Should(ExitCleanly())
+
+		hc = podmanTest.Podman([]string{"healthcheck", "run", ctrName})
+		hc.WaitWithTimeout(10)
+		Expect(hc).Should(ExitWithError(125, "Error: healthcheck command exceeded timeout of 1s"))
+	})
+
 	It("podman healthcheck startup command is not set with startup period", func() {
 		ctrName := "hc-" + RandomString(6)
 		session := podmanTest.PodmanExitCleanly("run", "-d", "--name", ctrName, "--health-cmd", "stat /tmp/health", "--health-start-period=15s", "--health-startup-interval=5s", ALPINE, "top")
