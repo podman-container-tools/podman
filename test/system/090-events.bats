@@ -11,9 +11,10 @@ load helpers.network
     cname=test-$(safename)
     labelname=labelname-$(safename)
     labelvalue=labelvalue-$(safename)-$(random_string 15)
+    labelname2=labelname2-$(safename)
 
     before=$(date --iso-8601=seconds)
-    run_podman run -d --label $labelname=$labelvalue --name $cname --rm $IMAGE true
+    run_podman run -d --label $labelname=$labelvalue --label $labelname2=value2 --name $cname --rm $IMAGE true
     id="$output"
 
     expect=".* container start $id (image=$IMAGE, name=$cname,.* ${labelname}=${labelvalue}"
@@ -31,6 +32,13 @@ load helpers.network
     # Filter just by label key (without value)
     run_podman events --since "$before" --filter type=container --filter label=${labelname} --filter event=start --stream=false
     is "$output" "$expect" "filtering by label key only"
+
+    # Multiple label filters must all match
+    run_podman events --since "$before" --filter type=container --filter label=${labelname}=${labelvalue} --filter label=${labelname2}=value2 --filter event=start --stream=false
+    is "$output" "$expect" "filtering by two labels when both match"
+
+    run_podman events --since "$before" --filter type=container --filter label=${labelname}=${labelvalue} --filter label=${labelname}=other --filter event=start --stream=false
+    is "$output" "" "filtering by two labels when only one matches"
 
     # check --no-trunc=false
     truncID=${id:0:12}

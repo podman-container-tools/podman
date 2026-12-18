@@ -137,7 +137,8 @@ func parseFilter(filter string) (string, string, error) {
 }
 
 // applyFilters applies the EventFilter slices in sequence.  Filters under the
-// same key are disjunctive while each key must match (conjuctive).
+// same key are disjunctive while each key must match (conjunctive).  Each
+// label filter has its own key, so all labels must match.
 func applyFilters(event *Event, filterMap map[string][]EventFilter) bool {
 	for _, filters := range filterMap {
 		success := false
@@ -156,7 +157,7 @@ func applyFilters(event *Event, filterMap map[string][]EventFilter) bool {
 
 // generateEventFilters parses the specified filters into a filter map that can
 // later on be used to filter events.  Keys are conjunctive, values are
-// disjunctive.
+// disjunctive, except for labels which must all match.
 func generateEventFilters(filters []string, since, until string) (map[string][]EventFilter, error) {
 	filterMap := make(map[string][]EventFilter)
 	for _, filter := range filters {
@@ -167,6 +168,10 @@ func generateEventFilters(filters []string, since, until string) (map[string][]E
 		filterFunc, err := generateEventFilter(key, val)
 		if err != nil {
 			return nil, err
+		}
+		if strings.EqualFold(key, "label") {
+			// Give each label its own key so that all of them must match.
+			key = filter
 		}
 		filterSlice := filterMap[key]
 		filterSlice = append(filterSlice, filterFunc)

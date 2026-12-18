@@ -125,6 +125,9 @@ filters are supported:
 
 In the case where an ID is used, the ID may be in its full or shortened form.  The "die" event is mapped to "died" for Docker compatibility.
 
+Filters with the same key work inclusive, with the only exception being `label`
+which is exclusive. Filters with different keys always work exclusive.
+
 #### **--format**
 
 Format the output to JSON Lines or using the given Go template.
