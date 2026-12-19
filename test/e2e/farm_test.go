@@ -353,5 +353,16 @@ farm2 [QA] false true
 			session = podmanTest.PodmanExitCleanly(listFarms...)
 			Expect(session.OutputToStringArray()).To(Equal([]string{"farm1 [QB]", "farm2 [QB]"}))
 		})
+
+		It("removing a farm does not set a default farm when there is none", func() {
+			podmanTest.PodmanExitCleanly("farm", "create", "farm1", "QA")
+			podmanTest.PodmanExitCleanly("farm", "create", "farm2", "QB")
+			podmanTest.PodmanExitCleanly("farm", "create", "farm3", "QA", "QB")
+			podmanTest.PodmanExitCleanly("farm", "update", "--default=false", "farm1")
+
+			podmanTest.PodmanExitCleanly("farm", "rm", "farm3")
+			session := podmanTest.PodmanExitCleanly("farm", "list", "--format", "{{.Name}} {{.Default}}")
+			Expect(session.OutputToStringArray()).To(Equal([]string{"farm1 false", "farm2 false"}))
+		})
 	})
 })
