@@ -1,5 +1,4 @@
 //go:build freebsd || openbsd || netbsd || dragonfly || darwin || linux || solaris
-// +build freebsd openbsd netbsd dragonfly darwin linux solaris
 
 package internal
 
@@ -12,9 +11,10 @@ import (
 
 func NewOutputInterceptor() OutputInterceptor {
 	return &genericOutputInterceptor{
-		interceptedContent: make(chan string),
+		interceptedContent: make(chan *BoundedBuffer),
 		pipeChannel:        make(chan pipePair),
 		shutdown:           make(chan any),
+		limit:              defaultOutputCaptureLimit(),
 		implementation:     &dupSyscallOutputInterceptorImpl{},
 	}
 }

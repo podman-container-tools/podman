@@ -1,5 +1,4 @@
 //go:build freebsd || openbsd || netbsd || darwin || dragonfly
-// +build freebsd openbsd netbsd darwin dragonfly
 
 package internal
 

@@ -60,7 +60,7 @@ func wrapContextChain(ctx context.Context) SpecContext {
 	if ctx == nil {
 		return nil
 	}
-	if reflect.TypeOf(ctx) == reflect.TypeOf(&specContext{}) {
+	if reflect.TypeOf(ctx) == reflect.TypeFor[*specContext]() {
 		return ctx.(*specContext)
 	} else if sc, ok := ctx.Value("GINKGO_SPEC_CONTEXT").(*specContext); ok {
 		return &specContext{

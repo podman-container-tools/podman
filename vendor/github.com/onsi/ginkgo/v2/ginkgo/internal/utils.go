@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 
 	"github.com/onsi/ginkgo/v2/formatter"
 	"github.com/onsi/ginkgo/v2/ginkgo/command"
@@ -61,8 +62,8 @@ func PluralizedWord(singular, plural string, count int) string {
 }
 
 func FailedSuitesReport(suites TestSuites, f formatter.Formatter) string {
-	out := ""
-	out += "There were failures detected in the following suites:\n"
+	var out strings.Builder
+	out.WriteString("There were failures detected in the following suites:\n")
 
 	maxPackageNameLength := 0
 	for _, suite := range suites.WithState(TestSuiteStateFailureStates...) {
@@ -75,12 +76,12 @@ func FailedSuitesReport(suites TestSuites, f formatter.Formatter) string {
 	for _, suite := range suites {
 		switch suite.State {
 		case TestSuiteStateFailed:
-			out += f.Fi(1, "{{red}}"+packageNameFormatter+" {{gray}}%s{{/}}\n", suite.PackageName, suite.Path)
+			out.WriteString(f.Fi(1, "{{red}}"+packageNameFormatter+" {{gray}}%s{{/}}\n", suite.PackageName, suite.Path))
 		case TestSuiteStateFailedToCompile:
-			out += f.Fi(1, "{{red}}"+packageNameFormatter+" {{gray}}%s {{magenta}}[Compilation failure]{{/}}\n", suite.PackageName, suite.Path)
+			out.WriteString(f.Fi(1, "{{red}}"+packageNameFormatter+" {{gray}}%s {{magenta}}[Compilation failure]{{/}}\n", suite.PackageName, suite.Path))
 		case TestSuiteStateFailedDueToTimeout:
-			out += f.Fi(1, "{{red}}"+packageNameFormatter+" {{gray}}%s {{orange}}[%s]{{/}}\n", suite.PackageName, suite.Path, TIMEOUT_ELAPSED_FAILURE_REASON)
+			out.WriteString(f.Fi(1, "{{red}}"+packageNameFormatter+" {{gray}}%s {{orange}}[%s]{{/}}\n", suite.PackageName, suite.Path, TIMEOUT_ELAPSED_FAILURE_REASON))
 		}
 	}
-	return out
+	return out.String()
 }

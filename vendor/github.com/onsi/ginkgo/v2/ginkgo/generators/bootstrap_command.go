@@ -65,6 +65,7 @@ type bootstrapData struct {
 }
 
 func generateBootstrap(conf GeneratorsConfig) {
+	useDefaultTemplate(&conf, "bootstrap.tmpl")
 	packageName, bootstrapFilePrefix, formattedName := getPackageAndFormattedName()
 
 	data := bootstrapData{
@@ -91,15 +92,13 @@ func generateBootstrap(conf GeneratorsConfig) {
 		fmt.Printf("Generating ginkgo test suite bootstrap for %s in:\n\t%s\n", packageName, targetFile)
 	}
 
-	f, err := os.Create(targetFile)
-	command.AbortIfError("Failed to create file:", err)
-	defer f.Close()
-
+	templateDescription := "bootstrap template"
 	var templateText string
 	if conf.CustomTemplate != "" {
 		tpl, err := os.ReadFile(conf.CustomTemplate)
 		command.AbortIfError("Failed to read custom bootstrap file:", err)
 		templateText = string(tpl)
+		templateDescription = fmt.Sprintf("bootstrap template %s", conf.CustomTemplate)
 		if conf.CustomTemplateData != "" {
 			var tplCustomDataMap map[string]any
 			tplCustomData, err := os.ReadFile(conf.CustomTemplateData)
@@ -119,15 +118,14 @@ func generateBootstrap(conf GeneratorsConfig) {
 
 	//Setting the option to explicitly fail if template is rendered trying to access missing key
 	bootstrapTemplate, err := template.New("bootstrap").Funcs(sprig.TxtFuncMap()).Option("missingkey=error").Parse(templateText)
-	command.AbortIfError("Failed to parse bootstrap template:", err)
+	command.AbortIfError(fmt.Sprintf("Failed to parse %s:", templateDescription), err)
 
 	buf := &bytes.Buffer{}
 	//Being explicit about failing sooner during template rendering
 	//when accessing custom data rather than during the go fmt command
 	err = bootstrapTemplate.Execute(buf, data)
-	command.AbortIfError("Failed to render bootstrap template:", err)
+	command.AbortIfError(fmt.Sprintf("Failed to render %s:", templateDescription), err)
 
-	buf.WriteTo(f)
-
+	writeGeneratedFile(targetFile, buf.Bytes(), "Failed to create file:")
 	internal.GoFmt(targetFile)
 }

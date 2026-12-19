@@ -38,6 +38,9 @@ func BuildRunCommand() command.Command {
 			formatter.ApplyNoColor(reporterConfig.NoColor)
 			var errors []error
 			cliConfig, goFlagsConfig, errors = types.VetAndInitializeCLIAndGoConfig(cliConfig, goFlagsConfig)
+			if err := internal.ResolveFocusFailures(&suiteConfig); err != nil {
+				errors = append(errors, err)
+			}
 			command.AbortIfErrors("Ginkgo detected configuration issues:", errors)
 
 			if types.ReconcileFdOutputConfiguration(reporterConfig, &suiteConfig, &cliConfig) {
@@ -72,7 +75,7 @@ type SpecRunner struct {
 func (r *SpecRunner) RunSpecs(args []string, additionalArgs []string) {
 	defer internal.CleanupReportScratchDir()
 	internal.VerifyPackagePathsExist(args)
-	suites := internal.FindSuites(args, r.cliConfig, true)
+	suites := internal.FindSuites(args, r.cliConfig, internal.NewBuildConstraintFilter(r.goFlagsConfig.Tags), true)
 	skippedSuites := suites.WithState(internal.TestSuiteStateSkippedByFilter)
 	suites = suites.WithoutState(internal.TestSuiteStateSkippedByFilter)
 	internal.AssignReportPrefixes(suites)
@@ -115,7 +118,7 @@ OUTER_LOOP:
 		}
 
 		opc := internal.NewOrderedParallelCompiler(r.cliConfig.ComputedNumCompilers())
-		opc.StartCompiling(suites, r.goFlagsConfig, false)
+		opc.StartCompiling(suites, r.goFlagsConfig, false, os.Stdout)
 
 	SUITE_LOOP:
 		for {

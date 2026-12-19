@@ -176,9 +176,9 @@ func isDecoration(arg any) bool {
 	switch t := reflect.TypeOf(arg); {
 	case t == nil:
 		return false
-	case t == reflect.TypeOf(Offset(0)):
+	case t == reflect.TypeFor[Offset]():
 		return true
-	case t == reflect.TypeOf(types.CodeLocation{}):
+	case t == reflect.TypeFor[types.CodeLocation]():
 		return true
 	case t == reflect.TypeOf(Focus):
 		return true
@@ -194,29 +194,29 @@ func isDecoration(arg any) bool {
 		return true
 	case t == reflect.TypeOf(SuppressProgressReporting):
 		return true
-	case t == reflect.TypeOf(FlakeAttempts(0)):
+	case t == reflect.TypeFor[FlakeAttempts]():
 		return true
-	case t == reflect.TypeOf(MustPassRepeatedly(0)):
+	case t == reflect.TypeFor[MustPassRepeatedly]():
 		return true
-	case t == reflect.TypeOf(Labels{}):
+	case t == reflect.TypeFor[Labels]():
 		return true
-	case t == reflect.TypeOf(SemVerConstraints{}):
+	case t == reflect.TypeFor[SemVerConstraints]():
 		return true
-	case t == reflect.TypeOf(ComponentSemVerConstraints{}):
+	case t == reflect.TypeFor[ComponentSemVerConstraints]():
 		return true
-	case t == reflect.TypeOf(PollProgressInterval(0)):
+	case t == reflect.TypeFor[PollProgressInterval]():
 		return true
-	case t == reflect.TypeOf(PollProgressAfter(0)):
+	case t == reflect.TypeFor[PollProgressAfter]():
 		return true
-	case t == reflect.TypeOf(NodeTimeout(0)):
+	case t == reflect.TypeFor[NodeTimeout]():
 		return true
-	case t == reflect.TypeOf(SpecTimeout(0)):
+	case t == reflect.TypeFor[SpecTimeout]():
 		return true
-	case t == reflect.TypeOf(GracePeriod(0)):
+	case t == reflect.TypeFor[GracePeriod]():
 		return true
-	case t == reflect.TypeOf(types.AroundNodeDecorator{}):
+	case t == reflect.TypeFor[types.AroundNodeDecorator]():
 		return true
-	case t == reflect.TypeOf(SpecPriority(0)):
+	case t == reflect.TypeFor[SpecPriority]():
 		return true
 	case t.Kind() == reflect.Slice && isSliceOfDecorations(arg):
 		return true
@@ -238,8 +238,8 @@ func isSliceOfDecorations(slice any) bool {
 	return true
 }
 
-var contextType = reflect.TypeOf(new(context.Context)).Elem()
-var specContextType = reflect.TypeOf(new(SpecContext)).Elem()
+var contextType = reflect.TypeFor[context.Context]()
+var specContextType = reflect.TypeFor[SpecContext]()
 
 func NewNode(deprecationTracker *types.DeprecationTracker, nodeType types.NodeType, text string, args ...any) (Node, []error) {
 	baseOffset := 2
@@ -287,7 +287,7 @@ func NewNode(deprecationTracker *types.DeprecationTracker, nodeType types.NodeTy
 	// now process the rest of the args
 	for _, arg := range args {
 		switch t := reflect.TypeOf(arg); {
-		case t == reflect.TypeOf(float64(0)):
+		case t == reflect.TypeFor[float64]():
 			break // ignore deprecated timeouts
 		case t == reflect.TypeOf(Focus):
 			node.MarkedFocus = bool(arg.(focusType))
@@ -324,50 +324,50 @@ func NewNode(deprecationTracker *types.DeprecationTracker, nodeType types.NodeTy
 			}
 		case t == reflect.TypeOf(SuppressProgressReporting):
 			deprecationTracker.TrackDeprecation(types.Deprecations.SuppressProgressReporting())
-		case t == reflect.TypeOf(FlakeAttempts(0)):
+		case t == reflect.TypeFor[FlakeAttempts]():
 			node.FlakeAttempts = int(arg.(FlakeAttempts))
 			if !nodeType.Is(types.NodeTypesForContainerAndIt) {
 				appendError(types.GinkgoErrors.InvalidDecoratorForNodeType(node.CodeLocation, nodeType, "FlakeAttempts"))
 			}
-		case t == reflect.TypeOf(MustPassRepeatedly(0)):
+		case t == reflect.TypeFor[MustPassRepeatedly]():
 			node.MustPassRepeatedly = int(arg.(MustPassRepeatedly))
 			if !nodeType.Is(types.NodeTypesForContainerAndIt) {
 				appendError(types.GinkgoErrors.InvalidDecoratorForNodeType(node.CodeLocation, nodeType, "MustPassRepeatedly"))
 			}
-		case t == reflect.TypeOf(PollProgressAfter(0)):
+		case t == reflect.TypeFor[PollProgressAfter]():
 			node.PollProgressAfter = time.Duration(arg.(PollProgressAfter))
 			if nodeType.Is(types.NodeTypeContainer) {
 				appendError(types.GinkgoErrors.InvalidDecoratorForNodeType(node.CodeLocation, nodeType, "PollProgressAfter"))
 			}
-		case t == reflect.TypeOf(PollProgressInterval(0)):
+		case t == reflect.TypeFor[PollProgressInterval]():
 			node.PollProgressInterval = time.Duration(arg.(PollProgressInterval))
 			if nodeType.Is(types.NodeTypeContainer) {
 				appendError(types.GinkgoErrors.InvalidDecoratorForNodeType(node.CodeLocation, nodeType, "PollProgressInterval"))
 			}
-		case t == reflect.TypeOf(NodeTimeout(0)):
+		case t == reflect.TypeFor[NodeTimeout]():
 			node.NodeTimeout = time.Duration(arg.(NodeTimeout))
 			if nodeType.Is(types.NodeTypeContainer) {
 				appendError(types.GinkgoErrors.InvalidDecoratorForNodeType(node.CodeLocation, nodeType, "NodeTimeout"))
 			}
-		case t == reflect.TypeOf(SpecTimeout(0)):
+		case t == reflect.TypeFor[SpecTimeout]():
 			node.SpecTimeout = time.Duration(arg.(SpecTimeout))
 			if !nodeType.Is(types.NodeTypeIt) {
 				appendError(types.GinkgoErrors.InvalidDecoratorForNodeType(node.CodeLocation, nodeType, "SpecTimeout"))
 			}
-		case t == reflect.TypeOf(GracePeriod(0)):
+		case t == reflect.TypeFor[GracePeriod]():
 			node.GracePeriod = time.Duration(arg.(GracePeriod))
 			if nodeType.Is(types.NodeTypeContainer) {
 				appendError(types.GinkgoErrors.InvalidDecoratorForNodeType(node.CodeLocation, nodeType, "GracePeriod"))
 			}
-		case t == reflect.TypeOf(SpecPriority(0)):
+		case t == reflect.TypeFor[SpecPriority]():
 			if !nodeType.Is(types.NodeTypesForContainerAndIt) {
 				appendError(types.GinkgoErrors.InvalidDecoratorForNodeType(node.CodeLocation, nodeType, "SpecPriority"))
 			}
 			node.SpecPriority = int(arg.(SpecPriority))
 			node.HasExplicitlySetSpecPriority = true
-		case t == reflect.TypeOf(types.AroundNodeDecorator{}):
+		case t == reflect.TypeFor[types.AroundNodeDecorator]():
 			node.AroundNodes = append(node.AroundNodes, arg.(types.AroundNodeDecorator))
-		case t == reflect.TypeOf(Labels{}):
+		case t == reflect.TypeFor[Labels]():
 			if !nodeType.Is(types.NodeTypesForContainerAndIt) {
 				appendError(types.GinkgoErrors.InvalidDecoratorForNodeType(node.CodeLocation, nodeType, "Label"))
 			}
@@ -379,7 +379,7 @@ func NewNode(deprecationTracker *types.DeprecationTracker, nodeType types.NodeTy
 					appendError(err)
 				}
 			}
-		case t == reflect.TypeOf(SemVerConstraints{}):
+		case t == reflect.TypeFor[SemVerConstraints]():
 			if !nodeType.Is(types.NodeTypesForContainerAndIt) {
 				appendError(types.GinkgoErrors.InvalidDecoratorForNodeType(node.CodeLocation, nodeType, "SemVerConstraint"))
 			}
@@ -391,7 +391,7 @@ func NewNode(deprecationTracker *types.DeprecationTracker, nodeType types.NodeTy
 					appendError(err)
 				}
 			}
-		case t == reflect.TypeOf(ComponentSemVerConstraints{}):
+		case t == reflect.TypeFor[ComponentSemVerConstraints]():
 			if !nodeType.Is(types.NodeTypesForContainerAndIt) {
 				appendError(types.GinkgoErrors.InvalidDecoratorForNodeType(node.CodeLocation, nodeType, "ComponentSemVerConstraint"))
 			}
@@ -559,7 +559,7 @@ func NewNode(deprecationTracker *types.DeprecationTracker, nodeType types.NodeTy
 	return node, errors
 }
 
-var doneType = reflect.TypeOf(make(Done))
+var doneType = reflect.TypeFor[Done]()
 
 func extractBodyFunction(deprecationTracker *types.DeprecationTracker, cl types.CodeLocation, arg any) (func(SpecContext), bool) {
 	t := reflect.TypeOf(arg)
@@ -585,7 +585,7 @@ func extractBodyFunction(deprecationTracker *types.DeprecationTracker, cl types.
 	return func(SpecContext) { body() }, false
 }
 
-var byteType = reflect.TypeOf([]byte{})
+var byteType = reflect.TypeFor[[]byte]()
 
 func extractSynchronizedBeforeSuiteProc1Body(arg any) (func(SpecContext) []byte, bool) {
 	t := reflect.TypeOf(arg)
@@ -644,7 +644,7 @@ func extractSynchronizedBeforeSuiteAllProcsBody(arg any) (func(SpecContext, []by
 	}, hasContext
 }
 
-var errInterface = reflect.TypeOf((*error)(nil)).Elem()
+var errInterface = reflect.TypeFor[error]()
 
 func NewCleanupNode(deprecationTracker *types.DeprecationTracker, fail func(string, types.CodeLocation), args ...any) (Node, []error) {
 	return newDeferredNode(deprecationTracker, fail, types.NodeTypeCleanupInvalid, "DeferCleanup", types.GinkgoErrors.DeferCleanupInvalidFunction, args...)
@@ -667,9 +667,9 @@ func newDeferredNode(deprecationTracker *types.DeprecationTracker, fail func(str
 	finalArgs := []any{}
 	for _, arg := range decorations {
 		switch t := reflect.TypeOf(arg); {
-		case t == reflect.TypeOf(Offset(0)):
+		case t == reflect.TypeFor[Offset]():
 			cl = types.NewCodeLocation(baseOffset + int(arg.(Offset)))
-		case t == reflect.TypeOf(types.CodeLocation{}):
+		case t == reflect.TypeFor[types.CodeLocation]():
 			cl = arg.(types.CodeLocation)
 		default:
 			finalArgs = append(finalArgs, arg)
@@ -1115,7 +1115,7 @@ func UnrollInterfaceSlice(args any) []any {
 	out := []any{}
 	for i := 0; i < v.Len(); i++ {
 		el := reflect.ValueOf(v.Index(i).Interface())
-		if el.Kind() == reflect.Slice && el.Type() != reflect.TypeOf(Labels{}) && el.Type() != reflect.TypeOf(SemVerConstraints{}) {
+		if el.Kind() == reflect.Slice && el.Type() != reflect.TypeFor[Labels]() && el.Type() != reflect.TypeFor[SemVerConstraints]() {
 			out = append(out, UnrollInterfaceSlice(el.Interface())...)
 		} else {
 			out = append(out, v.Index(i).Interface())

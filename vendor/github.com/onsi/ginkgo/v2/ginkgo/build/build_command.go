@@ -36,7 +36,7 @@ func BuildBuildCommand() command.Command {
 
 func buildSpecs(args []string, cliConfig types.CLIConfig, goFlagsConfig types.GoFlagsConfig) {
 	internal.VerifyPackagePathsExist(args)
-	suites := internal.FindSuites(args, cliConfig, false).WithoutState(internal.TestSuiteStateSkippedByFilter)
+	suites := internal.FindSuites(args, cliConfig, internal.NewBuildConstraintFilter(goFlagsConfig.Tags), false).WithoutState(internal.TestSuiteStateSkippedByFilter)
 	if len(suites) == 0 {
 		command.AbortWith("Found no test suites")
 	}
@@ -44,7 +44,7 @@ func buildSpecs(args []string, cliConfig types.CLIConfig, goFlagsConfig types.Go
 	internal.VerifyCLIAndFrameworkVersion(suites)
 
 	opc := internal.NewOrderedParallelCompiler(cliConfig.ComputedNumCompilers())
-	opc.StartCompiling(suites, goFlagsConfig, true)
+	opc.StartCompiling(suites, goFlagsConfig, true, os.Stdout)
 
 	for {
 		suiteIdx, suite := opc.Next()

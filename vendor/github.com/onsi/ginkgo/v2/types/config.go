@@ -7,6 +7,8 @@ package types
 
 import (
 	"flag"
+	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -24,6 +26,7 @@ type SuiteConfig struct {
 	SkipStrings           []string
 	FocusFiles            []string
 	SkipFiles             []string
+	FocusFailures         string
 	LabelFilter           string
 	SemVerFilter          string
 	FailOnPending         bool
@@ -37,6 +40,7 @@ type SuiteConfig struct {
 	Timeout               time.Duration
 	EmitSpecProgress      bool // this is deprecated but its removal is causing compile issue for some users that were setting it manually
 	OutputInterceptorMode string
+	OutputCaptureLimit    string
 	SourceRoots           []string
 	GracePeriod           time.Duration
 	SleepOnFailure        time.Duration
@@ -44,6 +48,31 @@ type SuiteConfig struct {
 	ParallelProcess int
 	ParallelTotal   int
 	ParallelHost    string
+}
+
+// defaultOutputCaptureLimit is how many bytes of a spec's GinkgoWriter output, and of its stdout/stderr output, Ginkgo keeps unless --output-capture-limit says otherwise
+const defaultOutputCaptureLimit = 10 * 1024 * 1024
+
+var outputCaptureLimitRegexp = regexp.MustCompile(`(?i)^\s*(\d+)\s*(b|kb|mb|gb)?\s*$`)
+
+// ParseOutputCaptureLimit converts an --output-capture-limit value, such as 512KB or 10MB, into bytes.  KB, MB and GB are powers of 1024, "" is the default and 0 means no limit.
+func ParseOutputCaptureLimit(limit string) (int, error) {
+	if strings.TrimSpace(limit) == "" {
+		return defaultOutputCaptureLimit, nil
+	}
+	match := outputCaptureLimitRegexp.FindStringSubmatch(limit)
+	if match == nil {
+		return 0, GinkgoErrors.InvalidOutputCaptureLimitConfiguration(limit)
+	}
+	n, err := strconv.ParseInt(match[1], 10, 64)
+	if err != nil {
+		return 0, GinkgoErrors.InvalidOutputCaptureLimitConfiguration(limit)
+	}
+	multiplier := map[string]int64{"": 1, "b": 1, "kb": 1 << 10, "mb": 1 << 20, "gb": 1 << 30}[strings.ToLower(match[2])]
+	if n > math.MaxInt/multiplier {
+		return 0, GinkgoErrors.InvalidOutputCaptureLimitConfiguration(limit)
+	}
+	return int(n * multiplier), nil
 }
 
 func NewDefaultSuiteConfig() SuiteConfig {
@@ -135,6 +164,8 @@ type CLIConfig struct {
 	Procs                     int
 	Parallel                  bool
 	AfterRunHook              string
+	Exec                      string
+	execPrefix                []string
 	OutputDir                 string
 	KeepSeparateCoverprofiles bool
 	KeepSeparateReports       bool
@@ -155,6 +186,12 @@ func NewDefaultCLIConfig() CLIConfig {
 		Depth:       1,
 		WatchRegExp: `\.go$`,
 	}
+}
+
+// ExecPrefix is the program and arguments --exec runs each test binary through, empty when --exec is not set.
+// It is computed by VetAndInitializeCLIAndGoConfig.
+func (g CLIConfig) ExecPrefix() []string {
+	return g.execPrefix
 }
 
 func (g CLIConfig) ComputedProcs() int {
@@ -196,6 +233,7 @@ type GoFlagsConfig struct {
 	BlockProfile         string
 	BlockProfileRate     int
 	CoverProfile         string
+	GoCoverDir           string
 	CPUProfile           string
 	MemProfile           string
 	MemProfileRate       int
@@ -313,6 +351,8 @@ var SuiteConfigFlags = GinkgoFlags{
 		Usage: "When interrupted, Ginkgo will wait for GracePeriod for the current running node to exit before moving on to the next one."},
 	{KeyPath: "S.OutputInterceptorMode", Name: "output-interceptor-mode", SectionKey: "debug", UsageArgument: "dup, swap, or none",
 		Usage: "If set, ginkgo will use the specified output interception strategy.  Only applies to parallel runs: serial runs never intercept stdout/stderr, and ginkgo warns if this is set in one.  Defaults to dup on unix and swap on windows."},
+	{KeyPath: "S.OutputCaptureLimit", Name: "output-capture-limit", SectionKey: "debug", UsageArgument: "size, e.g. 512KB or 10MB", UsageDefaultValue: "10MB",
+		Usage: "The most output Ginkgo keeps for each spec: of its GinkgoWriter output, and separately of its intercepted stdout/stderr.  The CLI keeps as much of each parallel process's own output.  Past the limit Ginkgo keeps the first and last halves and replaces the middle with a note of how many bytes it dropped.  0 means no limit."},
 
 	{KeyPath: "S.LabelFilter", Name: "label-filter", SectionKey: "filter", UsageArgument: "expression",
 		Usage: "If set, ginkgo will only run specs with labels that match the label-filter.  The passed-in expression can include boolean operations (!, &&, ||, ','), groupings via '()', and regular expressions '/regexp/'.  e.g. '(cat || dog) && !fruit'"},
@@ -326,6 +366,8 @@ var SuiteConfigFlags = GinkgoFlags{
 		Usage: "If set, ginkgo will only run specs in matching files. Can be specified multiple times, values are ORed."},
 	{KeyPath: "S.SkipFiles", Name: "skip-file", SectionKey: "filter", UsageArgument: "file (regexp) | file:line | file:lineA-lineB | file:line,line,line",
 		Usage: "If set, ginkgo will skip specs in matching files. Can be specified multiple times, values are ORed."},
+	{KeyPath: "S.FocusFailures", Name: "focus-failures", SectionKey: "filter", UsageArgument: "report.json",
+		Usage: "If set, ginkgo will only run the specs that failed in this JSON report, written by an earlier run with --json-report.  Combines with the other filters."},
 
 	{KeyPath: "D.RegexScansFilePath", DeprecatedName: "regexScansFilePath", DeprecatedDocLink: "removed--regexscansfilepath", DeprecatedVersion: "2.0.0"},
 	{KeyPath: "D.DebugParallel", DeprecatedName: "debug", DeprecatedDocLink: "removed--debug", DeprecatedVersion: "2.0.0"},
@@ -495,6 +537,10 @@ func VetConfig(flagSet GinkgoFlagSet, suiteConfig SuiteConfig, reporterConfig Re
 		errors = append(errors, GinkgoErrors.InvalidOutputInterceptorModeConfiguration(suiteConfig.OutputInterceptorMode))
 	}
 
+	if _, err := ParseOutputCaptureLimit(suiteConfig.OutputCaptureLimit); err != nil {
+		errors = append(errors, err)
+	}
+
 	numVerbosity := 0
 	for _, v := range []bool{reporterConfig.Succinct, reporterConfig.Verbose, reporterConfig.VeryVerbose} {
 		if v {
@@ -555,6 +601,8 @@ var GinkgoCLIRunAndWatchFlags = GinkgoFlags{
 		Usage: "If set, ginkgo will run in parallel with an auto-detected number of nodes."},
 	{KeyPath: "C.AfterRunHook", Name: "after-run-hook", SectionKey: "misc", DeprecatedName: "afterSuiteHook", DeprecatedDocLink: "changed-command-line-flags",
 		Usage: "Command to run when a test suite completes."},
+	{KeyPath: "C.Exec", Name: "exec", UsageArgument: "'cmd args'", SectionKey: "misc",
+		Usage: "Run each test binary through this program, as go test -exec does; for example --exec='sudo -E'.  Words are split on whitespace; a word that starts with a single or double quote runs to the matching quote, with no escapes.  Unlike --toolexec, which wraps the Go toolchain's programs during compilation, --exec wraps only the run of the compiled test binary."},
 	{KeyPath: "C.OutputDir", Name: "output-dir", SectionKey: "output", UsageArgument: "directory", DeprecatedName: "outputdir", DeprecatedDocLink: "improved-profiling-support",
 		Usage: "Directory for generated profiles and reports. Pass only the filename to each report flag, e.g. --junit-report=report.xml --output-dir=/tmp/reports.  A report flag given an absolute path ignores --output-dir."},
 	{KeyPath: "C.KeepSeparateCoverprofiles", Name: "keep-separate-coverprofiles", SectionKey: "code-and-coverage-analysis",
@@ -656,6 +704,8 @@ var GoBuildOFlags = GinkgoFlags{
 var GoRunFlags = GinkgoFlags{
 	{KeyPath: "Go.CoverProfile", Name: "coverprofile", UsageArgument: "file", SectionKey: "code-and-coverage-analysis",
 		Usage: `Write a coverage profile to the file after all tests have passed. Sets -cover.  Must be passed a filename, not a path.  Use output-dir to control the location of the output.`},
+	{KeyPath: "Go.GoCoverDir", Name: "gocoverdir", UsageArgument: "dir", SectionKey: "code-and-coverage-analysis",
+		Usage: `If set, Ginkgo passes -test.gocoverdir to every suite's processes, so the test binaries write Go binary coverage data (for go tool covdata) to this directory. Relative paths are relative to the directory ginkgo is run in. Implies --cover.`},
 	{KeyPath: "Go.BlockProfile", Name: "blockprofile", UsageArgument: "file", SectionKey: "performance-analysis",
 		Usage: `Write a goroutine blocking profile to the specified file when all tests are complete. Preserves test binary.`},
 	{KeyPath: "Go.BlockProfileRate", Name: "blockprofilerate", UsageArgument: "rate", SectionKey: "performance-analysis",
@@ -699,6 +749,22 @@ func VetAndInitializeCLIAndGoConfig(cliConfig CLIConfig, goFlagsConfig GoFlagsCo
 		errors = append(errors, GinkgoErrors.ExpectFilenameNotPath("--mutexprofile", goFlagsConfig.MutexProfile))
 	}
 
+	execPrefix, err := splitExecPrefix(cliConfig.Exec)
+	if err != nil {
+		errors = append(errors, fmt.Errorf("--exec: %w", err))
+	} else if len(execPrefix) > 0 {
+		// each suite runs in its own directory, so a relative path to the program must be resolved here
+		if program := execPrefix[0]; !filepath.IsAbs(program) && strings.ContainsAny(program, `/`+string(os.PathSeparator)) {
+			absProgram, err := filepath.Abs(program)
+			if err != nil {
+				errors = append(errors, fmt.Errorf("--exec: %w", err))
+			} else {
+				execPrefix[0] = absProgram
+			}
+		}
+	}
+	cliConfig.execPrefix = execPrefix
+
 	//initialize the output directory
 	if cliConfig.OutputDir != "" {
 		err := os.MkdirAll(cliConfig.OutputDir, 0777)
@@ -707,8 +773,21 @@ func VetAndInitializeCLIAndGoConfig(cliConfig CLIConfig, goFlagsConfig GoFlagsCo
 		}
 	}
 
+	if goFlagsConfig.GoCoverDir != "" {
+		// each suite runs in its own directory, so a relative path must be resolved here
+		absGoCoverDir, err := filepath.Abs(goFlagsConfig.GoCoverDir)
+		if err == nil {
+			err = os.MkdirAll(absGoCoverDir, 0777)
+		}
+		if err != nil {
+			errors = append(errors, err)
+		} else {
+			goFlagsConfig.GoCoverDir = absGoCoverDir
+		}
+	}
+
 	//ensure cover mode is configured appropriately
-	if goFlagsConfig.CoverMode != "" || goFlagsConfig.CoverPkg != "" || goFlagsConfig.CoverProfile != "" {
+	if goFlagsConfig.CoverMode != "" || goFlagsConfig.CoverPkg != "" || goFlagsConfig.CoverProfile != "" || goFlagsConfig.GoCoverDir != "" {
 		goFlagsConfig.Cover = true
 	}
 	if goFlagsConfig.Cover && goFlagsConfig.CoverProfile == "" {
@@ -731,9 +810,9 @@ func GenerateGoTestCompileArgs(goFlagsConfig GoFlagsConfig, packageToBuild strin
 		adjustedCoverPkgs := make([]string, len(coverPkgs))
 		for i, coverPkg := range coverPkgs {
 			coverPkg = strings.Trim(coverPkg, " ")
-			if strings.HasPrefix(coverPkg, "./") {
+			if after, ok := strings.CutPrefix(coverPkg, "./"); ok {
 				// this is a relative coverPkg - we need to reroot it
-				adjustedCoverPkgs[i] = "./" + filepath.Join(pathToInvocationPath, strings.TrimPrefix(coverPkg, "./"))
+				adjustedCoverPkgs[i] = "./" + filepath.Join(pathToInvocationPath, after)
 			} else {
 				// this is a package name - don't touch it
 				adjustedCoverPkgs[i] = coverPkg
@@ -879,4 +958,43 @@ func BuildLabelsCommandFlagSet(cliConfig *CLIConfig) (GinkgoFlagSet, error) {
 	}
 
 	return NewGinkgoFlagSet(flags, bindings, flagSections)
+}
+
+// splitExecPrefix splits the value of --exec into words as go test -exec does: words are separated by whitespace, and a word that begins with a single or double quote runs to the matching quote with no unescaping.
+// A quote anywhere else in a word is an ordinary character.
+func splitExecPrefix(s string) ([]string, error) {
+	var words []string
+	for len(s) > 0 {
+		for len(s) > 0 && isExecSpace(s[0]) {
+			s = s[1:]
+		}
+		if len(s) == 0 {
+			break
+		}
+		if s[0] == '"' || s[0] == '\'' {
+			quote := s[0]
+			s = s[1:]
+			i := 0
+			for i < len(s) && s[i] != quote {
+				i++
+			}
+			if i == len(s) {
+				return nil, fmt.Errorf("unterminated %c quote", quote)
+			}
+			words = append(words, s[:i])
+			s = s[i+1:]
+			continue
+		}
+		i := 0
+		for i < len(s) && !isExecSpace(s[i]) {
+			i++
+		}
+		words = append(words, s[:i])
+		s = s[i:]
+	}
+	return words, nil
+}
+
+func isExecSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r'
 }
