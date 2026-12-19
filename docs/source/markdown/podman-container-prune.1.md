@@ -9,7 +9,15 @@ podman\-container\-prune - Remove all stopped containers not associated with pod
 ## DESCRIPTION
 **podman container prune** removes all stopped containers that are not associated with a pod from local storage.
 
+When **--external** is specified, prune instead removes containers in storage that are not controlled by Podman, such as Buildah containers. Use the **until** filter to limit removal by the container's creation time. Mounted external containers are skipped.
+
 ## OPTIONS
+#### **--external**
+
+Remove containers in storage that are not controlled by Podman (e.g., Buildah containers) instead of Podman containers. Mounted containers are skipped. The **label**, **label!**, and **until** filters are supported; **annotation** filters are not.
+
+**WARNING:** Podman has no knowledge of which tools or users are using external containers. Removing them can break in-progress builds or other work that depends on them. Filters such as **until** reduce this risk but do not eliminate it.
+
 #### **--filter**=*filters*
 
 Provide filter values.
@@ -22,7 +30,7 @@ Supported filters:
 |:-----------:|----------------------------------------------------------------------------------------------------------------|
 | annotation  | Only remove containers, with (or without, in the case of annotation!=[...] is used) the specified annotations. |
 | label       | Only remove containers, with (or without, in the case of label!=[...] is used) the specified labels.           |
-| until       | Only remove containers created before given timestamp.                                                         |
+| until       | Only remove containers created before given timestamp. For external containers, this uses the creation time recorded in container storage. |
 
 The `label` *filter* accepts two formats. One is the `label`=*key* or `label`=*key*=*value*, which removes containers with the specified labels. The other format is the `label!`=*key* or `label!`=*key*=*value*, which removes containers without the specified labels. The `annotation` and `annotation!` filters work the same way for container annotations.
 
@@ -71,6 +79,11 @@ $ podman container prune --filter until="10m"
 WARNING! This will remove all stopped containers.
 Are you sure you want to continue? [y/N] y
 3d366295e33d8cc612c4d873199bacadd55088d90d17dcafaa9a2d317ad50b4e
+```
+
+Remove external containers created before the last 24 hours:
+```
+$ podman container prune --external --filter until=24h
 ```
 
 ## SEE ALSO
