@@ -26,22 +26,31 @@ var (
 Build uses go build to compile the package at packagePath.  The resulting binary is saved off in a temporary directory.
 A path pointing to this binary is returned.
 
-Build uses the $GOPATH set in your environment. If $GOPATH is not set and you are using Go 1.8+,
-it will use the default GOPATH instead.  It passes the variadic args on to `go build`.
+Build runs `go build` from the current working directory, so packagePath is resolved the way `go build` resolves it
+from the current module: use an import path of a package in the module (or one of its dependencies), or a relative
+path such as "./cmd/tardis".  The variadic args are passed on to `go build`, directly after `build`.
+
+To build a package in another module, point `go build` at that module with its -C flag (Go 1.20+):
+
+	gexec.Build("./cmd/tardis", "-C", "/path/to/othermod")
 */
 func Build(packagePath string, args ...string) (compiledPath string, err error) {
 	return doBuild(build.Default.GOPATH, packagePath, nil, args...)
 }
 
 /*
-BuildWithEnvironment is identical to Build but allows you to specify env vars to be set at build time.
+BuildWithEnvironment is identical to Build but allows you to specify env vars to be set at build time,
+such as GOOS and GOARCH.
 */
 func BuildWithEnvironment(packagePath string, env []string, args ...string) (compiledPath string, err error) {
 	return doBuild(build.Default.GOPATH, packagePath, env, args...)
 }
 
 /*
-BuildIn is identical to Build but allows you to specify a custom $GOPATH (the first argument).
+BuildIn is identical to Build but sets $GOPATH to the first argument for the `go build` command.  With Go modules
+the package is still resolved from the current module; $GOPATH only decides where Go keeps its module cache
+(gopath/pkg/mod) and similar state, so BuildIn is mostly useful for building against a separate module cache.
+In a pre-modules GOPATH workspace it selects the workspace the package is found in.
 */
 func BuildIn(gopath string, packagePath string, args ...string) (compiledPath string, err error) {
 	return doBuild(gopath, packagePath, nil, args...)
@@ -72,8 +81,8 @@ func doBuild(gopath, packagePath string, env []string, args ...string) (compiled
 CompileTest uses go test to compile the test package at packagePath.  The resulting binary is saved off in a temporary directory.
 A path pointing to this binary is returned.
 
-CompileTest uses the $GOPATH set in your environment. If $GOPATH is not set and you are using Go 1.8+,
-it will use the default GOPATH instead.  It passes the variadic args on to `go test`.
+CompileTest uses `go test -c` to compile the test binary, and resolves packagePath the way Build does.
+It passes the variadic args on to `go test`.
 
 Deprecated: CompileTest makes GOPATH assumptions that don't translate well to the go modules world.
 */
