@@ -332,22 +332,35 @@ func (t *task) rollbackImage() error {
 
 // restartSystemdUnit restarts the systemd unit the container is running in.
 func (u *updater) restartSystemdUnit(ctx context.Context, unit string) error {
-	restartChan := make(chan string)
+	// The channel is buffered so that systemd's job listener never blocks
+	// on a send when we stop waiting because the context was cancelled.
+	restartChan := make(chan string, 1)
 	if _, err := u.conn.RestartUnitContext(ctx, unit, "replace", restartChan); err != nil {
 		return err
 	}
 
 	// Wait for the restart to finish and actually check if it was
 	// successful or not.
-	result := <-restartChan
+	if err := waitForRestart(ctx, unit, restartChan); err != nil {
+		return err
+	}
+	logrus.Infof("Successfully restarted systemd unit %q", unit)
+	return nil
+}
 
-	switch result {
-	case "done":
-		logrus.Infof("Successfully restarted systemd unit %q", unit)
+// waitForRestart waits for systemd to report the result of the restart job
+// of the unit. It returns early with the context's error if the context is
+// cancelled first, for example when auto-update is interrupted while a unit
+// never leaves the activating state.
+func waitForRestart(ctx context.Context, unit string, restartChan <-chan string) error {
+	select {
+	case result := <-restartChan:
+		if result != "done" {
+			return fmt.Errorf("error restarting systemd unit %q expected %q but received %q", unit, "done", result)
+		}
 		return nil
-
-	default:
-		return fmt.Errorf("error restarting systemd unit %q expected %q but received %q", unit, "done", result)
+	case <-ctx.Done():
+		return fmt.Errorf("waiting for systemd unit %q to restart: %w", unit, context.Cause(ctx))
 	}
 }
 
