@@ -128,21 +128,51 @@ func securityConfigureGenerator(s *specgen.SpecGenerator, g *generate.Generator,
 			}
 		}
 		if !s.IsPrivileged() && len(capsRequiredRequested) == 1 && capsRequiredRequested[0] == "" {
+			// An empty label means the image needs no capabilities, but
+			// capabilities the user explicitly added with --cap-add still apply.
+			labelCaps, err := capabilities.MergeCapabilities(nil, s.CapAdd, s.CapDrop)
+			if err != nil {
+				return err
+			}
 			caplist = []string{}
+			for _, c := range labelCaps {
+				if _, ok := boundingCaps[c]; ok {
+					caplist = append(caplist, c)
+				}
+			}
 		} else if !s.IsPrivileged() && len(capsRequiredRequested) > 0 {
 			// Pass capRequiredRequested in CapAdd field to normalize capabilities names
 			capsRequired, err := capabilities.MergeCapabilities(nil, capsRequiredRequested, nil)
 			if err != nil {
 				return fmt.Errorf("capabilities requested by user or image are not valid: %q: %w", strings.Join(capsRequired, ","), err)
 			}
-			// Verify all capRequired are in the capList
+			// Verify all capRequired are in the default set or were added with --cap-add.
+			// --cap-drop is not applied here because it is applied to the label's
+			// capabilities below, so dropping a capability that the label lists must not
+			// make the label look disallowed.
+			allowedCaps, err := capabilities.MergeCapabilities(rtc.Containers.DefaultCapabilities.Get(), s.CapAdd, nil)
+			if err != nil {
+				return err
+			}
 			for _, cap := range capsRequired {
-				if !slices.Contains(caplist, cap) {
+				if !slices.Contains(allowedCaps, cap) {
 					privCapsRequired = append(privCapsRequired, cap)
 				}
 			}
 			if len(privCapsRequired) == 0 {
-				caplist = capsRequired
+				// The image label narrows the default set, but
+				// capabilities the user explicitly added or dropped
+				// with --cap-add and --cap-drop still apply.
+				labelCaps, err := capabilities.MergeCapabilities(capsRequired, s.CapAdd, s.CapDrop)
+				if err != nil {
+					return err
+				}
+				caplist = nil
+				for _, c := range labelCaps {
+					if _, ok := boundingCaps[c]; ok {
+						caplist = append(caplist, c)
+					}
+				}
 			} else {
 				logrus.Errorf("Capabilities requested by user or image are not allowed by default: %q", strings.Join(privCapsRequired, ","))
 			}
