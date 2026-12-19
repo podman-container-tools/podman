@@ -15,30 +15,57 @@ import (
 	"golang.org/x/term"
 )
 
+// setupExecTerminal prepares podman's terminal for an exec. For a TTY exec on a
+// terminal, it sets the terminal to raw mode and returns a channel that
+// receives its size, now and on every resize. Otherwise, the channel is nil.
+// Call restore once the exec is done.
+func setupExecTerminal(ctx context.Context, execConfig *libpod.ExecConfig) (resizeChan chan resize.TerminalSize, restore func(), err error) {
+	if !execConfig.Terminal || !term.IsTerminal(int(os.Stdin.Fd())) {
+		return nil, func() {}, nil
+	}
+
+	resizeChan = make(chan resize.TerminalSize)
+	cancel, oldTermState, err := handleTerminalAttach(ctx, resizeChan)
+	if err != nil {
+		if cancel != nil {
+			cancel()
+		}
+		return nil, nil, err
+	}
+	return resizeChan, func() {
+		if err := restoreTerminal(oldTermState); err != nil {
+			logrus.Errorf("Unable to restore terminal: %q", err)
+		}
+		cancel()
+	}, nil
+}
+
 // ExecAttachCtr execs and attaches to a container
 func ExecAttachCtr(ctx context.Context, ctr *libpod.Container, execConfig *libpod.ExecConfig, streams *define.AttachStreams) (int, error) {
-	var resizechan chan resize.TerminalSize
-	haveTerminal := term.IsTerminal(int(os.Stdin.Fd()))
-
-	// Check if we are attached to a terminal. If we are, generate resize
-	// events, and set the terminal to raw mode
-	if haveTerminal && execConfig.Terminal {
-		resizechan = make(chan resize.TerminalSize)
-		cancel, oldTermState, err := handleTerminalAttach(ctx, resizechan)
-		if err != nil {
-			return -1, err
-		}
-		defer cancel()
-		defer func() {
-			if err := restoreTerminal(oldTermState); err != nil {
-				logrus.Errorf("Unable to restore terminal: %q", err)
-			}
-		}()
+	resizechan, restore, err := setupExecTerminal(ctx, execConfig)
+	if err != nil {
+		return -1, err
 	}
+	defer restore()
+
 	// Forward our signals on, so killing `podman exec` stops what it started.
 	return ctr.Exec(execConfig, streams, resizechan, func(sessionID string) {
 		ProxyExecSignals(ctr, sessionID)
 	})
+}
+
+// ExecNoSessionCtr runs a no-session exec. Like ExecAttachCtr, for a TTY exec on
+// a terminal it sets raw mode (restored on return) and forwards resizes.
+func ExecNoSessionCtr(ctx context.Context, ctr *libpod.Container, execConfig *libpod.ExecConfig, streams *define.AttachStreams) (int, error) {
+	resizechan, restore, err := setupExecTerminal(ctx, execConfig)
+	if err != nil {
+		return -1, err
+	}
+	defer restore()
+
+	// Forward ctx so a cancellable caller (e.g. the REST API) can stop the
+	// exec'd process if it goes away; the terminal setup above already uses it.
+	return ctr.ExecNoSession(ctx, execConfig, streams, resizechan)
 }
 
 // StartAttachCtr starts and (if required) attaches to a container

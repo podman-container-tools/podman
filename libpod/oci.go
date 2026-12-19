@@ -3,6 +3,7 @@
 package libpod
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/opencontainers/runtime-spec/specs-go"
@@ -79,6 +80,14 @@ type OCIRuntime interface { //nolint:interfacebloat
 	// return signature.
 	// newSize resizes the tty to this size before the process is started, must be nil if the exec session has no tty
 	ExecContainer(ctr *Container, sessionID string, options *ExecOptions, streams *define.AttachStreams, newSize *resize.TerminalSize) (int, chan error, error)
+	// ExecContainerNoSession executes a command in a running container
+	// without conmon or an exec session, using the exec bundle of the given
+	// throwaway sessionID. Unlike ExecContainer, it blocks until the command
+	// exits and returns its exit code. Cancelling ctx kills the command and
+	// returns ctx.Err(). resizeChan, if not nil, resizes the TTY of a
+	// terminal exec. For a non-TTY exec, an attached STDIN is read from
+	// podman's own os.Stdin; streams.InputStream must read from it.
+	ExecContainerNoSession(ctx context.Context, ctr *Container, sessionID string, options *ExecOptions, streams *define.AttachStreams, resizeChan <-chan resize.TerminalSize) (int, error)
 	// ExecContainerHTTP executes a command in a running container and
 	// attaches its standard streams to a provided hijacked HTTP session.
 	// Maintains the same invariants as ExecContainer (returns on session

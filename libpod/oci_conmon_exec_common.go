@@ -380,12 +380,7 @@ func (r *ConmonOCIRuntime) startExec(c *Container, sessionID string, options *Ex
 		}
 	}()
 
-	finalEnv := make([]string, 0, len(options.Env))
-	for k, v := range options.Env {
-		finalEnv = append(finalEnv, fmt.Sprintf("%s=%s", k, v))
-	}
-
-	processFile, err := c.prepareProcessExec(options, finalEnv, sessionID)
+	processFile, err := c.prepareProcessExec(options, sessionID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -666,7 +661,7 @@ func attachExecHTTP(c *Container, sessionID string, r *http.Request, w http.Resp
 
 // prepareProcessExec returns the path of the process.json used in runc exec -p
 // caller is responsible to close the returned *os.File if needed.
-func (c *Container) prepareProcessExec(options *ExecOptions, env []string, sessionID string) (*os.File, error) {
+func (c *Container) prepareProcessExec(options *ExecOptions, sessionID string) (*os.File, error) {
 	f, err := os.CreateTemp(c.execBundlePath(sessionID), "exec-process-")
 	if err != nil {
 		return nil, err
@@ -704,8 +699,8 @@ func (c *Container) prepareProcessExec(options *ExecOptions, env []string, sessi
 			}
 		}
 	}
-	if len(env) > 0 {
-		pspec.Env = append(pspec.Env, env...)
+	for k, v := range options.Env {
+		pspec.Env = append(pspec.Env, fmt.Sprintf("%s=%s", k, v))
 	}
 
 	// Add secret envs if they exist

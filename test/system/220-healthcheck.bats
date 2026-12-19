@@ -449,7 +449,7 @@ function _check_health_log {
 
     ### Flake, sometimes it is possible that the background healthcheck runs so slow that
     # it starts after the podman stop below and then fails with
-    # "can only create exec sessions on running containers: container state improper".
+    # "can only exec into running containers: container state improper".
     # To fix this we wait for a file th healthcheck creates right away to know it is running.
     timeout=5
     while :; do

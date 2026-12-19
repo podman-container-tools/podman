@@ -141,7 +141,7 @@ var _ = Describe("Podman healthcheck run", func() {
 
 		hc := podmanTest.Podman([]string{"healthcheck", "run", "hc"})
 		hc.WaitWithDefaultTimeout()
-		Expect(hc).Should(ExitWithError(125, "is not running: can only create exec sessions on running containers: container state improper"))
+		Expect(hc).Should(ExitWithError(125, "is not running: can only exec into running containers: container state improper"))
 	})
 
 	It("podman healthcheck on container without healthcheck", func() {
@@ -542,6 +542,20 @@ HEALTHCHECK CMD ls -l / 2>&1`, ALPINE)
 		hc := podmanTest.Podman([]string{"healthcheck", "run", ctrName})
 		hc.WaitWithTimeout(10)
 		Expect(hc).Should(ExitWithError(125, "Error: healthcheck command exceeded timeout of 3s"))
+	})
+
+	It("podman healthcheck - health timeout kills the command", func() {
+		ctrName := "c-h-" + RandomString(6)
+		podmanTest.PodmanExitCleanly("run", "-d", "--name", ctrName, "--health-cmd", "sleep 300", "--health-timeout=2s", ALPINE, "top")
+
+		hc := podmanTest.Podman([]string{"healthcheck", "run", ctrName})
+		hc.WaitWithTimeout(15)
+		Expect(hc).Should(ExitWithError(125, "Error: healthcheck command exceeded timeout of 2s"))
+
+		// The timed-out command must not keep running in the container.
+		pgrep := podmanTest.Podman([]string{"exec", ctrName, "pgrep", "sleep"})
+		pgrep.WaitWithDefaultTimeout()
+		Expect(pgrep).Should(ExitWithError(1, ""))
 	})
 
 	It("podman healthcheck startup command is not set with startup period", func() {

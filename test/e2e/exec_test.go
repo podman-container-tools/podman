@@ -672,6 +672,150 @@ RUN useradd -u 1000 auser`, FEDORA_MINIMAL)
 		Expect(execSession).Should(ExitWithError(137, ""))
 	})
 
+	It("podman exec --no-session does not mistake command output for runtime errors", func() {
+		SkipIfRemote("The --no-session flag is not supported for remote clients")
+
+		ctrName := "no_session_stderr_test"
+		podmanTest.PodmanExitCleanly("run", "-d", "--name", ctrName, ALPINE, "top")
+
+		// The command's own "No such file or directory" must not turn into a
+		// runtime "command not found" (127).
+		execResult := podmanTest.Podman([]string{"exec", "--no-session", ctrName, "cat", "/no/such/file"})
+		execResult.WaitWithDefaultTimeout()
+		Expect(execResult).Should(ExitWithError(1, "No such file or directory"))
+		Expect(execResult.ErrorToString()).ToNot(ContainSubstring("OCI runtime"))
+
+		execResult = podmanTest.Podman([]string{"exec", "--no-session", ctrName, "sh", "-c", "echo 'executable file not found in $PATH: permission denied' >&2; exit 3"})
+		execResult.WaitWithDefaultTimeout()
+		Expect(execResult).Should(ExitWithError(3, "executable file not found"))
+		Expect(execResult.ErrorToString()).ToNot(ContainSubstring("OCI runtime"))
+
+		// STDOUT and STDERR stay separate.
+		execResult = podmanTest.Podman([]string{"exec", "--no-session", ctrName, "sh", "-c", "echo out; echo err >&2"})
+		execResult.WaitWithDefaultTimeout()
+		Expect(execResult).Should(Exit(0))
+		Expect(execResult.OutputToString()).To(Equal("out"))
+		Expect(execResult.ErrorToString()).To(Equal("err"))
+	})
+
+	It("podman exec --no-session --tty", func() {
+		SkipIfRemote("The --no-session flag is not supported for remote clients")
+
+		ctrName := "no_session_tty_test"
+		podmanTest.PodmanExitCleanly("run", "-d", "--name", ctrName, ALPINE, "top")
+
+		execResult := podmanTest.PodmanExitCleanly("exec", "-t", "--no-session", ctrName, "sh", "-c", "tty; [ -t 0 ] && [ -t 1 ] && echo isatty")
+		// Newlines are translated to CRLF, as with a regular exec, whatever
+		// the runtime does with its own terminal.
+		Expect(execResult.OutputToStringArray()).To(Equal([]string{"/dev/pts/0\r", "isatty\r"}))
+
+		execResult = podmanTest.Podman([]string{"exec", "-t", "--no-session", ctrName, "sh", "-c", "exit 5"})
+		execResult.WaitWithDefaultTimeout()
+		Expect(execResult).Should(ExitWithError(5, ""))
+
+		execResult = podmanTest.Podman([]string{"exec", "-t", "--no-session", ctrName, "nonexistentcommand"})
+		execResult.WaitWithDefaultTimeout()
+		Expect(execResult).Should(ExitWithError(127, "OCI runtime attempted to invoke a command that was not found"))
+	})
+
+	It("podman exec --no-session STDIN", func() {
+		SkipIfRemote("The --no-session flag is not supported for remote clients")
+
+		ctrName := "no_session_stdin_test"
+		podmanTest.PodmanExitCleanly("run", "-d", "--name", ctrName, ALPINE, "top")
+
+		content := RandomString(20)
+		execResult := podmanTest.PodmanExitCleanlyWithOptions(PodmanExecOptions{
+			Stdin: strings.NewReader(content),
+		}, "exec", "-i", "--no-session", ctrName, "cat")
+		Expect(execResult.OutputToString()).To(Equal(content))
+
+		// Without -i, STDIN is not attached.
+		execResult = podmanTest.PodmanExitCleanlyWithOptions(PodmanExecOptions{
+			Stdin: strings.NewReader(content),
+		}, "exec", "--no-session", ctrName, "cat")
+		Expect(execResult.OutputToString()).To(BeEmpty())
+	})
+
+	It("podman exec --no-session --preserve-fds and --preserve-fd", func() {
+		SkipIfRemote("The --no-session flag is not supported for remote clients")
+
+		ctrName := "no_session_preserve_fd_test"
+		podmanTest.PodmanExitCleanly("run", "-d", "--name", ctrName, ALPINE, "top")
+
+		content := RandomString(20)
+		path := filepath.Join(podmanTest.TempDir, "preserve-fd")
+		Expect(os.WriteFile(path, []byte(content), 0o644)).To(Succeed())
+
+		for _, flag := range []string{"--preserve-fds=1", "--preserve-fd=3"} {
+			f, err := os.Open(path)
+			Expect(err).ToNot(HaveOccurred())
+			execResult := podmanTest.PodmanExitCleanlyWithOptions(PodmanExecOptions{
+				ExtraFiles: []*os.File{f},
+			}, "exec", "--no-session", flag, ctrName, "sh", "-c", "cat <&3")
+			f.Close()
+			Expect(execResult.OutputToString()).To(Equal(content), flag)
+		}
+	})
+
+	It("podman exec --no-session passes runtime flags to the OCI runtime", func() {
+		SkipIfRemote("The --no-session flag is not supported for remote clients")
+
+		ctrName := "no_session_runtime_flag_test"
+		podmanTest.PodmanExitCleanly("run", "-d", "--name", ctrName, ALPINE, "top")
+
+		// Every runtime rejects an unknown global flag, which proves it was
+		// passed. With --tty, the runtime fails before it uses the PTY we
+		// give it; that must fail promptly rather than hang.
+		for _, tty := range []string{"--tty=false", "--tty=true"} {
+			execResult := podmanTest.Podman([]string{"--runtime-flag=bogus-flag", "exec", "--no-session", tty, ctrName, "true"})
+			execResult.WaitWithTimeout(30)
+			Expect(execResult).To(Not(Exit(0)), tty)
+			Expect(execResult.ErrorToString()).To(ContainSubstring("bogus-flag"), tty)
+		}
+	})
+
+	It("podman exec --no-session leaves nothing behind", func() {
+		SkipIfRemote("The --no-session flag is not supported for remote clients")
+
+		ctrName := "no_session_cleanup_test"
+		podmanTest.PodmanExitCleanly("run", "-d", "--name", ctrName, ALPINE, "top")
+		staticDir := podmanTest.PodmanExitCleanly("inspect", "--format", "{{.StaticDir}}", ctrName).OutputToString()
+		before, err := os.ReadDir(staticDir)
+		Expect(err).ToNot(HaveOccurred())
+
+		podmanTest.PodmanExitCleanly("exec", "--no-session", ctrName, "true")
+		podmanTest.PodmanExitCleanly("exec", "-t", "--no-session", ctrName, "true")
+		execResult := podmanTest.Podman([]string{"exec", "--no-session", ctrName, "nonexistentcommand"})
+		execResult.WaitWithDefaultTimeout()
+		Expect(execResult).Should(ExitWithError(127, "not found"))
+
+		// No exec sessions and no leftover exec bundles.
+		inspect := podmanTest.PodmanExitCleanly("inspect", "--format", "{{len .ExecIDs}}", ctrName)
+		Expect(inspect.OutputToString()).To(Equal("0"))
+		after, err := os.ReadDir(staticDir)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(after).To(HaveLen(len(before)))
+	})
+
+	It("podman exec --no-session errors", func() {
+		SkipIfRemote("The --no-session flag is not supported for remote clients")
+
+		ctrName := "no_session_errors_test"
+		podmanTest.PodmanExitCleanly("create", "--name", ctrName, ALPINE, "top")
+
+		// Same exit code as a regular exec into a stopped container.
+		execResult := podmanTest.Podman([]string{"exec", "--no-session", ctrName, "true"})
+		execResult.WaitWithDefaultTimeout()
+		Expect(execResult).Should(ExitWithError(255, "can only exec into running containers"))
+
+		for _, flag := range []string{"--detach", "--detach-keys=ctrl-a"} {
+			execResult = podmanTest.Podman([]string{"exec", "--no-session", flag, ctrName, "true"})
+			execResult.WaitWithDefaultTimeout()
+			Expect(execResult).Should(ExitWithError(125, "--no-session cannot be used with --detach or --detach-keys"), flag)
+		}
+	})
+
 	It("podman exec command not in $PATH error", func() {
 		session := podmanTest.RunTopContainer("testctr")
 		session.WaitWithDefaultTimeout()
