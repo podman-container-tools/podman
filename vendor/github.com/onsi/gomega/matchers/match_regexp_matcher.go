@@ -15,7 +15,7 @@ type MatchRegexpMatcher struct {
 func (matcher *MatchRegexpMatcher) Match(actual any) (success bool, err error) {
 	actualString, ok := toString(actual)
 	if !ok {
-		return false, fmt.Errorf("RegExp matcher requires a string or stringer.\nGot:%s", format.Object(actual, 1))
+		return false, fmt.Errorf("RegExp matcher requires a string, []byte, fmt.Stringer or json.RawMessage.\nGot:%s", format.Object(actual, 1))
 	}
 
 	match, err := regexp.Match(matcher.regexp(), []byte(actualString))
