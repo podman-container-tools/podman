@@ -617,6 +617,7 @@ func buildFlagsWrapperToOptions(c *cobra.Command, contextDir string, flags *Buil
 	}
 	var compressionFormat *compression.Algorithm
 	forceCompressionFormat := flags.ForceCompressionFormat
+	confFormat := podmanConfig.ContainersConfDefaultsRO.Engine.CompressionFormat
 	if c.Flag("compression-format").Changed {
 		algo, err := compression.AlgorithmByName(flags.CompressionFormat)
 		if err != nil {
@@ -626,17 +627,20 @@ func buildFlagsWrapperToOptions(c *cobra.Command, contextDir string, flags *Buil
 		if !c.Flag("disable-compression").Changed {
 			compressionIntent = buildahDefine.Gzip
 		}
-	} else {
-		algo, err := compression.AlgorithmByName(podmanConfig.ContainersConfDefaultsRO.Engine.CompressionFormat)
+		if !c.Flag("force-compression").Changed {
+			forceCompressionFormat = true
+		}
+	} else if confFormat != "" && confFormat != compression.Gzip.Name() {
+		algo, err := compression.AlgorithmByName(confFormat)
 		if err != nil {
 			return nil, fmt.Errorf("parsing compression_format from containers.conf: %w", err)
 		}
 		compressionFormat = &algo
-		if !c.Flag("force-compression").Changed {
-			forceCompressionFormat = true
-		}
 		if !c.Flag("disable-compression").Changed {
 			compressionIntent = buildahDefine.Gzip
+		}
+		if !c.Flag("force-compression").Changed {
+			forceCompressionFormat = true
 		}
 	}
 	opts := buildahDefine.BuildOptions{
