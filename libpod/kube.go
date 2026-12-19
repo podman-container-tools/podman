@@ -1131,7 +1131,7 @@ func healthConfigToProbe(hc *manifest.Schema2HealthConfig) *v1.Probe {
 	case define.HealthConfigTestCmd:
 		cmd = hc.Test[1:]
 	case define.HealthConfigTestCmdShell:
-		cmd = append([]string{"/bin/sh", "-c"}, hc.Test[1:]...)
+		cmd = []string{"/bin/sh", "-c", strings.Join(hc.Test[1:], " ")}
 	default:
 		return nil
 	}

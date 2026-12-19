@@ -2126,6 +2126,46 @@ EXPOSE 2004-2005/tcp`, CITEST_IMAGE)
 		}
 	})
 
+	It("preserves an HTTP liveness probe after kube play and generate", func() {
+		const podName = "http-healthcheck-roundtrip"
+		const command = "curl -f http://localhost:8080/health || exit 1"
+		input := fmt.Sprintf(`
+apiVersion: v1
+kind: Pod
+metadata:
+  name: %s
+spec:
+  restartPolicy: Never
+  containers:
+  - name: testimage
+    image: %s
+    command: ["top", "-d", "1.5"]
+    livenessProbe:
+      httpGet:
+        path: /health
+        port: 8080
+      periodSeconds: 30
+`, podName, CITEST_IMAGE)
+		inputPath := filepath.Join(podmanTest.TempDir, "http-healthcheck.yaml")
+		Expect(writeYaml(input, inputPath)).To(Succeed())
+
+		play := podmanTest.Podman([]string{"kube", "play", "--quiet", "--start=false", inputPath})
+		play.WaitWithDefaultTimeout()
+		Expect(play).Should(ExitCleanly())
+
+		kube := podmanTest.Podman([]string{"kube", "generate", podName})
+		kube.WaitWithDefaultTimeout()
+		Expect(kube).Should(ExitCleanly())
+
+		pod := new(v1.Pod)
+		Expect(yaml.Unmarshal(kube.Out.Contents(), pod)).To(Succeed())
+		Expect(pod.Spec.Containers).To(HaveLen(1))
+		probe := pod.Spec.Containers[0].LivenessProbe
+		Expect(probe).ToNot(BeNil())
+		Expect(probe.Exec).ToNot(BeNil())
+		Expect(probe.Exec.Command).To(Equal([]string{"/bin/sh", "-c", command}))
+	})
+
 	It("device cgroup rules round-trip through kube generate and play", func() {
 		SkipIfRootless("device cgroup rules require root access")
 		ctrName := "test-device-cgroup"
