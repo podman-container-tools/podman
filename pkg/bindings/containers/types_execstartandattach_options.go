@@ -108,3 +108,18 @@ func (o *ExecStartAndAttachOptions) GetAttachInput() bool {
 	}
 	return *o.AttachInput
 }
+
+// WithDisableLocalTerminal set field DisableLocalTerminal to given value
+func (o *ExecStartAndAttachOptions) WithDisableLocalTerminal(value bool) *ExecStartAndAttachOptions {
+	o.DisableLocalTerminal = &value
+	return o
+}
+
+// GetDisableLocalTerminal returns value of field DisableLocalTerminal
+func (o *ExecStartAndAttachOptions) GetDisableLocalTerminal() bool {
+	if o.DisableLocalTerminal == nil {
+		var z bool
+		return z
+	}
+	return *o.DisableLocalTerminal
+}
