@@ -103,6 +103,17 @@ func (r *Runtime) IsExternalContainerCallback(_ context.Context) libimage.IsExte
 	}
 }
 
+// newImageCreateEvent creates a new event for image creation.
+func (r *Runtime) newImageCreateEvent(id string) {
+	e := events.NewEvent(events.Create)
+	e.Type = events.Image
+	e.ID = id
+	e.Name = id
+	if err := r.eventer.Write(e); err != nil {
+		logrus.Errorf("Unable to write image create event: %q", err)
+	}
+}
+
 // newImageBuildCompleteEvent creates a new event based on completion of a built image
 func (r *Runtime) newImageBuildCompleteEvent(idOrName string) {
 	e := events.NewEvent(events.Build)
@@ -125,5 +136,9 @@ func (r *Runtime) Build(ctx context.Context, options buildahDefine.BuildOptions,
 	id, ref, err := imagebuildah.BuildDockerfiles(ctx, r.store, options, dockerfiles...)
 	// Write event for build completion
 	r.newImageBuildCompleteEvent(id)
+	// Only emit an image create event when the build produced an image, since failure means no image created.
+	if err == nil && id != "" {
+		r.newImageCreateEvent(id)
+	}
 	return id, ref, err
 }

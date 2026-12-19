@@ -1487,4 +1487,15 @@ COPY --from=img2 /etc/alpine-release /prefix-test/container-prefix.txt`
 		session.WaitWithDefaultTimeout()
 		Expect(session).Should(ExitWithError(125, "cannot use --cache-ttl with duration as 0 and --no-cache=false"))
 	})
+
+	It("podman build emits create event", func() {
+		session := podmanTest.PodmanExitCleanly("build", "-q", "--pull-never", "build/basicalpine")
+		podmanTest.PodmanExitCleanly("build", "-q", "-t", "testimg", "--pull-never", "build/basicalpine")
+		imageID := session.OutputToString()
+		result := podmanTest.PodmanExitCleanly("events", "--stream=false", "--since", "1m", "--filter", "type=image", "--filter", "event=create", "--format", "{{.ID}}")
+		events := result.OutputToStringArray()
+		Expect(events).To(HaveLen(2), "number of image create events")
+		Expect(events[0]).To(Equal(imageID), "create event includes image id")
+		Expect(events[1]).To(Equal(imageID), "create event includes image id")
+	})
 })
