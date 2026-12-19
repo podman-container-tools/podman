@@ -1,0 +1,6 @@
+## assert-failed
+## assert-stderr-contains "requested Quadlet source missing@logs.volume was not found"
+
+[Container]
+Image=localhost/imagename
+Volume=missing@logs.volume:/logs

@@ -1,0 +1,6 @@
+## assert-podman-args --pod systemd-group-blue
+## assert-key-contains Unit BindsTo app-pod@blue.service
+
+[Container]
+Image=localhost/imagename
+Pod=group@blue.pod

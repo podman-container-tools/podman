@@ -11,9 +11,10 @@
 Sets the configuration for network namespaces when handling `RUN` instructions.
 
 << if is_quadlet >>
-Special case:
-
-* If the `name` of the network ends with `.network`, Quadlet will look for the corresponding `.network` Quadlet unit. If found, Quadlet will use the name of the Network set in the Unit, otherwise, `systemd-$name` is used. The generated systemd service contains a dependency on the service unit generated for that `.network` unit, or on `$name-network.service` if the `.network` unit is not found. Note: the corresponding `.network` file must exist.
+If the network name ends with `.network`, Quadlet uses the network defined
+by the referenced unit and adds a dependency on its generated service.
+For example, Quadlet looks for `net@blue.network` first and falls back to
+`net@.network` if the instance is missing.
 << endif >>
 
 Valid _mode_ values are:

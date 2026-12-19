@@ -285,3 +285,40 @@ func TestGenerateInstanceName(t *testing.T) {
 		})
 	}
 }
+
+func TestResourceNamePreservesEscapedSpecifiers(t *testing.T) {
+	info := resolvedUnitInfo("store@blue", "%%i-%i-%%H")
+	require.Equal(t, "%%i-blue-%%H", info.ResourceName)
+}
+
+func TestExpandedReferenceRejectsUnknownProducerSpecifier(t *testing.T) {
+	units := map[string]*UnitInfo{
+		"data@worker-cache.volume": {ServiceName: "shared-volume@cache", ResourceName: "%P-%i"},
+	}
+	_, err := lookupUnitRef("data@%N-cache.volume", "worker.service", units, true)
+	require.ErrorContains(t, err, "cannot resolve resource name")
+}
+
+func TestTemplateReferenceRequiresResourceName(t *testing.T) {
+	units := map[string]*UnitInfo{
+		"data@.volume": {ServiceName: "data-volume@"},
+	}
+	_, err := lookupUnitRef("data@blue.volume", "worker.service", units, true)
+	require.ErrorContains(t, err, "cannot resolve resource name")
+
+	dep, err := lookupUnitRef("data@blue.volume", "worker.service", units, false)
+	require.NoError(t, err)
+	require.Equal(t, "data-volume@blue.service", dep.ServiceFileName())
+}
+
+func TestMissingPodReportsResolvedName(t *testing.T) {
+	container := parser.NewUnitFile()
+	container.Filename = "app.container"
+	container.Add(ContainerGroup, KeyServiceName, "worker")
+	container.Add(ContainerGroup, KeyPod, "%N.pod")
+	service := parser.NewUnitFile()
+	service.Filename = "worker.service"
+
+	err := handlePod(container, service, ContainerGroup, nil, NewPodmanCmdline())
+	require.ErrorContains(t, err, "quadlet pod unit worker.pod does not exist")
+}
