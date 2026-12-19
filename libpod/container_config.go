@@ -6,6 +6,7 @@ import (
 	"net"
 	"time"
 
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	spec "github.com/opencontainers/runtime-spec/specs-go"
 	"go.podman.io/common/libnetwork/types"
 	"go.podman.io/common/pkg/secrets"
@@ -109,6 +110,9 @@ type ContainerRootFSConfig struct {
 	// the container. If the container was created from a Rootfs, this will
 	// be empty.
 	RootfsImageName string `json:"rootfsImageName,omitempty"`
+	// RootfsImageManifestDescriptor is the OCI descriptor of the platform-specific
+	// image manifest used to create the container, if known.
+	RootfsImageManifestDescriptor *ocispec.Descriptor `json:"rootfsImageManifestDescriptor,omitempty"`
 	// Rootfs is a directory to use as the container's root filesystem.
 	// If RootfsImageID is set, this will be empty.
 	// If this is set, Podman will not create a root filesystem for the
