@@ -11,8 +11,8 @@ type QuadletInstallOptions struct {
 }
 
 // QuadletInstallReport contains the output of the `quadlet install` command
-// including what files were successfully installed (and to where), and what
-// files errored (and why).
+// including what files were successfully installed (and to where), what
+// files errored (and why), and any warnings about the installation.
 type QuadletInstallReport struct {
 	// InstalledQuadlets is a map of the path of the quadlet file to be installed
 	// to where it was installed to.
@@ -20,12 +20,24 @@ type QuadletInstallReport struct {
 	// QuadletErrors is a map of the path of the quadlet file to be installed
 	// to the error that occurred attempting to install it
 	QuadletErrors map[string]error
+	// Warnings contains non-fatal warnings about the installation, for
+	// example when an installed Quadlet is shadowed by another Quadlet with
+	// the same name that the Quadlet generator will use instead.
+	Warnings []string
 }
 
 // QuadletListOptions contains options to the `podman quadlet list` command.
 type QuadletListOptions struct {
 	// Filters contains filters that will limit what Quadlets are displayed
 	Filters []string
+}
+
+// QuadletPrintOptions contains options to the `podman quadlet print` command
+type QuadletPrintOptions struct {
+	// Application restricts the Quadlet to be printed to the one that
+	// belongs to the given application. It is used to disambiguate Quadlet
+	// names that match more than one Quadlet file in the search paths.
+	Application string
 }
 
 const (
@@ -55,6 +67,13 @@ type ListQuadlet struct {
 	// Pod is the pod Quadlet file referenced by Pod= in [Container]
 	// Empty for quadlet types that do not support Pod=
 	Pod string
+	// Shadowed is set to true if the Quadlet file is shadowed by another
+	// Quadlet file with the same name in a location the Quadlet generator
+	// searches first. The generator uses the shadowing Quadlet and ignores
+	// this one. Invalid Quadlet files never shadow other Quadlets, since
+	// the generator skips them while looking for the first valid file with
+	// a given name.
+	Shadowed bool
 }
 
 // QuadletRemoveOptions contains parameters for removing Quadlets
@@ -69,6 +88,11 @@ type QuadletRemoveOptions struct {
 	ReloadSystemd bool
 	// You can specify recursive when targeting an application
 	Recursive bool
+	// Application restricts the Quadlets to be removed to the ones that
+	// belong to the given application. It is used to disambiguate Quadlet
+	// names that match more than one Quadlet file in the search paths. It
+	// cannot be combined with All.
+	Application string
 }
 
 // QuadletRemoveReport contains the results of an operation to remove obe or more quadlets

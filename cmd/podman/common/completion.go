@@ -191,8 +191,15 @@ func getQuadlets(cmd *cobra.Command, toComplete string) ([]string, cobra.ShellCo
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
 
+	// Multiple Quadlet files can share the same name (e.g. in different
+	// search directories); suggest each name only once.
+	seen := make(map[string]struct{}, len(quadlets))
 	for _, q := range quadlets {
+		if _, ok := seen[q.Name]; ok {
+			continue
+		}
 		if strings.HasPrefix(q.Name, toComplete) {
+			seen[q.Name] = struct{}{}
 			suggestions = append(suggestions, q.Name)
 		}
 	}

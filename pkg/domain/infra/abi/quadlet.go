@@ -166,12 +166,60 @@ func (ic *ContainerEngine) QuadletInstall(ctx context.Context, pathsOrURLs []str
 		}
 	}
 
+	// Warn about installed Quadlets that are shadowed by another Quadlet
+	// with the same name in a location that the Quadlet generator searches
+	// first. The generator silently ignores the shadowed Quadlet, so
+	// without this warning the user would never know that the Quadlet they
+	// just installed does not take effect.
+	warnedQuadlets := make(map[string]struct{})
+	for _, installedPath := range installReport.InstalledQuadlets {
+		if _, warned := warnedQuadlets[installedPath]; warned {
+			continue
+		}
+		warnedQuadlets[installedPath] = struct{}{}
+		if shadowingPath := findShadowingQuadlet(installedPath); shadowingPath != "" {
+			installReport.Warnings = append(installReport.Warnings, fmt.Sprintf("Quadlet %q is shadowed by a Quadlet with the same name at %q, which the Quadlet generator will use instead; the installed Quadlet will be ignored", installedPath, shadowingPath))
+		}
+	}
+
 	// TODO: Should we still do this if the above validation errored?
 	if err := reloadSystemd(ctx); err != nil {
 		return &installReport, fmt.Errorf("reloading systemd: %w", err)
 	}
 
 	return &installReport, nil
+}
+
+// findShadowingQuadlet returns the path of the Quadlet that the Quadlet
+// generator will use instead of installedPath, or an empty string if the
+// installed Quadlet is the one the generator uses. Quadlets are identified
+// by their file name: if another Quadlet file with the same name is found
+// in a search directory that the Quadlet generator searches before the
+// directory the installed Quadlet was installed into, the installed
+// Quadlet is ignored by the generator.
+func findShadowingQuadlet(installedPath string) string {
+	base := filepath.Base(installedPath)
+	installedResolved, err := filepath.EvalSymlinks(installedPath)
+	if err != nil {
+		installedResolved = installedPath
+	}
+	for _, dir := range systemdquadlet.GetUnitDirs(rootless.IsRootless(), true) {
+		candidate := filepath.Join(dir, base)
+		if _, err := os.Stat(candidate); err != nil {
+			continue
+		}
+		candidateResolved, err := filepath.EvalSymlinks(candidate)
+		if err != nil {
+			candidateResolved = candidate
+		}
+		if candidateResolved == installedResolved {
+			// The installed Quadlet is the first one the generator
+			// finds, so it is not shadowed.
+			return ""
+		}
+		return candidate
+	}
+	return ""
 }
 
 func installMultiQuadletFile(ctx context.Context, ic *ContainerEngine, key, srcPath, installDir string, replace bool, report *entities.QuadletInstallReport) {
@@ -431,6 +479,9 @@ func parseMultiQuadletFile(filePath string) ([]quadletSection, error) {
 
 	// Pre-allocate slice with capacity based on number of sections
 	quadlets := make([]quadletSection, 0, len(sections))
+	// Maps a FileName to the section number it was used in, to detect
+	// duplicate FileNames across sections.
+	fileNames := make(map[string]int, len(sections))
 
 	for i, section := range sections {
 		// Trim whitespace from section
@@ -452,6 +503,15 @@ func parseMultiQuadletFile(filePath string) ([]quadletSection, error) {
 		if err != nil {
 			return nil, fmt.Errorf("section %d: %w", i+1, err)
 		}
+
+		// Two sections with the same FileName would be installed to the
+		// same destination, silently replacing the first one (or failing
+		// with a confusing "already exists" error). Reject them up front.
+		if prevSection, ok := fileNames[fileName]; ok {
+			return nil, fmt.Errorf("section %d: duplicate FileName %q (also used by section %d)", i+1, fileName, prevSection)
+		}
+		fileNames[fileName] = i + 1
+
 		name := fileName
 
 		quadlets = append(quadlets, quadletSection{
@@ -553,36 +613,115 @@ func (ic *ContainerEngine) QuadletExists(_ context.Context, name string) (*entit
 	return &entities.BoolReport{Value: err == nil}, nil
 }
 
-// Retrieve path to a Quadlet file given full name including extension
-func getQuadletPathByName(name string) (string, error) {
+// getAllQuadletPathsByName returns the paths of all Quadlet files with the
+// given name (including extension) in all Quadlet search directories, in
+// search path order. The Quadlet generator uses the first one; more than
+// one result means that the later Quadlets are shadowed and ignored by the
+// generator.
+func getAllQuadletPathsByName(name string) ([]string, error) {
 	// Check if we were given a valid extension
 	if !systemdquadlet.IsExtSupported(name) {
-		return "", fmt.Errorf("%q is not a supported quadlet file type", filepath.Ext(name))
+		return nil, fmt.Errorf("%q is not a supported quadlet file type", filepath.Ext(name))
 	}
 
 	quadletDirs := systemdquadlet.GetUnitDirs(rootless.IsRootless(), true)
+	var paths []string
 	for _, dir := range quadletDirs {
 		testPath := filepath.Join(dir, name)
 		if _, err := os.Stat(testPath); err != nil {
 			if !errors.Is(err, fs.ErrNotExist) {
-				return "", fmt.Errorf("cannot stat quadlet at path %q: %w", testPath, err)
+				return nil, fmt.Errorf("cannot stat quadlet at path %q: %w", testPath, err)
 			}
 			continue
 		}
-		return testPath, nil
+		paths = append(paths, testPath)
 	}
-	return "", fmt.Errorf("could not locate quadlet %q in any supported quadlet directory: %w", name, define.ErrNoSuchQuadlet)
+	if len(paths) == 0 {
+		return nil, fmt.Errorf("could not locate quadlet %q in any supported quadlet directory: %w", name, define.ErrNoSuchQuadlet)
+	}
+	return paths, nil
 }
 
-func (ic *ContainerEngine) QuadletPrint(_ context.Context, quadlet string) (string, error) {
-	quadletPath, err := getQuadletPathByName(quadlet)
+// getQuadletPathByName retrieves the path to a Quadlet file given full name
+// including extension. If multiple Quadlet files with the same name exist,
+// the one the Quadlet generator uses (the first in search path order) is
+// returned.
+func getQuadletPathByName(name string) (string, error) {
+	paths, err := getAllQuadletPathsByName(name)
+	if err != nil {
+		return "", err
+	}
+	return paths[0], nil
+}
+
+// quadletMatch is a single Quadlet file matching a name query, together with
+// the application it belongs to (empty if it does not belong to one).
+type quadletMatch struct {
+	path string
+	app  string
+}
+
+// getAllQuadletsByName returns all Quadlet files with the given name in all
+// Quadlet search directories, in search path order, together with the
+// application each one belongs to. More than one result means that multiple
+// files share the name and that the Quadlet generator ignores all but the
+// first one.
+func getAllQuadletsByName(name string) ([]quadletMatch, error) {
+	paths, err := getAllQuadletPathsByName(name)
+	if err != nil {
+		return nil, err
+	}
+	// The root unit directories are needed to determine the application a
+	// Quadlet belongs to.
+	rootDirs := systemdquadlet.GetUnitDirs(rootless.IsRootless(), false)
+	matches := make([]quadletMatch, 0, len(paths))
+	for _, p := range paths {
+		matches = append(matches, quadletMatch{path: p, app: getQuadletApplication(rootDirs, p)})
+	}
+	return matches, nil
+}
+
+// selectQuadletPath returns the path of the single Quadlet file matching the
+// given name, restricted to the given application if it is not empty. If no
+// file matches, an error wrapping define.ErrNoSuchQuadlet is returned. If
+// more than one file matches, an error wrapping define.ErrAmbiguousQuadlet
+// listing all matches is returned; the caller can resolve the ambiguity by
+// specifying the application the Quadlet belongs to.
+func selectQuadletPath(name string, matches []quadletMatch, application string) (string, error) {
+	var selected []string
+	for _, match := range matches {
+		if application == "" || match.app == application {
+			selected = append(selected, match.path)
+		}
+	}
+
+	switch len(selected) {
+	case 0:
+		if application != "" {
+			return "", fmt.Errorf("quadlet %q not found in application %q: %w", name, application, define.ErrNoSuchQuadlet)
+		}
+		return "", fmt.Errorf("could not locate quadlet %q in any supported quadlet directory: %w", name, define.ErrNoSuchQuadlet)
+	case 1:
+		return selected[0], nil
+	default:
+		return "", fmt.Errorf("%w %q: multiple Quadlet files match: %s; use --application to specify which application the Quadlet belongs to", define.ErrAmbiguousQuadlet, name, strings.Join(selected, ", "))
+	}
+}
+
+func (ic *ContainerEngine) QuadletPrint(_ context.Context, quadlet string, options entities.QuadletPrintOptions) (string, error) {
+	matches, err := getAllQuadletsByName(quadlet)
 	if err != nil {
 		return "", err
 	}
 
-	contents, err := os.ReadFile(quadletPath)
+	selected, err := selectQuadletPath(quadlet, matches, options.Application)
 	if err != nil {
-		return "", fmt.Errorf("reading quadlet %q contents: %w", quadletPath, err)
+		return "", err
+	}
+
+	contents, err := os.ReadFile(selected)
+	if err != nil {
+		return "", fmt.Errorf("reading quadlet %q contents: %w", selected, err)
 	}
 
 	return string(contents), nil
@@ -591,6 +730,10 @@ func (ic *ContainerEngine) QuadletPrint(_ context.Context, quadlet string) (stri
 // QuadletRemove removes one or more Quadlet files or applications and reloads systemd daemon as needed. The function returns a `QuadletRemoveReport`
 // containing the removal status for each quadlet file or application, or returns an error if the entire function fails.
 func (ic *ContainerEngine) QuadletRemove(ctx context.Context, quadlets []string, options entities.QuadletRemoveOptions) (*entities.QuadletRemoveReport, error) {
+	if options.All && options.Application != "" {
+		return nil, fmt.Errorf("--application cannot be used with --all")
+	}
+
 	report := entities.QuadletRemoveReport{
 		Errors:  make(map[string]error),
 		Removed: []string{},
@@ -624,11 +767,20 @@ func (ic *ContainerEngine) QuadletRemove(ctx context.Context, quadlets []string,
 	}
 
 	if options.All {
-		// Add all units not part of an Application
+		// Add all units not part of an Application. Multiple Quadlet files
+		// can share the same name (e.g. in different search directories);
+		// removing a name removes all Quadlets with that name, so add each
+		// name only once.
+		seenNames := make(map[string]struct{})
 		for _, unit := range units {
-			if len(unit.App) == 0 {
-				quadlets = append(quadlets, unit.Name)
+			if len(unit.App) > 0 {
+				continue
 			}
+			if _, ok := seenNames[unit.Name]; ok {
+				continue
+			}
+			seenNames[unit.Name] = struct{}{}
+			quadlets = append(quadlets, unit.Name)
 		}
 		// Always consider applications so that --all also tries to remove
 		// them. Removing an application (and the Quadlets it owns) requires
@@ -650,86 +802,71 @@ func (ic *ContainerEngine) QuadletRemove(ctx context.Context, quadlets []string,
 		}
 	}
 
-	// Create a map filename -> quadlet
-	files := make(map[string]*entities.ListQuadlet, len(units))
+	// Create a map filename -> quadlets. Multiple Quadlet files can share
+	// the same name (e.g. in different search directories or applications);
+	// the Quadlet generator only uses the first one it finds.
+	files := make(map[string][]*entities.ListQuadlet, len(units))
 	for _, unit := range units {
-		files[unit.Name] = unit
+		files[unit.Name] = append(files[unit.Name], unit)
 	}
 
-	// Iterate over the list of quadlets to remove
-	for _, quadlet := range quadlets {
-		var (
-			applicationName string
-			isUnit          bool
-		)
-
-		// Check if the parameter passed is a valid unit name
-		// Otherwise it must be the name of an application
-		isUnit = systemdquadlet.IsExtSupported(quadlet)
-
-		if isUnit {
-			unit := files[quadlet]
-			if unit == nil {
-				// The quadlet does not exist. If --ignore is set,
-				// silently skip it; it was not removed, so do not
-				// report it as such.
-				if !options.Ignore {
-					report.Errors[quadlet] = define.ErrNoSuchQuadlet
-				}
-				continue
-			}
-
-			applicationName = unit.App
-
-			// If the unit isn't part of an application remove it
-			if applicationName == "" {
-				err := removeQuadlet(ctx, conn, unit, options.Force)
-				if err != nil {
-					report.Errors[quadlet] = err
-				} else {
-					report.Removed = append(report.Removed, unit.Name)
-				}
-				continue
-			}
+	// removeUnit removes a single Quadlet, keeping track of Quadlets that
+	// were already processed so that the same Quadlet is not removed twice
+	// (e.g. when --all removes an application and one of the names passed
+	// in also matched a Quadlet of that application). It returns whether
+	// the Quadlet was processed by this call.
+	processedUnits := make(map[*entities.ListQuadlet]struct{})
+	removeUnit := func(unit *entities.ListQuadlet) (bool, error) {
+		if _, done := processedUnits[unit]; done {
+			return false, nil
 		}
+		processedUnits[unit] = struct{}{}
+		return true, removeQuadlet(ctx, conn, unit, options.Force)
+	}
 
-		if applicationName == "" {
-			applicationName = quadlet
-		}
-
-		// delete an application
+	// removeApplicationQuadlets removes all Quadlets belonging to the given
+	// application and, if that succeeds, the application's directory. Errors
+	// about the application not existing or --recursive not being set are
+	// recorded under errKey (the name the user passed in); errors about the
+	// removal itself are recorded under applicationName because function
+	// `RemoveQuadlet` uses it to look for errors of a specific application
+	// removal.
+	removeApplicationQuadlets := func(applicationName, errKey string) {
 		if len(applications[applicationName]) == 0 {
 			// Neither a Quadlet nor an application by this name
 			// exists. If --ignore is set, silently skip it.
 			if options.Ignore {
-				continue
+				return
 			}
-			report.Errors[quadlet] = fmt.Errorf("%w or application %q", define.ErrNoSuchQuadlet, quadlet)
-			continue
+			report.Errors[errKey] = fmt.Errorf("%w or application %q", define.ErrNoSuchQuadlet, errKey)
+			return
 		}
 
 		if !options.Recursive {
-			report.Errors[quadlet] = fmt.Errorf("refusing to remove application %q: recursive option is not set", applicationName)
-			continue
+			report.Errors[errKey] = fmt.Errorf("refusing to remove application %q: recursive option is not set", applicationName)
+			return
 		}
 
 		removeFailed := false
+		// AnyQuadletRemoved tracks whether this call actually removed at
+		// least one Quadlet of the application. If all Quadlets were
+		// already removed by an earlier call (e.g. by name), the
+		// application folder was removed by that call as well and we must
+		// not try to clean it up again.
+		anyQuadletRemoved := false
 		for _, unit := range applications[applicationName] {
-			err := removeQuadlet(ctx, conn, unit, options.Force)
+			removed, err := removeUnit(unit)
 			if err != nil {
 				removeFailed = true
-				// Use applicationName rather than unit.Name as
-				// the `report.Errors` key because function
-				// `RemoveQuadlet` uses it to look for errors
-				// of a specific application removal.
 				report.Errors[applicationName] = err
-			} else {
+			} else if removed {
+				anyQuadletRemoved = true
 				report.Removed = append(report.Removed, unit.Name)
 			}
 		}
 
 		// clean up application folder when no error
-		if !removeFailed {
+		if !removeFailed && anyQuadletRemoved {
 			appPath, err := getApplicationPath(applicationName)
 			if err != nil {
 				report.Errors[applicationName] = err
@@ -738,6 +875,97 @@ func (ic *ContainerEngine) QuadletRemove(ctx context.Context, quadlets []string,
 				if err != nil {
 					report.Errors[applicationName] = err
 				}
+			}
+		}
+	}
+
+	// Iterate over the list of quadlets to remove
+	for _, quadlet := range quadlets {
+		// Check if the parameter passed is a valid unit name
+		// Otherwise it must be the name of an application
+		if !systemdquadlet.IsExtSupported(quadlet) {
+			if options.Application != "" {
+				report.Errors[quadlet] = fmt.Errorf("--application cannot be used when removing an application")
+				continue
+			}
+			removeApplicationQuadlets(quadlet, quadlet)
+			continue
+		}
+
+		matchedQuadlets := files[quadlet]
+		if options.Application != "" {
+			// The user specified the application the Quadlet belongs
+			// to, so only Quadlets belonging to that application are
+			// candidates for removal.
+			var appQuadlets []*entities.ListQuadlet
+			for _, unit := range matchedQuadlets {
+				if unit.App == options.Application {
+					appQuadlets = append(appQuadlets, unit)
+				}
+			}
+			matchedQuadlets = appQuadlets
+		}
+		if len(matchedQuadlets) == 0 {
+			// The quadlet does not exist. If --ignore is set,
+			// silently skip it; it was not removed, so do not
+			// report it as such.
+			if !options.Ignore {
+				if options.Application != "" {
+					report.Errors[quadlet] = fmt.Errorf("quadlet %q not found in application %q: %w", quadlet, options.Application, define.ErrNoSuchQuadlet)
+				} else {
+					report.Errors[quadlet] = define.ErrNoSuchQuadlet
+				}
+			}
+			continue
+		}
+
+		// Multiple Quadlet files can share this name. Removing all of
+		// them could remove more than the user intended, so do not
+		// guess which one was meant. With --all the user explicitly
+		// asked for everything to go, so all copies are removed.
+		if len(matchedQuadlets) > 1 && !options.All {
+			paths := make([]string, 0, len(matchedQuadlets))
+			for _, unit := range matchedQuadlets {
+				paths = append(paths, unit.Path)
+			}
+			report.Errors[quadlet] = fmt.Errorf("%w %q: multiple Quadlet files match: %s; use --application to specify which application the Quadlet belongs to", define.ErrAmbiguousQuadlet, quadlet, strings.Join(paths, ", "))
+			continue
+		}
+
+		// Remove the matched Quadlet(s). Standalone Quadlets are
+		// removed directly; Quadlets that are part of an application can
+		// only be removed by removing their applications, which requires
+		// --recursive.
+		applicationsToRemove := make([]string, 0)
+		seenApplications := make(map[string]struct{})
+		for _, unit := range matchedQuadlets {
+			if unit.App == "" {
+				removed, err := removeUnit(unit)
+				if err != nil {
+					report.Errors[quadlet] = err
+				} else if removed {
+					report.Removed = append(report.Removed, unit.Name)
+				}
+				continue
+			}
+			if _, ok := seenApplications[unit.App]; !ok {
+				seenApplications[unit.App] = struct{}{}
+				applicationsToRemove = append(applicationsToRemove, unit.App)
+			}
+		}
+
+		switch len(applicationsToRemove) {
+		case 0:
+			continue
+		case 1:
+			removeApplicationQuadlets(applicationsToRemove[0], quadlet)
+		default:
+			// The Quadlet name is shared by Quadlets in multiple
+			// applications; removing it would remove all of those
+			// applications. Record errors under the application names
+			// so that they do not overwrite each other.
+			for _, applicationName := range applicationsToRemove {
+				removeApplicationQuadlets(applicationName, applicationName)
 			}
 		}
 	}

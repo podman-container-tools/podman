@@ -21,7 +21,7 @@ func (ic *ContainerEngine) QuadletList(_ context.Context, _ entities.QuadletList
 	return nil, errNotImplemented
 }
 
-func (ic *ContainerEngine) QuadletPrint(_ context.Context, _ string) (string, error) {
+func (ic *ContainerEngine) QuadletPrint(_ context.Context, _ string, _ entities.QuadletPrintOptions) (string, error) {
 	return "", errNotImplemented
 }
 

@@ -39,7 +39,7 @@ func listFlags(cmd *cobra.Command) {
 	flags := cmd.Flags()
 
 	flags.StringArrayVarP(&listOptions.Filters, filterFlagName, "f", []string{}, "Filter output based on conditions given")
-	flags.StringVar(&format, formatFlagName, "{{range .}}{{.Name}}\t{{.UnitName}}\t{{.Path}}\t{{.Status}}\t{{.App}}\t{{.Pod}}\n{{end -}}", "Pretty-print output to JSON or using a Go template")
+	flags.StringVar(&format, formatFlagName, "{{range .}}{{.Name}}\t{{.UnitName}}\t{{.Path}}\t{{.Status}}\t{{.App}}\t{{.Pod}}\t{{.Shadowed}}\n{{end -}}", "Pretty-print output to JSON or using a Go template")
 	_ = quadletListCmd.RegisterFlagCompletionFunc(formatFlagName, common.AutocompleteFormat(&entities.ListQuadlet{}))
 	_ = quadletListCmd.RegisterFlagCompletionFunc(filterFlagName, common.AutocompleteQuadletFilters)
 
@@ -66,10 +66,34 @@ func list(cmd *cobra.Command, _ []string) error {
 	return outputTemplate(cmd, quadlets)
 }
 
+// quadletReporter wraps entities.ListQuadlet for pretty-printing with go
+// templates. It renders the Shadowed field as a human-readable marker
+// instead of the raw boolean value; the marker is empty for Quadlets that
+// the Quadlet generator uses.
+type quadletReporter struct {
+	entities.ListQuadlet
+}
+
+// Shadowed returns a marker for Quadlets that are shadowed by another
+// Quadlet file with the same name in a location the Quadlet generator
+// searches first. The generator uses the shadowing Quadlet and ignores
+// this one.
+func (q quadletReporter) Shadowed() string {
+	if q.ListQuadlet.Shadowed {
+		return "shadowed"
+	}
+	return ""
+}
+
 func outputTemplate(cmd *cobra.Command, responses []*entities.ListQuadlet) error {
 	renderHeaders := true
 	if noHeading, _ := cmd.Flags().GetBool("noheading"); noHeading {
 		renderHeaders = false
+	}
+
+	reporters := make([]quadletReporter, 0, len(responses))
+	for _, response := range responses {
+		reporters = append(reporters, quadletReporter{ListQuadlet: *response})
 	}
 
 	rpt := report.New(os.Stdout, cmd.Name())
@@ -86,13 +110,14 @@ func outputTemplate(cmd *cobra.Command, responses []*entities.ListQuadlet) error
 	}
 
 	if renderHeaders && rpt.RenderHeaders {
-		headers := report.Headers(entities.ListQuadlet{}, map[string]string{
+		headers := report.Headers(quadletReporter{}, map[string]string{
 			"Name":     "NAME",
 			"UnitName": "UNIT NAME",
 			"Path":     "PATH ON DISK",
 			"Status":   "STATUS",
 			"App":      "APPLICATION",
 			"Pod":      "POD",
+			"Shadowed": "SHADOWED",
 		})
 
 		if err := rpt.Execute(headers); err != nil {
@@ -100,7 +125,7 @@ func outputTemplate(cmd *cobra.Command, responses []*entities.ListQuadlet) error
 		}
 	}
 
-	return rpt.Execute(responses)
+	return rpt.Execute(reporters)
 }
 
 func outputJSON(vols []*entities.ListQuadlet) error {
