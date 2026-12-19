@@ -282,6 +282,7 @@ help: ## Print this help message
 .PHONY: .check-self-tests
 .check-self-tests:
 	hack/markdown-preprocess.t
+	hack/docusaurus-markdown-export.t
 	hack/swagger-check.t
 	hack/xref-helpmsgs-manpages-examples.t
 	hack/ci/pr-removes-fixed-skips.t
@@ -639,10 +640,15 @@ podman-remote-%-docs: podman-remote
 		$(if $(findstring windows,$*),docs/source/markdown,docs/build/man)
 
 .PHONY: man-page-check
-man-page-check: man-page-checker xref-helpmsgs-manpages xref-quadlet-docs xref-quadlet-docs
+man-page-check: man-page-checker xref-helpmsgs-manpages xref-quadlet-docs docusaurus-docs-check
 
 man-page-checker: bin/podman docs
 	hack/man-page-checker
+
+.PHONY: docusaurus-docs-check
+docusaurus-docs-check: docs
+	out_dir=$$(mktemp -d) && trap 'rm -rf "$$out_dir"' EXIT && \
+	hack/docusaurus-markdown-export --strict --markdown-dir docs/source/markdown --output-dir "$$out_dir"
 
 xref-helpmsgs-manpages: bin/podman docs
 	hack/xref-helpmsgs-manpages
