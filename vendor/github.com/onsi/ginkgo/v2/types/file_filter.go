@@ -24,8 +24,8 @@ func ParseFileFilters(filters []string) (FileFilters, error) {
 			return nil, GinkgoErrors.InvalidFileFilterRegularExpression(filter, err)
 		}
 		if len(components) == 2 {
-			lineFilters := strings.Split(components[1], ",")
-			for _, lineFilter := range lineFilters {
+			lineFilters := strings.SplitSeq(components[1], ",")
+			for lineFilter := range lineFilters {
 				components := strings.Split(lineFilter, "-")
 				if len(components) == 1 {
 					line, err := strconv.Atoi(strings.TrimSpace(components[0]))

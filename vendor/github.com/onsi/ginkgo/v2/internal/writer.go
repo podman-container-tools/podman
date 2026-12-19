@@ -23,11 +23,13 @@ type WriterInterface interface {
 	Truncate()
 	Bytes() []byte
 	Len() int
+	Captured() *BoundedBuffer
+	SetOutputCaptureLimit(limit int)
 }
 
 // Writer implements WriterInterface and GinkgoWriterInterface
 type Writer struct {
-	buffer    *bytes.Buffer
+	buffer    *BoundedBuffer
 	outWriter io.Writer
 	lock      *sync.Mutex
 	mode      WriterMode
@@ -40,7 +42,7 @@ type Writer struct {
 
 func NewWriter(outWriter io.Writer) *Writer {
 	return &Writer{
-		buffer:       &bytes.Buffer{},
+		buffer:       NewBoundedBuffer(defaultOutputCaptureLimit()),
 		lock:         &sync.Mutex{},
 		outWriter:    outWriter,
 		mode:         WriterModeStreamAndBuffer,
@@ -55,6 +57,15 @@ func (w *Writer) SetMode(mode WriterMode) {
 	w.mode = mode
 }
 
+func (w *Writer) SetOutputCaptureLimit(limit int) {
+	w.lock.Lock()
+	defer w.lock.Unlock()
+	buffer := NewBoundedBuffer(limit)
+	buffer.Append(w.buffer)
+	w.buffer = buffer
+}
+
+// Len is the number of bytes written since the last Truncate, including any the writer did not keep
 func (w *Writer) Len() int {
 	w.lock.Lock()
 	defer w.lock.Unlock()
@@ -100,10 +111,13 @@ func (w *Writer) Truncate() {
 func (w *Writer) Bytes() []byte {
 	w.lock.Lock()
 	defer w.lock.Unlock()
-	b := w.buffer.Bytes()
-	copied := make([]byte, len(b))
-	copy(copied, b)
-	return copied
+	return w.buffer.Bytes()
+}
+
+func (w *Writer) Captured() *BoundedBuffer {
+	w.lock.Lock()
+	defer w.lock.Unlock()
+	return w.buffer.Clone()
 }
 
 // GinkgoWriterInterface

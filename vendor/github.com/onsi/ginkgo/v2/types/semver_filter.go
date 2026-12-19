@@ -27,8 +27,8 @@ func ParseSemVerFilter(componentFilterVersions string) (SemVerFilter, error) {
 	}
 
 	result := map[string]*semver.Version{}
-	parts := strings.Split(componentFilterVersions, ",")
-	for _, part := range parts {
+	parts := strings.SplitSeq(componentFilterVersions, ",")
+	for part := range parts {
 		part = strings.TrimSpace(part)
 		if len(part) == 0 {
 			continue

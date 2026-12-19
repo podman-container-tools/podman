@@ -26,6 +26,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/onsi/ginkgo/v2/formatter"
 	"github.com/onsi/ginkgo/v2/internal"
+	"github.com/onsi/ginkgo/v2/internal/focusfailures"
 	"github.com/onsi/ginkgo/v2/internal/global"
 	"github.com/onsi/ginkgo/v2/internal/interrupt_handler"
 	"github.com/onsi/ginkgo/v2/internal/parallel_support"
@@ -327,10 +328,12 @@ func RunSpecs(t GinkgoTestingT, description string, args ...any) bool {
 	exitIfErr(err)
 	suitePath, err = filepath.Abs(suitePath)
 	exitIfErr(err)
+	focusFailures, err := focusfailures.Load(suiteConfig.FocusFailures, suitePath, description)
+	exitIfErr(err)
 
 	interruptHandler := interrupt_handler.NewInterruptHandler(client)
 	defer interruptHandler.Stop()
-	passed, hasFocusedTests := global.Suite.Run(description, suiteLabels, suiteSemVerConstraints, suiteComponentSemVerConstraints, suiteAroundNodes, suitePath, global.Failer, reporter, writer, outputInterceptor, interruptHandler, client, internal.RegisterForProgressSignal, suiteConfig)
+	passed, hasFocusedTests := global.Suite.Run(description, suiteLabels, suiteSemVerConstraints, suiteComponentSemVerConstraints, suiteAroundNodes, suitePath, global.Failer, reporter, writer, outputInterceptor, interruptHandler, client, internal.RegisterForProgressSignal, suiteConfig, focusFailures)
 	outputInterceptor.Shutdown()
 
 	flagSet.ValidateDeprecations(deprecationTracker)
@@ -433,10 +436,12 @@ func PreviewSpecs(description string, args ...any) Report {
 	exitIfErr(err)
 	suitePath, err = filepath.Abs(suitePath)
 	exitIfErr(err)
+	focusFailures, err := focusfailures.Load(suiteConfig.FocusFailures, suitePath, description)
+	exitIfErr(err)
 
 	interruptHandler := interrupt_handler.NewInterruptHandler(client)
 	defer interruptHandler.Stop()
-	global.Suite.Run(description, suiteLabels, suiteSemVerConstraints, suiteComponentSemVerConstraints, suiteAroundNodes, suitePath, global.Failer, reporter, writer, outputInterceptor, interruptHandler, client, internal.RegisterForProgressSignal, suiteConfig)
+	global.Suite.Run(description, suiteLabels, suiteSemVerConstraints, suiteComponentSemVerConstraints, suiteAroundNodes, suitePath, global.Failer, reporter, writer, outputInterceptor, interruptHandler, client, internal.RegisterForProgressSignal, suiteConfig, focusFailures)
 
 	return global.Suite.GetPreviewReport()
 }

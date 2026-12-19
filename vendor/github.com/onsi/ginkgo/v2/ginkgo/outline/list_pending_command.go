@@ -9,7 +9,6 @@ import (
 	"go/token"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -53,15 +52,10 @@ func BuildListPendingCommand() command.Command {
 			lister := &pendingLister{
 				out:         out,
 				errOut:      os.Stderr,
-				buildConfig: build.Default,
+				buildConfig: internal.BuildContextForTags(goFlagsConfig.Tags),
 				skipFilters: internal.SplitSkipPackage(cliConfig.SkipPackage),
 				scanned:     map[string]*scanState{},
 			}
-			tags := splitList(goFlagsConfig.Tags, ", \t")
-			if goFlagsConfig.Tags == "" {
-				tags = tagsFromGOFLAGS()
-			}
-			lister.buildConfig.BuildTags = append(slices.Clone(build.Default.BuildTags), tags...)
 
 			if len(args) == 0 {
 				args = []string{"."}
@@ -88,10 +82,6 @@ func BuildListPendingCommand() command.Command {
 	}
 }
 
-func splitList(list, separators string) []string {
-	return strings.FieldsFunc(list, func(r rune) bool { return strings.ContainsRune(separators, r) })
-}
-
 type pendingLister struct {
 	out         io.Writer
 	errOut      io.Writer
@@ -109,23 +99,6 @@ type pendingLister struct {
 // again with it to descend.
 type scanState struct {
 	listed, descended bool
-}
-
-// tagsFromGOFLAGS returns the build tags GOFLAGS sets, which go/build does not look at.
-func tagsFromGOFLAGS() []string {
-	goflags, err := exec.Command("go", "env", "GOFLAGS").Output()
-	if err != nil {
-		goflags = []byte(os.Getenv("GOFLAGS"))
-	}
-	var tags []string
-	for _, flag := range strings.Fields(string(goflags)) {
-		for _, prefix := range []string{"-tags=", "--tags="} {
-			if value, ok := strings.CutPrefix(flag, prefix); ok {
-				tags = splitList(value, ", \t")
-			}
-		}
-	}
-	return tags
 }
 
 // scanDir lists the pending specs in the Go files of dir and, when recursing, of the

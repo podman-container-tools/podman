@@ -1,7 +1,6 @@
 package internal
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/onsi/ginkgo/v2/formatter"
 	"github.com/onsi/ginkgo/v2/ginkgo/command"
+	"github.com/onsi/ginkgo/v2/internal"
 	"github.com/onsi/ginkgo/v2/internal/parallel_support"
 	"github.com/onsi/ginkgo/v2/reporters"
 	"github.com/onsi/ginkgo/v2/types"
@@ -29,32 +29,42 @@ func RunCompiledSuite(suite TestSuite, ginkgoConfig types.SuiteConfig, reporterC
 		return suite
 	}
 
+	execPrefix := cliConfig.ExecPrefix()
+
 	if suite.IsGinkgo && cliConfig.ComputedProcs() > 1 {
-		suite = runParallel(suite, ginkgoConfig, reporterConfig, cliConfig, goFlagsConfig, additionalArgs)
+		suite = runParallel(suite, execPrefix, ginkgoConfig, reporterConfig, cliConfig, goFlagsConfig, additionalArgs)
 	} else if suite.IsGinkgo {
-		suite = runSerial(suite, ginkgoConfig, reporterConfig, cliConfig, goFlagsConfig, additionalArgs)
+		suite = runSerial(suite, execPrefix, ginkgoConfig, reporterConfig, cliConfig, goFlagsConfig, additionalArgs)
 	} else {
-		suite = runGoTest(suite, cliConfig, goFlagsConfig)
+		suite = runGoTest(suite, execPrefix, ginkgoConfig, cliConfig, goFlagsConfig)
 	}
 	runAfterRunHook(cliConfig.AfterRunHook, reporterConfig.NoColor, suite)
 	return suite
 }
 
-func buildAndStartCommand(suite TestSuite, args []string, pipeToStdout bool) (*exec.Cmd, *bytes.Buffer) {
-	cmd, buf := buildCommand(suite, args, pipeToStdout)
-	startCommand(cmd)
+func buildAndStartCommand(suite TestSuite, execPrefix []string, args []string, pipeToStdout bool, outputCaptureLimit int) (*exec.Cmd, *internal.BoundedBuffer) {
+	cmd, buf := buildCommand(suite, execPrefix, args, pipeToStdout, outputCaptureLimit)
+	startCommand(cmd, execPrefix)
 
 	return cmd, buf
 }
 
-func startCommand(cmd *exec.Cmd) {
-	err := cmd.Start()
-	command.AbortIfError("Failed to start test suite", err)
+func startCommand(cmd *exec.Cmd, execPrefix []string) {
+	preamble := "Failed to start test suite"
+	if len(execPrefix) > 0 {
+		preamble += fmt.Sprintf(" through --exec program %q", execPrefix[0])
+	}
+	command.AbortIfError(preamble, cmd.Start())
 }
 
-func buildCommand(suite TestSuite, args []string, pipeToStdout bool) (*exec.Cmd, *bytes.Buffer) {
-	buf := &bytes.Buffer{}
-	cmd := exec.Command(suite.PathToCompiledTest, args...)
+func buildCommand(suite TestSuite, execPrefix []string, args []string, pipeToStdout bool, outputCaptureLimit int) (*exec.Cmd, *internal.BoundedBuffer) {
+	buf := internal.NewBoundedBuffer(outputCaptureLimit)
+	name := suite.PathToCompiledTest
+	if len(execPrefix) > 0 {
+		name = execPrefix[0]
+		args = append(append(append([]string{}, execPrefix[1:]...), suite.PathToCompiledTest), args...)
+	}
+	cmd := exec.Command(name, args...)
 	cmd.Dir = suite.Path
 	if pipeToStdout {
 		cmd.Stderr = io.MultiWriter(os.Stdout, buf)
@@ -67,7 +77,14 @@ func buildCommand(suite TestSuite, args []string, pipeToStdout bool) (*exec.Cmd,
 	return cmd, buf
 }
 
-func checkForNoTestsWarning(buf *bytes.Buffer) bool {
+// the CLI keeps as much of a process's own output as the process keeps of a spec's
+func cliOutputCaptureLimit(ginkgoConfig types.SuiteConfig) int {
+	limit, err := types.ParseOutputCaptureLimit(ginkgoConfig.OutputCaptureLimit)
+	command.AbortIfError("Invalid --output-capture-limit", err)
+	return limit
+}
+
+func checkForNoTestsWarning(buf *internal.BoundedBuffer) bool {
 	if strings.Contains(buf.String(), "warning: no tests to run") {
 		fmt.Fprintf(os.Stderr, `Found no test suites, did you forget to run "ginkgo bootstrap"?`)
 		return true
@@ -75,18 +92,22 @@ func checkForNoTestsWarning(buf *bytes.Buffer) bool {
 	return false
 }
 
-func runGoTest(suite TestSuite, cliConfig types.CLIConfig, goFlagsConfig types.GoFlagsConfig) TestSuite {
+func runGoTest(suite TestSuite, execPrefix []string, ginkgoConfig types.SuiteConfig, cliConfig types.CLIConfig, goFlagsConfig types.GoFlagsConfig) TestSuite {
 	// As we run the go test from the suite directory, make sure the cover profile is absolute
 	// and placed into the expected output directory when one is configured.
 	if goFlagsConfig.Cover && !filepath.IsAbs(goFlagsConfig.CoverProfile) {
 		goFlagsConfig.CoverProfile = AbsPathForGeneratedAsset(goFlagsConfig.CoverProfile, suite, cliConfig, 0)
 	}
 
+	sharedGoCoverDir := goFlagsConfig.GoCoverDir
+	goFlagsConfig.GoCoverDir = newPrivateGoCoverDir(sharedGoCoverDir)
+
 	args, err := types.GenerateGoTestRunArgs(goFlagsConfig)
 	command.AbortIfError("Failed to generate test run arguments", err)
-	cmd, buf := buildAndStartCommand(suite, args, true)
+	cmd, buf := buildAndStartCommand(suite, execPrefix, args, true, cliOutputCaptureLimit(ginkgoConfig))
 
 	cmd.Wait()
+	command.AbortIfError("Failed to collect Go coverage data", collectGoCoverData(sharedGoCoverDir, goFlagsConfig.GoCoverDir))
 
 	exitStatus := cmd.ProcessState.Sys().(syscall.WaitStatus).ExitStatus()
 	passed := (exitStatus == 0) || (exitStatus == types.GINKGO_FOCUS_EXIT_CODE)
@@ -100,7 +121,7 @@ func runGoTest(suite TestSuite, cliConfig types.CLIConfig, goFlagsConfig types.G
 	return suite
 }
 
-func runSerial(suite TestSuite, ginkgoConfig types.SuiteConfig, reporterConfig types.ReporterConfig, cliConfig types.CLIConfig, goFlagsConfig types.GoFlagsConfig, additionalArgs []string) TestSuite {
+func runSerial(suite TestSuite, execPrefix []string, ginkgoConfig types.SuiteConfig, reporterConfig types.ReporterConfig, cliConfig types.CLIConfig, goFlagsConfig types.GoFlagsConfig, additionalArgs []string) TestSuite {
 	if goFlagsConfig.Cover {
 		goFlagsConfig.CoverProfile = AbsPathForGeneratedAsset(goFlagsConfig.CoverProfile, suite, cliConfig, 0)
 	}
@@ -129,14 +150,18 @@ func runSerial(suite TestSuite, ginkgoConfig types.SuiteConfig, reporterConfig t
 		reporterConfig.TeamcityReport = AbsPathForGeneratedReport(reporterConfig.TeamcityReport, suite, cliConfig)
 	}
 
+	sharedGoCoverDir := goFlagsConfig.GoCoverDir
+	goFlagsConfig.GoCoverDir = newPrivateGoCoverDir(sharedGoCoverDir)
+
 	args, err := types.GenerateGinkgoTestRunArgs(ginkgoConfig, reporterConfig, goFlagsConfig)
 	command.AbortIfError("Failed to generate test run arguments", err)
 	args = append([]string{"--test.timeout=0"}, args...)
 	args = append(args, additionalArgs...)
 
-	cmd, buf := buildAndStartCommand(suite, args, true)
+	cmd, buf := buildAndStartCommand(suite, execPrefix, args, true, cliOutputCaptureLimit(ginkgoConfig))
 
 	cmd.Wait()
+	command.AbortIfError("Failed to collect Go coverage data", collectGoCoverData(sharedGoCoverDir, goFlagsConfig.GoCoverDir))
 
 	exitStatus := cmd.ProcessState.Sys().(syscall.WaitStatus).ExitStatus()
 	suite.HasProgrammaticFocus = (exitStatus == types.GINKGO_FOCUS_EXIT_CODE)
@@ -181,9 +206,10 @@ func (reporter *parallelSuiteReporter) SuiteDidEnd(report types.Report) {
 	reporter.Reporter.SuiteDidEnd(report)
 }
 
-func runParallel(suite TestSuite, ginkgoConfig types.SuiteConfig, reporterConfig types.ReporterConfig, cliConfig types.CLIConfig, goFlagsConfig types.GoFlagsConfig, additionalArgs []string) TestSuite {
+func runParallel(suite TestSuite, execPrefix []string, ginkgoConfig types.SuiteConfig, reporterConfig types.ReporterConfig, cliConfig types.CLIConfig, goFlagsConfig types.GoFlagsConfig, additionalArgs []string) TestSuite {
 	numProcs := cliConfig.ComputedProcs()
 	procs := make([]*parallelProc, numProcs)
+	privateGoCoverDirs := make([]string, numProcs)
 	coverProfiles := []string{}
 
 	blockProfiles := []string{}
@@ -216,11 +242,14 @@ func runParallel(suite TestSuite, ginkgoConfig types.SuiteConfig, reporterConfig
 		reporterConfig.TeamcityReport = AbsPathForGeneratedReport(reporterConfig.TeamcityReport, suite, cliConfig)
 	}
 
+	outputCaptureLimit := cliOutputCaptureLimit(ginkgoConfig)
 	for proc := 1; proc <= numProcs; proc++ {
 		procGinkgoConfig := ginkgoConfig
 		procGinkgoConfig.ParallelProcess, procGinkgoConfig.ParallelTotal, procGinkgoConfig.ParallelHost = proc, numProcs, server.Address()
 
 		procGoFlagsConfig := goFlagsConfig
+		procGoFlagsConfig.GoCoverDir = newPrivateGoCoverDir(goFlagsConfig.GoCoverDir)
+		privateGoCoverDirs[proc-1] = procGoFlagsConfig.GoCoverDir
 		if goFlagsConfig.Cover {
 			procGoFlagsConfig.CoverProfile = AbsPathForGeneratedAsset(goFlagsConfig.CoverProfile, suite, cliConfig, proc)
 			coverProfiles = append(coverProfiles, procGoFlagsConfig.CoverProfile)
@@ -250,7 +279,7 @@ func runParallel(suite TestSuite, ginkgoConfig types.SuiteConfig, reporterConfig
 		}
 		args = append(args, additionalArgs...)
 
-		procs[proc-1] = startParallelProc(suite, proc, args, server)
+		procs[proc-1] = startParallelProc(suite, execPrefix, proc, args, server, outputCaptureLimit)
 	}
 
 	passed := true
@@ -258,6 +287,12 @@ func runParallel(suite TestSuite, ginkgoConfig types.SuiteConfig, reporterConfig
 		<-proc.exited
 		passed = passed && proc.passed
 		suite.HasProgrammaticFocus = suite.HasProgrammaticFocus || proc.hasProgrammaticFocus
+	}
+	var goCoverDataErr error
+	for _, privateGoCoverDir := range privateGoCoverDirs {
+		if err := collectGoCoverData(goFlagsConfig.GoCoverDir, privateGoCoverDir); err != nil && goCoverDataErr == nil {
+			goCoverDataErr = err
+		}
 	}
 	if passed {
 		suite.State = TestSuiteStatePassed
@@ -291,6 +326,13 @@ func runParallel(suite TestSuite, ginkgoConfig types.SuiteConfig, reporterConfig
 
 	if diagnostic := server.TreeMismatch(); diagnostic != "" {
 		reportTreeMismatch(formatter.ColorableStdErr, formatter.NewWithNoColorBool(reporterConfig.NoColor), diagnostic)
+	}
+
+	// a parallel run does not show what its processes print, so surface the --focus-failures messages process 1 printed, as a serial run would
+	for line := range strings.SplitSeq(procs[0].output.String(), "\n") {
+		if strings.HasPrefix(line, "--focus-failures:") {
+			fmt.Println(line)
+		}
 	}
 
 	filterRanNothing := false
@@ -333,6 +375,8 @@ func runParallel(suite TestSuite, ginkgoConfig types.SuiteConfig, reporterConfig
 		fmt.Fprint(formatter.ColorableStdErr, formatter.F("\n{{bold}}{{red}}Ginkgo told parallel processes 2..N to run only %s, and the suite did not complete.{{/}}\n", entrypoint))
 		fmt.Fprint(formatter.ColorableStdErr, formatter.Fiw(0, formatter.COLS, "The CLI passed {{light-gray}}--test.run=^%s${{/}} to those processes because it believes %s is the Test function that calls RunSpecs.  If it is not, processes 2..N ran no specs.  Set {{light-gray}}%s=1{{/}} to run without this filtering.\n\n", entrypoint, entrypoint, GoTestEntrypointEscapeHatchEnvVar))
 	}
+
+	command.AbortIfError("Failed to collect Go coverage data", goCoverDataErr)
 
 	if len(coverProfiles) > 0 {
 		if suite.HasProgrammaticFocus {
@@ -389,6 +433,41 @@ func runParallel(suite TestSuite, ginkgoConfig types.SuiteConfig, reporterConfig
 	}
 
 	return suite
+}
+
+// Each process writes its Go binary coverage data to a directory of its own inside sharedDir: the Go runtime's
+// covmeta temp-file name can collide across processes, and a process builds its coverprofile from every pod in
+// its directory.
+func newPrivateGoCoverDir(sharedDir string) string {
+	if sharedDir == "" {
+		return ""
+	}
+	privateDir, err := os.MkdirTemp(sharedDir, ".ginkgo-")
+	command.AbortIfError("Failed to create a Go coverage data directory", err)
+	return privateDir
+}
+
+// collectGoCoverData moves everything a process wrote into its private directory up into sharedDir, and removes
+// the private directory only once every file has moved.  covmeta files are named for their content and counters
+// files are unique per process, so the moves never replace different data.
+func collectGoCoverData(sharedDir string, privateDir string) error {
+	if privateDir == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(privateDir)
+	if err != nil {
+		return err
+	}
+	var firstErr error
+	for _, entry := range entries {
+		if err := os.Rename(filepath.Join(privateDir, entry.Name()), filepath.Join(sharedDir, entry.Name())); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if firstErr == nil {
+		os.RemoveAll(privateDir)
+	}
+	return firstErr
 }
 
 func runAfterRunHook(command string, noColor bool, suite TestSuite) {

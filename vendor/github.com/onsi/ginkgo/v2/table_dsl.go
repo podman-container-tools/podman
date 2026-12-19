@@ -193,8 +193,8 @@ You can mark a particular entry as pending with XEntry.  This is equivalent to X
 */
 var XEntry = PEntry
 
-var contextType = reflect.TypeOf(new(context.Context)).Elem()
-var specContextType = reflect.TypeOf(new(SpecContext)).Elem()
+var contextType = reflect.TypeFor[context.Context]()
+var specContextType = reflect.TypeFor[SpecContext]()
 
 func generateTable(description string, isSubtree bool, args ...any) {
 	GinkgoHelper()
@@ -222,13 +222,13 @@ func generateTable(description string, isSubtree bool, args ...any) {
 		switch t := reflect.TypeOf(arg); {
 		case t == nil:
 			exitIfErr(types.GinkgoErrors.IncorrectParameterTypeForTable(i, "nil", cl))
-		case t == reflect.TypeOf(TableEntry{}):
+		case t == reflect.TypeFor[TableEntry]():
 			entries = append(entries, arg.(TableEntry))
-		case t == reflect.TypeOf([]TableEntry{}):
+		case t == reflect.TypeFor[[]TableEntry]():
 			entries = append(entries, arg.([]TableEntry)...)
-		case t == reflect.TypeOf(EntryDescription("")):
+		case t == reflect.TypeFor[EntryDescription]():
 			tableLevelEntryDescription = arg.(EntryDescription).render
-		case t.Kind() == reflect.Func && t.NumOut() == 1 && t.Out(0) == reflect.TypeOf(""):
+		case t.Kind() == reflect.Func && t.NumOut() == 1 && t.Out(0) == reflect.TypeFor[string]():
 			tableLevelEntryDescription = arg
 		case t.Kind() == reflect.Func:
 			if internalBody != nil {
@@ -252,11 +252,11 @@ func generateTable(description string, isSubtree bool, args ...any) {
 				if err == nil {
 					description = invokeFunction(tableLevelEntryDescription, entry.parameters)[0].String()
 				}
-			case t == reflect.TypeOf(EntryDescription("")):
+			case t == reflect.TypeFor[EntryDescription]():
 				description = entry.description.(EntryDescription).render(entry.parameters...)
-			case t == reflect.TypeOf(""):
+			case t == reflect.TypeFor[string]():
 				description = entry.description.(string)
-			case t.Kind() == reflect.Func && t.NumOut() == 1 && t.Out(0) == reflect.TypeOf(""):
+			case t.Kind() == reflect.Func && t.NumOut() == 1 && t.Out(0) == reflect.TypeFor[string]():
 				err = validateParameters(entry.description, entry.parameters, "Entry Description function", entry.codeLocation, false)
 				if err == nil {
 					description = invokeFunction(entry.description, entry.parameters)[0].String()

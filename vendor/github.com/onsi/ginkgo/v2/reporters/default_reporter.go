@@ -444,13 +444,7 @@ func (r *DefaultReporter) emitTimeline(indent uint, report types.SpecReport, tim
 	for _, entry := range timeline {
 		tl := entry.GetTimelineLocation()
 
-		end := tl.Offset
-		if end > len(gw) {
-			end = len(gw)
-		}
-		if end < cursor {
-			end = cursor
-		}
+		end := max(min(tl.Offset, len(gw)), cursor)
 		if cursor < end && cursor <= len(gw) && end <= len(gw) {
 			r.emit(r.fi(indent, "%s", gw[cursor:end]))
 			cursor = end

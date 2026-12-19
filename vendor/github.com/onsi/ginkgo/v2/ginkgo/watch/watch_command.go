@@ -2,6 +2,7 @@ package watch
 
 import (
 	"fmt"
+	"os"
 	"regexp"
 	"time"
 
@@ -36,6 +37,9 @@ func BuildWatchCommand() command.Command {
 			formatter.ApplyNoColor(reporterConfig.NoColor)
 			var errors []error
 			cliConfig, goFlagsConfig, errors = types.VetAndInitializeCLIAndGoConfig(cliConfig, goFlagsConfig)
+			if err := internal.ResolveFocusFailures(&suiteConfig); err != nil {
+				errors = append(errors, err)
+			}
 			command.AbortIfErrors("Ginkgo detected configuration issues:", errors)
 
 			if types.ReconcileFdOutputConfiguration(reporterConfig, &suiteConfig, &cliConfig) {
@@ -70,7 +74,8 @@ type SpecWatcher struct {
 func (w *SpecWatcher) WatchSpecs(args []string, additionalArgs []string) {
 	defer internal.CleanupReportScratchDir()
 	internal.VerifyPackagePathsExist(args)
-	suites := internal.FindSuites(args, w.cliConfig, false).WithoutState(internal.TestSuiteStateSkippedByFilter)
+	excluded := internal.NewBuildConstraintFilter(w.goFlagsConfig.Tags)
+	suites := internal.FindSuites(args, w.cliConfig, excluded, false).WithoutState(internal.TestSuiteStateSkippedByFilter)
 	internal.AssignReportPrefixes(suites)
 
 	internal.VerifyCLIAndFrameworkVersion(suites)
@@ -81,6 +86,9 @@ func (w *SpecWatcher) WatchSpecs(args []string, additionalArgs []string) {
 
 	fmt.Printf("Identified %d test %s.  Locating dependencies to a depth of %d (this may take a while)...\n", len(suites), internal.PluralizedWord("suite", "suites", len(suites)), w.cliConfig.Depth)
 	deltaTracker := NewDeltaTracker(w.cliConfig.Depth, regexp.MustCompile(w.cliConfig.WatchRegExp))
+	if w.cliConfig.Depth > 0 {
+		deltaTracker.buildConfig = internal.BuildContextForTags(w.goFlagsConfig.Tags)
+	}
 	delta, errors := deltaTracker.Delta(suites)
 
 	fmt.Printf("Watching %d %s:\n", len(delta.NewSuites), internal.PluralizedWord("suite", "suites", len(delta.NewSuites)))
@@ -103,7 +111,7 @@ func (w *SpecWatcher) WatchSpecs(args []string, additionalArgs []string) {
 	for {
 		select {
 		case <-ticker.C:
-			suites := internal.FindSuites(args, w.cliConfig, false).WithoutState(internal.TestSuiteStateSkippedByFilter)
+			suites := internal.FindSuites(args, w.cliConfig, excluded, false).WithoutState(internal.TestSuiteStateSkippedByFilter)
 			internal.AssignReportPrefixes(suites)
 			delta, _ := deltaTracker.Delta(suites)
 			coloredStream := formatter.ColorableStdOut
@@ -167,7 +175,7 @@ func (w *SpecWatcher) finalize(suites internal.TestSuites) {
 }
 
 func (w *SpecWatcher) compileAndRun(suite internal.TestSuite, additionalArgs []string) internal.TestSuite {
-	suite = internal.CompileSuite(suite, w.goFlagsConfig, false)
+	suite = internal.CompileSuite(suite, w.goFlagsConfig, false, os.Stdout)
 	if suite.State.Is(internal.TestSuiteStateFailedToCompile) {
 		fmt.Println(suite.CompilationError.Error())
 		return suite

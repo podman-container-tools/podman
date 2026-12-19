@@ -130,20 +130,21 @@ func (d *DeprecationTracker) DidTrackDeprecations() bool {
 func (d *DeprecationTracker) DeprecationsReport() string {
 	d.lock.Lock()
 	defer d.lock.Unlock()
-	out := formatter.F("{{light-yellow}}You're using deprecated Ginkgo functionality:{{/}}\n")
-	out += formatter.F("{{light-yellow}}============================================={{/}}\n")
+	var out strings.Builder
+	out.WriteString(formatter.F("{{light-yellow}}You're using deprecated Ginkgo functionality:{{/}}\n"))
+	out.WriteString(formatter.F("{{light-yellow}}============================================={{/}}\n"))
 	for deprecation, locations := range d.deprecations {
-		out += formatter.Fi(1, "{{yellow}}"+deprecation.Message+"{{/}}\n")
+		out.WriteString(formatter.Fi(1, "{{yellow}}"+deprecation.Message+"{{/}}\n"))
 		if deprecation.DocLink != "" {
-			out += formatter.Fi(1, "{{bold}}Learn more at:{{/}} {{cyan}}{{underline}}https://onsi.github.io/ginkgo/MIGRATING_TO_V2#%s{{/}}\n", deprecation.DocLink)
+			out.WriteString(formatter.Fi(1, "{{bold}}Learn more at:{{/}} {{cyan}}{{underline}}https://onsi.github.io/ginkgo/MIGRATING_TO_V2#%s{{/}}\n", deprecation.DocLink))
 		}
 		for _, location := range locations {
-			out += formatter.Fi(2, "{{gray}}%s{{/}}\n", location)
+			out.WriteString(formatter.Fi(2, "{{gray}}%s{{/}}\n", location))
 		}
 	}
-	out += formatter.F("\n{{gray}}To silence deprecations that can be silenced set the following environment variable:{{/}}\n")
-	out += formatter.Fi(1, "{{gray}}ACK_GINKGO_DEPRECATIONS=%s{{/}}\n", VERSION)
-	return out
+	out.WriteString(formatter.F("\n{{gray}}To silence deprecations that can be silenced set the following environment variable:{{/}}\n"))
+	out.WriteString(formatter.Fi(1, "{{gray}}ACK_GINKGO_DEPRECATIONS=%s{{/}}\n", VERSION))
+	return out.String()
 }
 
 type SemVer struct {
