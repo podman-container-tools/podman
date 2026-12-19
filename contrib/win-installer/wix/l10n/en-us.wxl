@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WixLocalization Culture="en-us" xmlns="http://wixtoolset.org/schemas/v4/wxl">
+  <String Id="MsiRMFilesInUseText">The following applications are using files that need to be updated by this setup. Note: upgrading Podman may briefly interrupt Docker API forwarding for running Podman machines. The installer will restore forwarding after the update. Close these applications so that the setup can proceed, or choose Restart Manager to shut them down automatically and restart them after the update.</String>
+  <String Id="MsiRMFilesInUseUseRM">Use Restart Manager to close the applications automatically and restart them after the update. Podman will restore API forwarding afterward.</String>
+  <String Id="MsiRMFilesInUseDontUseRM">Close the applications and click Retry to continue. Podman will restore API forwarding after the update.</String>
+</WixLocalization>
