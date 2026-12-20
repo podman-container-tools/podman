@@ -3,7 +3,10 @@
 
 package generator
 
-import "path/filepath"
+import (
+	"path/filepath"
+	"slices"
+)
 
 // SectionOpts allows for specifying options to customize the templates used for generation.
 //
@@ -82,6 +85,8 @@ func applicationSection(gen *GenOpts) []TemplateOpts {
 		return clientApplicationSection(gen)
 	case gen.IsClient && gen.IncludeCLI:
 		return cliApplicationSection(gen)
+	case gen.IsMarkdownSite:
+		return siteApplicationSection()
 	case gen.IsMarkdown:
 		return markdownSection(gen)
 	default:
@@ -90,13 +95,21 @@ func applicationSection(gen *GenOpts) []TemplateOpts {
 }
 
 func clientApplicationSection(gen *GenOpts) []TemplateOpts {
-	_ = gen
-	return []TemplateOpts{
+	opts := []TemplateOpts{
 		{
 			Name:   "facade",
 			Source: "clientFacade",
 		},
 	}
+
+	if gen.WithAuth {
+		opts = append(opts, TemplateOpts{
+			Name:   "auth",
+			Source: "clientAuth",
+		})
+	}
+
+	return opts
 }
 
 func cliApplicationSection(gen *GenOpts) []TemplateOpts {
@@ -138,6 +151,19 @@ func markdownSection(gen *GenOpts) []TemplateOpts {
 	}
 }
 
+// siteApplicationSection holds the index pages of a markdown site.
+func siteApplicationSection() []TemplateOpts {
+	return slices.Concat(
+		siteSection("index", "markdownSiteIndex"),
+		siteSection("operations", "markdownSiteOperations"),
+		siteSection("models", "markdownSiteModels"),
+	)
+}
+
+func siteSection(name, source string) []TemplateOpts {
+	return []TemplateOpts{{Name: name, Source: source, SkipFormat: true}}
+}
+
 func serverApplicationSection(gen *GenOpts) []TemplateOpts {
 	opts := []TemplateOpts{
 		{
@@ -162,9 +188,23 @@ func serverApplicationSection(gen *GenOpts) []TemplateOpts {
 	}
 
 	if !gen.ExcludeSpec {
+		opts = append(opts,
+			TemplateOpts{
+				Name:       "swagger_json",
+				Source:     "swaggerJson",
+				SkipFormat: true,
+			},
+			TemplateOpts{
+				Name:   "embedded_spec",
+				Source: "swaggerJsonEmbed",
+			},
+		)
+	}
+
+	if gen.WithAuth {
 		opts = append(opts, TemplateOpts{
-			Name:   "embedded_spec",
-			Source: "swaggerJsonEmbed",
+			Name:   "auth",
+			Source: "serverAuthapi",
 		})
 	}
 
@@ -190,6 +230,10 @@ func modelsSection(gen *GenOpts) []TemplateOpts {
 		return nil
 	}
 
+	if gen.IsMarkdownSite {
+		return siteSection("model", "markdownSiteModel")
+	}
+
 	if gen.IsMarkdown {
 		return nil
 	}
@@ -203,6 +247,10 @@ func modelsSection(gen *GenOpts) []TemplateOpts {
 }
 
 func operationsSection(gen *GenOpts) []TemplateOpts {
+	if gen.IsMarkdownSite {
+		return siteSection("operation", "markdownSiteOperation")
+	}
+
 	if gen.IsMarkdown {
 		return nil
 	}
@@ -261,6 +309,10 @@ func operationsSection(gen *GenOpts) []TemplateOpts {
 }
 
 func operationGroupsSection(gen *GenOpts) []TemplateOpts {
+	if gen.IsMarkdownSite {
+		return siteSection("group", "markdownSiteGroup")
+	}
+
 	if gen.IsMarkdown {
 		return nil
 	}

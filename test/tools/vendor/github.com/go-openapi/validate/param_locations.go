@@ -93,7 +93,7 @@ func parameterIdentity(sp *spec.Swagger, param *spec.Parameter) (name, in string
 		return param.Name, param.In, param.Name != ""
 	}
 
-	shared := localRefPath(param.Ref.String())
+	shared := localRefPath(localRefTarget(param.Ref))
 	const sharedParameterDepth = 2
 	if len(shared) != sharedParameterDepth || shared.beforeLast() != swaggerParameters {
 		return "", "", false

@@ -4,6 +4,7 @@
 package funcmaps
 
 import (
+	"fmt"
 	"math"
 	"math/big"
 	"strconv"
@@ -79,6 +80,24 @@ func integerBound(bound *float64, goType string) string {
 	}
 
 	return strconv.FormatUint(uint64(v), 10)
+}
+
+// NumericLiteral is the Go literal validation templates print for bound.
+//
+// integerBoundPath selects the integer validator literal (integerBound) when the
+// template takes that path. Otherwise the literal matches text/template's default
+// formatting of the float64.
+func NumericLiteral(bound *float64, goType string, integerBoundPath bool) string {
+	if bound == nil {
+		return ""
+	}
+	if integerBoundPath {
+		if literal := integerBound(bound, goType); literal != "" && (strings.HasPrefix(goType, "int") || strings.HasPrefix(goType, "uint")) {
+			return literal
+		}
+	}
+
+	return fmt.Sprintf("%v", *bound)
 }
 
 // aboveIntegerRange returns true when no value of goType can exceed maximum, so the check is always met.

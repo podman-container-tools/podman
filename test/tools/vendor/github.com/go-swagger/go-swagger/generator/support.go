@@ -4,11 +4,9 @@
 package generator
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"path"
 	"path/filepath"
@@ -26,21 +24,31 @@ import (
 )
 
 // GenerateServer generates a server application.
+//
+// It returns an error when two selected operations would get the same route on the server, such as GET /a and GET /a/.
 func GenerateServer(name string, modelNames, operationIDs []string, opts *GenOpts) error {
 	generator, err := newAppGenerator(name, modelNames, operationIDs, opts)
 	if err != nil {
 		return err
 	}
-	return generator.Generate()
+	if err := generator.checkServerRoutes(operationIDs); err != nil {
+		return err
+	}
+	return opts.summarize(generator.Generate())
 }
 
 // GenerateSupport generates the supporting files for an API.
+//
+// It returns an error when two selected operations would get the same route on the server, such as GET /a and GET /a/.
 func GenerateSupport(name string, modelNames, operationIDs []string, opts *GenOpts) error {
 	generator, err := newAppGenerator(name, modelNames, operationIDs, opts)
 	if err != nil {
 		return err
 	}
-	return generator.GenerateSupport(nil)
+	if err := generator.checkServerRoutes(operationIDs); err != nil {
+		return err
+	}
+	return opts.summarize(generator.GenerateSupport(nil))
 }
 
 type appGenerator struct {
@@ -65,6 +73,10 @@ type appGenerator struct {
 	DefaultConsumes   string
 	GenOpts           *GenOpts
 
+	// flatSpec holds the flattened spec as JSON, marshaled before any model is built: model generation adds
+	// definitions to the spec (e.g. for anonymous structs) in an order that varies from one run to the next.
+	flatSpec []byte
+
 	mangler naming.Mangler
 }
 
@@ -74,6 +86,11 @@ func newAppGenerator(name string, modelNames, operationIDs []string, opts *GenOp
 	}
 
 	specDoc, analyzed, err := analyzeSpec(opts)
+	if err != nil {
+		return nil, err
+	}
+
+	flatSpec, err := marshalFlatSpec(specDoc)
 	if err != nil {
 		return nil, err
 	}
@@ -119,8 +136,17 @@ func newAppGenerator(name string, modelNames, operationIDs []string, opts *GenOp
 		DefaultProduces:   opts.DefaultProduces,
 		DefaultConsumes:   opts.DefaultConsumes,
 		GenOpts:           opts,
+		flatSpec:          flatSpec,
 		mangler:           mangler,
 	}, nil
+}
+
+// marshalFlatSpec marshals the flattened spec of doc to indented JSON.
+//
+// Call it before building models, so the result holds the spec as flattened, without the definitions model
+// generation adds.
+func marshalFlatSpec(doc *loads.Document) ([]byte, error) {
+	return json.MarshalIndent(doc.Spec(), "", "  ")
 }
 
 func (a *appGenerator) Generate() error {
@@ -138,7 +164,6 @@ func (a *appGenerator) Generate() error {
 		var genGroup errgroup.Group
 		genGroup.SetLimit(limit)
 
-		log.Printf("rendering %d models (parallel: %d)", len(app.Models), limit)
 		for _, mod := range app.Models {
 			mod.IncludeModel = true
 			mod.IncludeValidator = a.GenOpts.IncludeValidator
@@ -158,12 +183,10 @@ func (a *appGenerator) Generate() error {
 	}
 
 	if a.GenOpts.IncludeHandler {
-		log.Printf("rendering %d operation groups (tags)", app.OperationGroups.Len())
 		var genGroup errgroup.Group
 		genGroup.SetLimit(limit)
 
 		for _, opg := range app.OperationGroups {
-			log.Printf("rendering %d operations for %s (parallel: %d)", opg.Operations.Len(), opg.Name, limit)
 			for _, p := range opg.Operations {
 				op := p
 
@@ -188,7 +211,6 @@ func (a *appGenerator) Generate() error {
 	}
 
 	if a.GenOpts.IncludeSupport {
-		log.Printf("rendering support")
 		if err := a.GenerateSupport(&app); err != nil {
 			return err
 		}
@@ -230,7 +252,16 @@ func (a *appGenerator) GenerateSupport(ap *GenApp) error {
 	return newRenderer(a.GenOpts).renderApplication(app)
 }
 
-func (a *appGenerator) makeSecuritySchemes() GenSecuritySchemes {
+// checkServerRoutes checks the routes of the server support files: the handler table lives there.
+func (a *appGenerator) checkServerRoutes(operationIDs []string) error {
+	if a.GenOpts.IsClient || !a.GenOpts.IncludeSupport {
+		return nil
+	}
+
+	return checkServerRoutes(a.GenOpts, a.Analyzed, operationIDs)
+}
+
+func (a *appGenerator) makeSecuritySchemes() (GenSecuritySchemes, error) {
 	requiredSecuritySchemes := make(map[string]spec.SecurityScheme, len(a.Analyzed.RequiredSecuritySchemes()))
 	for _, scheme := range a.Analyzed.RequiredSecuritySchemes() {
 		if req, ok := a.SpecDoc.Spec().SecurityDefinitions[scheme]; ok && req != nil {
@@ -240,18 +271,17 @@ func (a *appGenerator) makeSecuritySchemes() GenSecuritySchemes {
 	return gatherSecuritySchemes(requiredSecuritySchemes, a.Name, a.Principal, a.Receiver, pkgnames.PrincipalIsNullable(a.GenOpts.Principal, a.GenOpts.PrincipalCustomIface))
 }
 
-//nolint:gocognit,gocyclo,cyclop,maintidx // TODO(fredbi): refactor
+//nolint:gocognit,gocyclo,cyclop,maintidx // maintainers: refactor
 func (a *appGenerator) makeCodegenApp() (GenApp, error) {
-	log.Println("building a plan for generation")
-
 	sw := a.SpecDoc.Spec()
 	receiver := a.Receiver
 
 	consumes, _ := a.makeConsumes()
 	produces, _ := a.makeProduces()
-	security := a.makeSecuritySchemes()
-
-	log.Println("generation target", a.Target)
+	security, err := a.makeSecuritySchemes()
+	if err != nil {
+		return GenApp{}, err
+	}
 
 	var (
 		baseImport     string
@@ -291,8 +321,6 @@ func (a *appGenerator) makeCodegenApp() (GenApp, error) {
 		imports[implAlias] = a.GenOpts.ImplementationPackage
 	}
 
-	log.Printf("planning definitions (found: %d)", len(a.Models))
-
 	sharedAnalysis := newModelAnalysis(a.SpecDoc, a.Analyzed, a.GenOpts)
 
 	genModels := make(GenDefinitions, 0, len(a.Models))
@@ -315,7 +343,7 @@ func (a *appGenerator) makeCodegenApp() (GenApp, error) {
 			}
 
 			// Copy model imports to operation imports
-			// TODO(fredbi): mangle model pkg aliases
+			// maintainers: should also mangle model pkg aliases
 			for alias, pkg := range model.Imports {
 				target := a.GenOpts.LanguageOpts.ManglePackageName(alias, "")
 				imports[target] = pkg
@@ -329,8 +357,6 @@ func (a *appGenerator) makeCodegenApp() (GenApp, error) {
 	}
 
 	sort.Sort(genModels)
-
-	log.Printf("planning operations (found: %d)", len(a.Operations))
 
 	genOps := make(GenOperations, 0, len(a.Operations))
 	consumesIndex := make(map[string][]string)
@@ -431,13 +457,10 @@ func (a *appGenerator) makeCodegenApp() (GenApp, error) {
 		opsGroupedByPackage[operation.PackageAlias] = append(opsGroupedByPackage[operation.PackageAlias], operation)
 	}
 
-	log.Printf("grouping operations into packages (packages: %d)", len(opsGroupedByPackage))
-
 	opGroups := make(GenOperationGroups, 0, len(opsGroupedByPackage))
 	const sensibleConsumesAlloc = 2
 
 	for k, v := range opsGroupedByPackage {
-		log.Printf("operations for package %q (found: %d)", k, len(v))
 		sort.Sort(v)
 
 		consumesInGroup := make([]string, 0, sensibleConsumesAlloc)
@@ -500,8 +523,6 @@ func (a *appGenerator) makeCodegenApp() (GenApp, error) {
 	}
 	sort.Sort(opGroups)
 
-	log.Println("planning meta data and facades")
-
 	var collectedSchemes, extraSchemes []string
 	for _, op := range genOps {
 		collectedSchemes = append(collectedSchemes, op.Schemes...)
@@ -520,15 +541,6 @@ func (a *appGenerator) makeCodegenApp() (GenApp, error) {
 	basePath := "/"
 	if sw.BasePath != "" {
 		basePath = sw.BasePath
-	}
-
-	jsonb, err := json.MarshalIndent(a.SpecDoc.OrigSpec(), "", "  ")
-	if err != nil {
-		return GenApp{}, err
-	}
-	flatjsonb, err := json.MarshalIndent(a.SpecDoc.Spec(), "", "  ")
-	if err != nil {
-		return GenApp{}, err
 	}
 
 	return GenApp{
@@ -561,29 +573,12 @@ func (a *appGenerator) makeCodegenApp() (GenApp, error) {
 		Operations:                 genOps,
 		OperationGroups:            opGroups,
 		Principal:                  pkgnames.PrincipalAlias(a.GenOpts.Principal),
-		SwaggerJSON:                generateReadableSpec(jsonb),
-		FlatSwaggerJSON:            generateReadableSpec(flatjsonb),
+		SwaggerJSON:                string(a.flatSpec),
 		ExcludeSpec:                a.GenOpts.ExcludeSpec,
 		GenOpts:                    a.GenOpts,
 
 		PrincipalIsNullable: pkgnames.PrincipalIsNullable(a.GenOpts.Principal, a.GenOpts.PrincipalCustomIface),
 	}, nil
-}
-
-// generateReadableSpec makes swagger json spec as a string instead of bytes
-// the only character that needs to be escaped is '`' symbol, since it cannot be escaped in the GO string
-// that is quoted as `string data`. The function doesn't care about the beginning or the ending of the
-// string it escapes since all data that needs to be escaped is always in the middle of the swagger spec.
-func generateReadableSpec(spec []byte) string {
-	buf := &bytes.Buffer{}
-	for _, b := range string(spec) {
-		if b == '`' {
-			buf.WriteString("`+\"`\"+`")
-		} else {
-			buf.WriteRune(b)
-		}
-	}
-	return buf.String()
 }
 
 func trimExternalDoc(in *spec.ExternalDocumentation) *spec.ExternalDocumentation {
@@ -624,6 +619,7 @@ func trimTags(in []spec.Tag) []spec.Tag {
 
 	for _, tag := range in {
 		tags = append(tags, spec.Tag{
+			VendorExtensible: tag.VendorExtensible,
 			TagProps: spec.TagProps{
 				Name:         tag.Name,
 				Description:  trimBOM(tag.Description),

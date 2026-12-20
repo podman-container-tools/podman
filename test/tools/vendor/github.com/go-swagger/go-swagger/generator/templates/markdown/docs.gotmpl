@@ -16,29 +16,41 @@
 | {{ .Name }} | `{{ .Location }}` | {{ paramDocType . }} | `{{ .GoType }}` | {{ if .CollectionFormat }}`{{ docCollectionFormat .CollectionFormat .Child }}`{{ end }} | {{ if .Required }}✓{{ end }} | {{ if .Default }}`{{ json .Default }}`{{ end }} | {{ mdBlock .Description }} |
 {{- end }}
 
+{{- define "mdModelTarget" }}{{/* renders the heading text of a model, after its hashes */}}
+  {{- $goName := .GoName }}
+  {{- if not $goName }}{{ $goName = dropPackage .GoType }}{{ end }}
+  {{- if eq mdAnchors "github" }} {{ mdTitle "model" $goName }}
+    {{- if ne .Name $goName }}
+
+Spec name: `{{ .Name }}`
+    {{- end }}
+  {{- else }} {{ .Name }} {#{{ mdAnchor "model" $goName }}}
+  {{- end }}
+{{- end }}
+
 {{- define "modelSchema" }}{{/* renders a schema */}}
   {{- if .IsArray }}
     {{- if .IsAliased }}
- [{{- dropPackage .GoType }}](#{{ dasherize (dropPackage .GoType) -}})
+ [{{- dropPackage .GoType }}](#{{ mdAnchor "model" (dropPackage .GoType) -}})
     {{- else if .Items }}
       {{- if and .Items.IsPrimitive (not .Items.IsAliased) -}}
  {{- schemaDocType . -}}
       {{- else -}}
- [][{{- dropPackage .Items.GoType }}](#{{ dasherize (dropPackage .Items.GoType) -}})
+ [][{{- dropPackage .Items.GoType }}](#{{ mdAnchor "model" (dropPackage .Items.GoType) -}})
       {{- end -}}
     {{- else -}}
  []any{{ printf " " -}}
     {{- end -}}
   {{- else if and .IsMap (not .IsAdditionalProperties) -}}
     {{- if .IsAliased -}}
- [{{- dropPackage .GoType }}](#{{ dasherize (dropPackage .GoType) -}})
+ [{{- dropPackage .GoType }}](#{{ mdAnchor "model" (dropPackage .GoType) -}})
     {{- else if .ElemType }}
       {{- if and .ElemType.IsPrimitive (not .ElemType.IsAliased) (not .ElemType.IsInterface) -}}
  {{ schemaDocMapType . -}}
       {{- else if .ElemType.IsInterface -}}
  map of any{{ printf " " -}}
       {{- else -}}
- map of [{{- dropPackage .ElemType.GoType }}](#{{ dasherize (dropPackage .ElemType.GoType) -}})
+ map of [{{- dropPackage .ElemType.GoType }}](#{{ mdAnchor "model" (dropPackage .ElemType.GoType) -}})
       {{- end -}}
     {{- else -}}
  map of any{{ printf " " -}}
@@ -49,7 +61,7 @@
 | {{ .Name }} | {{ schemaDocType . }}| {{ .AliasedType }} | {{ if .Default }}`{{ json .Default }}`{{ end }}| {{ mdBlock .Description }} | {{ if .Example }}`{{ .Example }}`{{ end }} |
 {{ printf "\n" }}
   {{- else if or (and .IsAliased (not (.IsAdditionalProperties))) (and .IsComplexObject (not .Properties) (not .AllOf)) -}}
-[{{- dropPackage .GoType }}](#{{ dasherize (dropPackage .GoType) -}})
+[{{- dropPackage .GoType }}](#{{ mdAnchor "model" (dropPackage .GoType) -}})
   {{- else if and .IsInterface (not .IsAliased) (not .IsMap) -}}
 any
   {{- else -}}
@@ -59,7 +71,7 @@ any
 
 {{ template "modelSchema" . }}
       {{- else if or .IsComplexObject .IsPrimitive }}
-* composed type [{{- dropPackage .GoType }}](#{{ dasherize (dropPackage .GoType) -}})
+* composed type [{{- dropPackage .GoType }}](#{{ mdAnchor "model" (dropPackage .GoType) -}})
       {{- else }}
 * {{ template "modelSchema" . }}
       {{- end }}
@@ -130,13 +142,13 @@ any
 
 {{- define "schemaSimple" }}{{/* renders a simple property */}}
   {{- if .IsAliased -}}
- [{{- dropPackage .GoType }}](#{{ dasherize (dropPackage .GoType) -}})
+ [{{- dropPackage .GoType }}](#{{ mdAnchor "model" (dropPackage .GoType) -}})
   {{- else if .IsArray }}
     {{- if .Items }}
       {{- if and .Items.IsPrimitive (not .Items.IsAliased) -}}
  {{- schemaDocType . -}}
       {{- else -}}
- [][{{- dropPackage .Items.GoType }}](#{{ dasherize (dropPackage .Items.GoType) -}})
+ [][{{- dropPackage .Items.GoType }}](#{{ mdAnchor "model" (dropPackage .Items.GoType) -}})
       {{- end -}}
     {{- else -}}
  []any{{ printf " " -}}
@@ -148,7 +160,7 @@ any
       {{- else if .ElemType.IsInterface -}}
  map of any{{ printf " " -}}
       {{- else -}}
- map of [{{- dropPackage .ElemType.GoType }}](#{{ dasherize (dropPackage .ElemType.GoType) -}})
+ map of [{{- dropPackage .ElemType.GoType }}](#{{ mdAnchor "model" (dropPackage .ElemType.GoType) -}})
       {{- end -}}
     {{- else -}}
  map of any{{ printf " " -}}
@@ -156,7 +168,7 @@ any
   {{- else if .IsPrimitive -}}
  {{- schemaDocType . -}}
   {{- else -}}
- [{{- dropPackage .GoType }}](#{{ dasherize (dropPackage .GoType) -}})
+ [{{- dropPackage .GoType }}](#{{ mdAnchor "model" (dropPackage .GoType) -}})
   {{- end -}}
 {{- end }}
 
@@ -226,7 +238,7 @@ any
 ## Tags
   {{- range .Tags }}
 
-  ### <span id="tag-{{ dasherize .Name }}"></span>{{ if .ExternalDocs }}[{{ .Name }}]({{ .ExternalDocs.URL }}{{ if .ExternalDocs.Description }} {{ printf "%q" .ExternalDocs.Description }}{{ end }}){{ else }}{{ .Name }}{{ end }}
+  ### {{ if .ExternalDocs }}[{{ .Name }}]({{ .ExternalDocs.URL }}{{ if .ExternalDocs.Description }} {{ printf "%q" .ExternalDocs.Description }}{{ end }}){{ else }}{{ .Name }}{{ end }}
     {{- if .Description }}
 
 {{ .Description }}
@@ -278,13 +290,14 @@ any
 ### Security Schemes
   {{- range .SecurityDefinitions }}
 
-#### {{ .ID }}{{ if .Source }} ({{ .Source }}{{ with .Name }}: {{ . }}{{ end }}){{ end }}
+#### {{ .ID }}{{ if .IsClientCert }} (TLS client certificate){{ else if .Source }} ({{ .Source }}{{ with .Name }}: {{ . }}{{ end }}){{ end }}
 
 {{ .Description }}
 
-    {{- with .Type }}
+    {{- if not .IsClientCert }}{{ with .Type }}
 
 > **Type**: {{ . }}
+    {{- end }}
     {{- end }}
     {{- if .IsOAuth2}}
       {{- with .Flow }}
@@ -340,7 +353,7 @@ Name | Description
 | Method  | URI     | Name   | Summary |
 |---------|---------|--------|---------|
   {{- range .Operations }}
-| {{ upper .Method }} | {{ joinPath .BasePath .Path }} | [{{ humanize .Name }}](#{{ dasherize .Name }}) | {{ .Summary }} |
+| {{ upper .Method }} | {{ joinPath .BasePath .Path }} | [{{ humanize .Name }}](#{{ mdAnchor "operation" .Name }}) | {{ .Summary }} |
   {{- end }}
   {{ printf "\n" }}
 {{- end }}
@@ -350,7 +363,11 @@ Name | Description
 {{- range .Operations }}
  {{- $opname := .Name }}
 
-### <span id="{{ dasherize .Name }}"></span> {{ if .Summary }}{{ mdBlock .Summary }}{{ else }}{{ humanize .Name }}{{ end }} (*{{ .Name }}*)
+###{{ if eq mdAnchors "github" }} {{ mdTitle "operation" .Name }}
+
+{{ if .Summary }}{{ mdBlock .Summary }}{{ else }}{{ humanize .Name }}{{ end }} (*{{ .Name }}*)
+{{- else }} {{ if .Summary }}{{ mdBlock .Summary }}{{ else }}{{ humanize .Name }}{{ end }} (*{{ .Name }}*) {#{{ mdAnchor "operation" .Name }}}
+{{- end }}
 
 ```
 {{ upper .Method }} {{ joinPath .BasePath .Path }}
@@ -424,19 +441,26 @@ Name | Description
 | Code | Status | Description | Has headers | Schema |
 |------|--------|-------------|:-----------:|--------|
 {{- range .Responses }}
-| [{{.Code}}](#{{ dasherize $opname }}-{{ .Code }}) | {{ httpStatus .Code }} | {{ mdBlock .Description }} | {{ if .Headers }}✓{{ end }} | [schema](#{{ dasherize $opname }}-{{ .Code }}-schema) |
+| [{{.Code}}](#{{ mdAnchor "response" $opname .Code }}) | {{ httpStatus .Code }} | {{ mdBlock .Description }} | {{ if .Headers }}✓{{ end }} | [schema](#{{ mdAnchor "schema" $opname .Code }}) |
 {{- end }}
 {{- with .DefaultResponse }}
-| [default](#{{ dasherize $opname }}-default) | | {{ mdBlock .Description }} | {{ if .Headers }}✓{{ end }} | [schema](#{{ dasherize $opname }}-default-schema) |
+| [default](#{{ mdAnchor "response" $opname "default" }}) | | {{ mdBlock .Description }} | {{ if .Headers }}✓{{ end }} | [schema](#{{ mdAnchor "schema" $opname "default" }}) |
 {{- end }}
 
 #### Responses
 {{ range .Responses }}
 
-##### <span id="{{ dasherize $opname }}-{{ .Code }}"></span> {{.Code}}{{ if .Description }} - {{ mdBlock .Description }}{{ end }}
+#####{{ if eq mdAnchors "github" }} {{ mdTitle "response" $opname .Code }}
+  {{- if .Description }}
+
+{{ mdBlock .Description }}
+  {{- end }}
+{{- else }} {{.Code}}{{ if .Description }} - {{ mdBlock .Description }}{{ end }} {#{{ mdAnchor "response" $opname .Code }}}
+{{- end }}
+
 Status: {{ httpStatus .Code }}
 
-###### <span id="{{ dasherize $opname }}-{{ .Code }}-schema"></span> Schema
+######{{ if eq mdAnchors "github" }} {{ mdTitle "schema" $opname .Code }}{{ else }} Schema {#{{ mdAnchor "schema" $opname .Code }}}{{ end }}
   {{- if .Schema }}
    {{ template "model" .Schema }}
   {{- end }}
@@ -461,10 +485,11 @@ Status: {{ httpStatus .Code }}
 
 {{- with .DefaultResponse }}
 
-##### <span id="{{ dasherize $opname }}-default"></span> Default Response
+#####{{ if eq mdAnchors "github" }} {{ mdTitle "response" $opname "default" }}{{ else }} Default Response {#{{ mdAnchor "response" $opname "default" }}}{{ end }}
+
 {{ mdBlock .Description }}
 
-###### <span id="{{ dasherize $opname }}-default-schema"></span> Schema
+######{{ if eq mdAnchors "github" }} {{ mdTitle "schema" $opname "default" }}{{ else }} Schema {#{{ mdAnchor "schema" $opname "default" }}}{{ end }}
   {{- if .Schema }}
 {{ template "model" .Schema }}
   {{- else }}
@@ -491,11 +516,11 @@ empty schema
 
   {{- if .ExtraSchemas }}
 
-###### Inlined models
+#### Inlined models
     {{- range .ExtraSchemas }}
       {{- if ne .Name "" }}
 
-**<span id="{{ dasherize .Name }}"></span> {{ .Name }}**
+#####{{ template "mdModelTarget" . }}
 
 {{ template "model" . }}
       {{- end }}
@@ -508,7 +533,7 @@ empty schema
 
 {{- range .Models }}
 
-### <span id="{{ dasherize .Name }}"></span> {{ .Name }}
+###{{ template "mdModelTarget" . }}
 
 {{ template "model" . }}
 
@@ -518,7 +543,7 @@ empty schema
     {{- range .ExtraSchemas }}
       {{- if ne .Name "" }}
 
-**<span id="{{ dasherize .Name }}"></span> {{ .Name }}**
+#####{{ template "mdModelTarget" . }}
 
 {{ template "model" . }}
       {{- end }}

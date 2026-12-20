@@ -2,7 +2,7 @@
 
 {{ if .Copyright -}}{{ lineComment .Copyright -}}{{ end }}
 
-package cli {{/* TODO: do not hardcode cli pkg */}}
+package {{ toPackageName .GenOpts.CliPackage }}
 
 import (
 {{- template "importsStdlib" }}
@@ -147,7 +147,7 @@ func retrieveOperation{{pascalize $operationGroup }}{{ pascalize $operation }}{{
 
 	if dryRun && debug { {{/* dry run we don't get trasnport debug strings, so print it here*/}}
 		{{- $bodyDebugVar := printf "%vDebugBytes" (flagValueVar .Name) }}
-		{{ $bodyDebugVar }}, err := json.Marshal(m.{{.ID}})
+		{{ $bodyDebugVar }}, err := marshalCLIOutput(m.{{.ID}})
 		if err != nil{
 			return err, false
 		}
@@ -174,7 +174,7 @@ func parseOperation{{pascalize .Package}}{{ pascalize .Name }}Result({{- if .Suc
 		respD, ok := iRespD.(*{{ .Package }}.{{ pascalize .Name }})
 		if ok {
 			if !typeutils.IsZero(respD) && !typeutils.IsZero(respD.Payload) {
-				msgStr,err := json.Marshal(respD.Payload)
+				msgStr,err := marshalCLIOutput(respD.Payload)
 				if err != nil{
 					return "", err
 				}
@@ -195,7 +195,7 @@ func parseOperation{{pascalize .Package}}{{ pascalize .Name }}Result({{- if .Suc
 		if ok {
       // the error response has a payload
 			if !typeutils.IsZero(eresp{{$i}}) && !typeutils.IsZero(eresp{{$i}}.Payload) {
-				msgStr,err := json.Marshal(eresp{{$i}}.Payload)
+				msgStr,err := marshalCLIOutput(eresp{{$i}}.Payload)
 				if err != nil{
 					return "", err
 				}
@@ -217,7 +217,7 @@ func parseOperation{{pascalize .Package}}{{ pascalize .Name }}Result({{- if .Suc
 		{{- with .Schema}}
 	if !typeutils.IsZero(resp{{$i}}) && !typeutils.IsZero(resp{{$i}}.Payload) {
 			{{- if or .IsComplexObject .IsArray .IsMap }}
-		msgStr,err := json.Marshal(resp{{$i}}.Payload)
+		msgStr,err := marshalCLIOutput(resp{{$i}}.Payload)
 		if err != nil{
 			return "", err
 		}

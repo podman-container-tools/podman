@@ -1,0 +1,6 @@
+{{- /* The parameters of an operation. */ -}}
+| Parameter | In | Type | Required | Default | Description |
+|---|---|---|:---:|---|---|
+{{- range .Params }}
+| `{{ hugoCell .Name }}` | {{ .Location }} | {{ if .IsBodyParam }}{{ template "markdownSiteType" .Schema }}{{ else }}{{ paramDocType . }}{{ with .CollectionFormat }} ({{ . }}){{ end }}{{ end }} | {{ if .Required }}✓{{ end }} | {{ if .Default }}`{{ hugoCell (json .Default) }}`{{ end }} | {{ template "markdownSiteDetails" . }} |
+{{- end -}}

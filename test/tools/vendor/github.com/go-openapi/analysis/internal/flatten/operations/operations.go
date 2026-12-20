@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2015-2025 go-swagger maintainers
 // SPDX-License-Identifier: Apache-2.0
 
+// Package operations knows how to index and sort lists of swagger operations.
 package operations
 
 import (
@@ -9,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/go-openapi/analysis/internal/flatten/normalize"
 	"github.com/go-openapi/jsonpointer"
 	"github.com/go-openapi/spec"
 	"github.com/go-openapi/swag/mangling"
@@ -65,7 +67,7 @@ func GatherOperations(specDoc Provider, operationIDs []string) map[string]OpRef 
 				Path:   pth,
 				ID:     vv.ID,
 				Op:     &vv,
-				Ref:    spec.MustCreateRef("#" + path.Join("/paths", jsonpointer.Escape(pth), method)),
+				Ref:    normalize.PointerRef("#" + path.Join("/paths", jsonpointer.Escape(pth), method)),
 			})
 		}
 	}

@@ -147,6 +147,7 @@ func (ex *exampleValidator) validateExampleValueValidAgainstSchema() *Result {
 	return res
 }
 
+//nolint:dupl // maintainers: should refactor since default is almost a mirror of examples
 func (ex *exampleValidator) validateExampleInResponse(
 	resp *spec.Response, responseType, path, method string, responseCode int, operationID string,
 ) *Result {

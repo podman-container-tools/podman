@@ -15,6 +15,7 @@ type Support struct {
 
 	clientOptions
 	serverOptions
+	configureOptions
 	schemeOptions
 	mediaOptions
 
@@ -44,6 +45,7 @@ func (s *Support) apply(opts *generator.GenOpts) {
 	s.Operations.apply(opts)
 	s.clientOptions.apply(opts)
 	s.serverOptions.apply(opts)
+	s.configureOptions.apply(opts)
 	s.schemeOptions.apply(opts)
 	s.mediaOptions.apply(opts)
 }
@@ -54,6 +56,6 @@ func (s *Support) generate(opts *generator.GenOpts) error {
 }
 
 // log after generation.
-func (s Support) log(_ string) {
-	noticeImports()
+func (s Support) log(opts *generator.GenOpts) {
+	noticeImports(opts)
 }

@@ -4,20 +4,34 @@
 package generate
 
 import (
-	"log"
 	"strings"
 
 	"github.com/go-swagger/go-swagger/generator"
 )
 
+// serverOptions locates the server package, for the commands that write or import it.
 type serverOptions struct {
-	ServerPackage         string `default:"restapi" description:"the package to save the server specific code"                                               long:"server-package"         short:"s"`
-	MainTarget            string `default:""        description:"the location of the generated main. Defaults to cmd/{name}-server"                          long:"main-package"           short:""`
-	ImplementationPackage string `default:""        description:"the location of the backend implementation of the server, which will be autowired with api" long:"implementation-package" short:""`
+	ServerPackage string `default:"restapi" description:"the package to save the server specific code" long:"server-package" short:"s"`
 }
 
 func (cs serverOptions) apply(opts *generator.GenOpts) {
 	opts.ServerPackage = cs.ServerPackage
+}
+
+// configureOptions shapes the configure file of the server, for the commands that write the supporting files.
+type configureOptions struct {
+	ImplementationPackage string `default:"" description:"the location of the backend implementation of the server, which will be autowired with api" long:"implementation-package" short:""`
+
+	WithAuthContext bool `description:"authentication functions get the request context and return a context"                     long:"with-auth-context"`
+	WithAuth        bool `description:"generate auth_{name}.go: simple authentication functions, with the scopes checked for you" long:"with-auth"`
+	WithAuthRequest bool `description:"authentication functions get the HTTP request"                                             long:"with-auth-request"`
+}
+
+func (c configureOptions) apply(opts *generator.GenOpts) {
+	opts.ImplementationPackage = c.ImplementationPackage
+	opts.WithAuthContext = c.WithAuthContext
+	opts.WithAuth = c.WithAuth
+	opts.WithAuthRequest = c.WithAuthRequest
 }
 
 // Server is the command to generate an entire server application.
@@ -27,8 +41,11 @@ type Server struct {
 	WithOperations
 
 	serverOptions
+	configureOptions
 	schemeOptions
 	mediaOptions
+
+	MainTarget string `default:"" description:"the location of the generated main. Defaults to cmd/{name}-server" long:"main-package" short:""`
 
 	SkipModels             bool   `description:"no models will be generated when this flag is specified"                                                                     long:"skip-models"`
 	SkipOperations         bool   `description:"no operations will be generated when this flag is specified"                                                                 long:"skip-operations"`
@@ -66,7 +83,7 @@ func (s *Server) initOptions(opts ...generator.Option) *generator.GenOpts {
 // apply options.
 func (s *Server) apply(opts *generator.GenOpts) {
 	if s.WithContext {
-		log.Printf("warning: deprecated option --with-context is ignored")
+		deprecated(opts, "--with-context")
 		s.WithContext = false
 	}
 
@@ -74,6 +91,7 @@ func (s *Server) apply(opts *generator.GenOpts) {
 	s.Models.apply(opts)
 	s.Operations.apply(opts)
 	s.serverOptions.apply(opts)
+	s.configureOptions.apply(opts)
 	s.schemeOptions.apply(opts)
 	s.mediaOptions.apply(opts)
 
@@ -93,15 +111,13 @@ func (s *Server) apply(opts *generator.GenOpts) {
 
 	opts.Name = s.Name
 	opts.MainPackage = s.MainTarget
-
-	opts.ImplementationPackage = s.ImplementationPackage
 }
 
 func (s *Server) generate(opts *generator.GenOpts) error {
 	return generator.GenerateServer(s.Name, s.Models.Models, s.Operations.Operations, opts)
 }
 
-func (s Server) log(_ string) {
+func (s Server) log(opts *generator.GenOpts) {
 	var flagsPackage string
 	switch {
 	case strings.HasPrefix(s.FlagStrategy, "pflag"):
@@ -112,5 +128,5 @@ func (s Server) log(_ string) {
 		flagsPackage = "github.com/jessevdk/go-flags"
 	}
 
-	noticeImports(flagsPackage)
+	noticeImports(opts, flagsPackage)
 }

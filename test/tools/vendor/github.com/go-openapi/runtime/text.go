@@ -51,8 +51,12 @@ func TextConsumer() Consumer {
 			}
 		}
 
-		return fmt.Errorf("%v (%T) is not supported by the TextConsumer, %s",
-			data, data, "can be resolved by supporting TextUnmarshaler interface")
+		return fmt.Errorf(
+			"text consumer: cannot decode text into %T: the target must be a *string or implement encoding.TextUnmarshaler; "+
+				"if the body holds another format, such as JSON sent as text/plain, register a consumer for that format "+
+				"under this media type",
+			data,
+		)
 	})
 }
 

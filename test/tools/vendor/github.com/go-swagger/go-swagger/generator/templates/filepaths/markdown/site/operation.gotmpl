@@ -1,0 +1,6 @@
+{{ define "target" }}{{/* The folder of the page of an operation: a folder for each tag, unless --skip-tag-packages is set. */}}
+{{ if .UseTags }}{{ joinFilePath .Target "operations" .Package }}{{ else }}{{ joinFilePath .Target "operations" }}{{ end }}
+{{ end -}}
+{{ define "fileName" }}{{/* The written file name. */}}
+{{ dasherize .Name }}.md
+{{ end -}}

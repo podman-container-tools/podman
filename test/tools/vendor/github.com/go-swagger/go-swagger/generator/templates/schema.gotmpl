@@ -1,3 +1,11 @@
+{{- if .DeclaredValidationConstants }}
+const (
+{{- range .DeclaredValidationConstants }}
+	{{ .Name }} = {{ .Value }}
+{{- end }}
+)
+
+{{- end }}
 {{- if and .IsBaseType .IsExported (not .IsSuperAlias) }}
   {{- template "schemaPolymorphic" . }}
 {{- else if .IsSuperAlias }}
@@ -80,18 +88,31 @@ type {{ .GoName }} {{ template "typeSchemaType" . }}
 {{- end }}
 {{- if and .IncludeValidator (not .IsSuperAlias) (not .IsEmbedded) }}{{/* aliased types type A = B do not redefine methods */}}
   {{- if and (not (or .IsInterface .IsStream)) (or .Required .HasValidations .HasBaseType) }}
-    {{- if (eq .SwaggerType "string") }}{{/* Enum factory for enums for which we generate const (atm, only strings)*/}}
-      {{- if .Enum }}
+    {{- if and .Enum .IsPrimitive }}{{/* Enum factory: build a value of an enum type, or a pointer to it */}}
 
 func New{{ .GoName }}(value {{ .GoType }}) *{{ .GoType }} {
   return &value
 }
+{{- if ne .Default nil }}
+
+var {{ camelize .Name }}Default {{ .GoType }}
+
+func init() {
+  if err := json.Unmarshal([]byte(`{{ escapeBackticks (json .Default) }}`), &{{ camelize .Name }}Default); err != nil {
+    panic(err)
+  }
+}
+
+// Default returns the default value for this enum type.
+func ({{ .ReceiverName }} {{ .GoType }}) Default() {{ .GoType }} {
+  return {{ camelize .Name }}Default
+}
+{{- end }}
 
 // Pointer returns a pointer to a freshly-allocated {{ .GoType }}.
 func ({{ .ReceiverName }} {{ .GoType }}) Pointer() *{{ .GoType }} {
   return &{{ .ReceiverName }}
 }
-      {{- end }}
     {{- end }}
     {{ template "schemavalidator" . }}
   {{- else if not (or .IsInterface .IsStream) }}

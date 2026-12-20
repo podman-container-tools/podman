@@ -6,7 +6,7 @@ package generator
 import (
 	"context"
 	"errors"
-	"log"
+	"maps"
 	"os"
 	"path"
 
@@ -62,7 +62,7 @@ func GenerateClient(name string, modelNames, operationIDs []string, opts *GenOpt
 		mangler:           mangler,
 	}
 	generator.Receiver = "o"
-	return (&clientGenerator{generator}).Generate()
+	return opts.summarize((&clientGenerator{generator}).Generate())
 }
 
 type clientGenerator struct {
@@ -81,32 +81,26 @@ func (c *clientGenerator) Generate() error {
 		return err
 	}
 
+	// the cli templates refer to the client and cli packages as "client" and "cli", whatever their path
+	lang := c.GenOpts.LanguageOpts
+	clientPath := path.Join(importTarget, c.ClientPackage)
 	if c.GenOpts.IncludeCLI {
-		app.DefaultImports["cli"] = path.Join(
-			importTarget,
-			"cli",
-		)
+		app.DefaultImports["cli"] = path.Join(importTarget, lang.ManglePackagePath(c.GenOpts.CliPackage, defaultCliTarget))
 	}
-	app.DefaultImports["client"] = path.Join(
-		importTarget,
-		"client",
-	)
-	app.DefaultImports["operations"] = path.Join(
-		importTarget,
-		"client",
-		"operations",
-	)
+	app.DefaultImports["client"] = clientPath
+	// operations without a tag package live in the API package, below the client package
+	app.DefaultImports[lang.ManglePackageName(c.APIPackage, defaultOperationsTarget)] = path.Join(clientPath, c.APIPackage)
+
+	// a model file leaves out its own package: the cli model files need it back
+	modelImports, err := newImportsBuilder(c.GenOpts).defaultImports()
+	if err != nil {
+		return err
+	}
 
 	for i := range app.Models {
 		di := app.Models[i].DefaultImports
-		di["models"] = path.Join(
-			importTarget,
-			"models",
-		)
-		di["client"] = path.Join(
-			importTarget,
-			"client",
-		)
+		maps.Copy(di, modelImports)
+		di["client"] = clientPath
 	}
 
 	if c.DumpData {
@@ -122,7 +116,6 @@ func (c *clientGenerator) Generate() error {
 	if c.GenOpts.IncludeModel {
 		genGroup, _ := errgroup.WithContext(context.Background())
 		genGroup.SetLimit(limit)
-		log.Printf("rendering %d models (parallel: %d)", len(app.Models), limit)
 
 		for _, mod := range app.Models {
 			if mod.IsStream {
@@ -146,11 +139,9 @@ func (c *clientGenerator) Generate() error {
 	if c.GenOpts.IncludeHandler {
 		genGroup, _ := errgroup.WithContext(context.Background())
 		genGroup.SetLimit(limit)
-		log.Printf("rendering %d operation groups (tags)", app.OperationGroups.Len())
 
 		for _, g := range app.OperationGroups {
 			opg := g
-			log.Printf("rendering %d operations for %s (parallel: %d)", opg.Operations.Len(), opg.Name, limit)
 			for _, o := range opg.Operations {
 				op := o
 				genGroup.Go(func() error {

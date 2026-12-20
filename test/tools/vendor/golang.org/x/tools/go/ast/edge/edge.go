@@ -48,7 +48,7 @@ func (k Kind) Get(n ast.Node, idx int) ast.Node {
 		panic(fmt.Sprintf("%v, Get(%T, %d): cannot index non-slice", v, n, idx))
 	}
 
-	out, _ := v.Interface().(ast.Node) // may be nil
+	out, _ := reflect.TypeAssert[ast.Node](v) // may be nil
 	return out
 }
 

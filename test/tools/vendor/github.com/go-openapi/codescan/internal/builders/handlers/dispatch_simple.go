@@ -76,6 +76,18 @@ func (sv headerValidations) SetEnum(val string) {
 func (sv headerValidations) SetDefault(val any) { sv.current.Default = val }
 func (sv headerValidations) SetExample(val any) { sv.current.Example = val }
 
+// NewParamValidations adapts param to ifaces.ValidationBuilder for writers outside the comment
+// dispatch, such as validation tags.
+func NewParamValidations(param *oaispec.Parameter) ifaces.ValidationBuilder {
+	return paramValidations{current: param}
+}
+
+// NewHeaderValidations adapts header to ifaces.ValidationBuilder for writers outside the comment
+// dispatch, such as validation tags.
+func NewHeaderValidations(header *oaispec.Header) ifaces.ValidationBuilder {
+	return headerValidations{current: header}
+}
+
 // paramRequiredBool returns a Walker.Bool callback that writes the `required:` keyword straight
 // onto a parameter target.
 //

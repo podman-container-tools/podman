@@ -4,6 +4,8 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/go-swagger/go-swagger/cmd/swagger/commands"
 	"github.com/go-swagger/go-swagger/cmd/swagger/commands/generate"
+	"github.com/go-swagger/go-swagger/cmd/swagger/internal/diag"
 )
 
 var opts struct {
@@ -34,13 +37,46 @@ func main() {
 	}
 	doc.parser = clone
 
+	if len(os.Args) > 1 && (os.Args[1] == completeRequest || os.Args[1] == completeNoDescRequest) {
+		if err = completeScriptRequest(parser, os.Args[2:], os.Args[1] == completeNoDescRequest, os.Stdout); err != nil {
+			os.Exit(1)
+		}
+
+		return
+	}
+
+	if args, ok := bashCompletionArgs(os.Getenv); ok {
+		if err = completeBashCommand(parser, args, os.Stdout); err != nil {
+			os.Exit(1)
+		}
+
+		return
+	}
+
 	if err = run(parser, os.Args[1:]); err != nil {
 		os.Exit(1)
 	}
 }
 
+// printError prints err as go-flags does with its PrintErrors option: help on stdout, other errors on stderr. It
+// skips an error that a command logged as a diagnostic.
+func printError(err error) {
+	if diag.IsReported(err) {
+		return
+	}
+
+	if flagsErr, ok := errors.AsType[*flags.Error](err); ok && flagsErr.Type == flags.ErrHelp {
+		fmt.Fprintln(os.Stdout, err)
+
+		return
+	}
+
+	fmt.Fprintln(os.Stderr, err)
+}
+
 func register(doc *docCommand) (*flags.Parser, error) {
-	parser := flags.NewNamedParser("swagger", flags.Default)
+	// run prints the errors, and leaves out those a command logged as a diagnostic
+	parser := flags.NewNamedParser("swagger", flags.HelpFlag|flags.PassDoubleDash)
 	_, err := parser.AddGroup("Application Options", "", &opts)
 	if err != nil {
 		return nil, err
@@ -112,7 +148,9 @@ It aims to represent the contract of your API with a language agnostic descripti
 		return nil, err
 	}
 
-	genpar, err := parser.AddCommand("generate", "generate go code", "generate go code for the swagger spec file", &commands.Generate{})
+	markdown := &generate.Markdown{} // shares its options with its subcommand "site"
+	generateCmd := &commands.Generate{Markdown: markdown}
+	genpar, err := parser.AddCommand("generate", "generate go code", "generate go code for the swagger spec file", generateCmd)
 	if err != nil {
 		return nil, err
 	}
@@ -139,10 +177,21 @@ It aims to represent the contract of your API with a language agnostic descripti
 		case "markdown":
 			cmd.ShortDescription = "generate a markdown representation from the swagger spec"
 			cmd.LongDescription = cmd.ShortDescription
+
+			cmd.SubcommandsOptional = true
+			const siteDescription = "generate a folder of markdown pages for Hugo from the swagger spec"
+			if _, err = cmd.AddCommand("site", siteDescription, siteDescription, generate.NewMarkdownSite(markdown)); err != nil {
+				return nil, err
+			}
 		case "cli":
 			cmd.ShortDescription = "generate a command line client tool from the swagger spec"
 			cmd.LongDescription = cmd.ShortDescription
 		}
+	}
+
+	_, err = parser.AddCommand("completion", "print the shell completion script", completionLongDescription, &completionCommand{})
+	if err != nil {
+		return nil, err
 	}
 
 	_, err = parser.AddCommand("doc", "generate CLI usage documentation as markdown", "", doc)
@@ -156,6 +205,7 @@ It aims to represent the contract of your API with a language agnostic descripti
 func run(parser *flags.Parser, args []string) error {
 	opts.Quiet = func() {
 		log.SetOutput(io.Discard)
+		diag.SetQuiet()
 	}
 
 	opts.LogFile = func(logfile string) {
@@ -164,9 +214,13 @@ func run(parser *flags.Parser, args []string) error {
 			log.Fatalf("cannot write to file %s: %v", logfile, err)
 		}
 		log.SetOutput(f)
+		diag.SetOutput(f)
 	}
 
 	_, err := parser.ParseArgs(args)
+	if err != nil {
+		printError(err)
+	}
 
 	return err
 }

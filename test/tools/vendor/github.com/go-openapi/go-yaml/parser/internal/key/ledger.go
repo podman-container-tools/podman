@@ -274,13 +274,16 @@ func (l *Ledger) RecordMergeOnce(base int, text string, kind token.KeyKind, pos 
 }
 
 // RecordBuilt records identity among the built keys of the mapping being read,
-// noting a repeat under the name display gives it.
+// noting a repeat under the name display returns.
+//
+// It calls display for a repeat only, because rendering a key costs as much as the key is long:
+// for keys nested in one another, rendering each of them reads the innermost one once for each level.
 //
 // Call it only where InMapping holds: it writes to the innermost mapping's map.
-func (l *Ledger) RecordBuilt(identity, display string, pos token.Position) {
+func (l *Ledger) RecordBuilt(identity string, display func() string, pos token.Position) {
 	top := len(l.builtKeys) - 1
 	if first, repeated := l.builtKeys[top][identity]; repeated {
-		l.noteDuplicate(ast.DuplicateKey{Name: display, At: pos, FirstAt: first})
+		l.noteDuplicate(ast.DuplicateKey{Name: display(), At: pos, FirstAt: first})
 
 		return
 	}

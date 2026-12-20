@@ -6,6 +6,7 @@ package generator
 import (
 	"github.com/go-openapi/analysis"
 	"github.com/go-openapi/loads"
+	"github.com/go-openapi/swag/yamlutils"
 
 	"github.com/go-swagger/go-swagger/generator/internal/specs"
 )
@@ -22,6 +23,8 @@ func newSpecAnalyzer(opts *GenOpts) *specs.Analyzer {
 		PropertiesSpecOrder:   opts.PropertiesSpecOrder,
 		Rooted:                opts.Rooted,
 		Restricted:            opts.Restricted,
+		AllowDuplicateKeys:    opts.AllowDuplicateKeys,
+		YAML11:                opts.YAML11,
 	})
 }
 
@@ -35,6 +38,8 @@ func analyzeSpec(opts *GenOpts) (*loads.Document, *analysis.Spec, error) {
 //
 // Pass it to [loads.Spec] with [loads.WithDocLoader]. Every document reached by a $ref goes through it too, when the
 // spec is expanded or flattened with this loader.
-func XOrderLoader() loads.DocLoader {
-	return specs.DocLoader(true)
+//
+// The options set how the documents are read. By default, a mapping that repeats a key is an error.
+func XOrderLoader(opts ...yamlutils.Option) loads.DocLoader {
+	return specs.DocLoader(true, opts)
 }

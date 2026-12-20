@@ -304,13 +304,17 @@ func jsonTagIgnores(st reflect.StructTag) bool {
 //
 // When goName is empty the first AST name is used.
 //
-// The `-` (ignore), `,omitempty` and `,string` directives are ALWAYS read from the `json` tag,
-// independent of nameTags — they describe the encoding/json wire shape, not the Swagger name.
-// `json:"-"` ignores the field.
+// The `-` (ignore), `,omitempty`, `,omitzero` and `,string` directives are ALWAYS read from the
+// `json` tag, independent of nameTags — they describe the encoding/json wire shape, not the Swagger
+// name. `json:"-"` ignores the field.
+//
+// omittable is true when the json tag carries `,omitempty` or `,omitzero` (go1.24): either way
+// encoding/json may leave the key out. The two differ on structs and empty slices, but both drop a
+// nil pointer, and the builders only need to know that the key can be absent.
 //
 // A rename can only name a single field, so it is dropped for a multi-name group — each member
 // keeps its own Go name — while the directives still apply to every member.
-func ParseFieldTag(field *ast.Field, goName string, nameTags []string) (name string, ignore, isString, omitEmpty bool, err error) {
+func ParseFieldTag(field *ast.Field, goName string, nameTags []string) (name string, ignore, isString, omittable bool, err error) {
 	name = goName
 	if name == "" && len(field.Names) > 0 {
 		name = field.Names[0].Name
@@ -336,9 +340,9 @@ func ParseFieldTag(field *ast.Field, goName string, nameTags []string) (name str
 		// The ",string" directive only applies to scalar field types.
 		isString = IsFieldStringable(field.Type)
 	}
-	omitEmpty = jsonParts.Contain("omitempty")
+	omittable = jsonParts.Contain("omitempty") || jsonParts.Contain("omitzero")
 	if jsonTagIgnores(st) {
-		return name, true, isString, omitEmpty, nil
+		return name, true, isString, omittable, nil
 	}
 
 	// The name comes from the first tag type that yields a usable name.
@@ -361,7 +365,7 @@ func ParseFieldTag(field *ast.Field, goName string, nameTags []string) (name str
 		}
 	}
 
-	return name, false, isString, omitEmpty, nil
+	return name, false, isString, omittable, nil
 }
 
 // ExplicitJSONName returns the name set in a field's json struct tag — the part before the first

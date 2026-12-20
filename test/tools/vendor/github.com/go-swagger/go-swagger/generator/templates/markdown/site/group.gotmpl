@@ -1,0 +1,9 @@
+{{- /* The page of a tag. */ -}}
+{{ template "markdownSiteFrontmatter" (dict "Title" .Tag.Name "Weight" .Weight "Params" (dict "kind" "tag")) }}
+{{- with .Tag.Description }}
+
+{{ hugoText . }}
+{{- end }}
+{{- template "markdownSiteExternaldocs" .Tag }}
+
+{{ template "markdownSiteOptable" .Group.Operations }}

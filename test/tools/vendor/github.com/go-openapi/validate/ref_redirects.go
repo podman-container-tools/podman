@@ -25,7 +25,7 @@ type refRedirects map[string]string
 func newRefRedirects(analyzer *analysis.Spec) refRedirects {
 	redirects := make(refRedirects)
 	for location, ref := range analyzer.AllRefsByLocation() {
-		target := ref.String()
+		target := localRefTarget(ref)
 		if !strings.HasPrefix(target, "#/") {
 			// only a local reference has a location in this document
 			continue

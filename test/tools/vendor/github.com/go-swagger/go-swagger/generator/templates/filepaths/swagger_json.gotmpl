@@ -1,0 +1,6 @@
+{{ define "target" }}{{/* The folder where swaggerJson renders: next to embedded_spec.go, which embeds it. */}}
+{{ joinFilePath .Target (toPackagePath .ServerPackage) }}
+{{ end -}}
+{{ define "fileName" }}{{/* The written file name. */}}
+swagger.json
+{{ end -}}

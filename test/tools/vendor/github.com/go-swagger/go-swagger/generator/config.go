@@ -21,6 +21,19 @@ type LanguageDefinition struct {
 	Formatting FormattingOpts `mapstructure:"formatting"`
 	Naming     NamingOpts     `mapstructure:"naming"`
 	Templates  TemplatesOpts  `mapstructure:"templates"`
+	Markdown   MarkdownOpts   `mapstructure:"markdown"`
+}
+
+// MarkdownOpts configures generate markdown.
+//
+// In a configuration file:
+//
+//	markdown:
+//	  anchors: attributes
+type MarkdownOpts struct {
+	// Anchors sets how link targets are declared: "github" (the default) or "attributes".
+	// The --markdown-anchors flag wins over it.
+	Anchors string `mapstructure:"anchors"`
 }
 
 // NamingOpts configures how names from the spec become go identifiers and file names.
@@ -96,6 +109,9 @@ func DefaultConfig() map[string]any {
 		},
 		"templates": map[string]any{
 			"sprig": false,
+		},
+		"markdown": map[string]any{
+			"anchors": "",
 		},
 	}
 }

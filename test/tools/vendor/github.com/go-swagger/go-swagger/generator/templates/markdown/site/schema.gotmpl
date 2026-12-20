@@ -1,0 +1,52 @@
+{{- /* The content of a model or of an anonymous object: each block follows a blank line. */ -}}
+{{- if .IsArray }}
+
+Array of {{ with .Items }}{{ template "markdownSiteType" . }}{{ else }}any{{ end }}
+{{- else if and .IsMap (not .Properties) (not .AllOf) }}
+
+Map of {{ with .AdditionalProperties }}{{ template "markdownSiteType" . }}{{ else }}any{{ end }}
+{{- else if or .IsPrimitive .IsStream }}
+
+Type: {{ if .IsStream }}file{{ else }}{{ schemaDocType . }}{{ end }}
+{{- with .Enum }}
+
+One of: {{ range $i, $value := . }}{{ if $i }}, {{ end }}`{{ hugoCell (json $value) }}`{{ end }}
+{{- end }}
+{{- with .Example }}
+
+Example: `{{ hugoCell . }}`
+{{- end }}
+{{- else if or .IsInterface (eq .GoType "any" "interface{}") }}
+
+Any value
+{{- else if and .IsAliased (not .Properties) (not .AllOf) }}
+
+Same as {{ template "markdownSiteModellink" . }}
+{{- else }}
+  {{- with .AllOf }}
+
+Made of:
+{{ range . }}
+* {{ if .IsAnonymous }}the members below{{ else }}{{ template "markdownSiteType" . }}{{ end }}
+    {{- end }}
+    {{- range . }}
+      {{- if .IsAnonymous }}{{ template "markdownSiteSchema" . }}{{ end }}
+    {{- end }}
+  {{- end }}
+  {{- if .Properties }}
+
+| {{ if .IsTuple }}Item{{ else }}Property{{ end }} | Type | Required | Default | Description | Example |
+|---|---|:---:|---|---|---|
+    {{- range .Properties }}
+| `{{ hugoCell .Name }}` | {{ template "markdownSiteType" . }} | {{ if .Required }}✓{{ end }} | {{ if .Default }}`{{ hugoCell (json .Default) }}`{{ end }} | {{ template "markdownSiteDetails" . }}{{ if .ReadOnly }} *Read only.*{{ end }} | {{ with .Example }}`{{ hugoCell . }}`{{ end }} |
+    {{- end }}
+  {{- end }}
+  {{- if and .HasAdditionalProperties .AdditionalProperties }}
+
+Other properties: {{ template "markdownSiteType" .AdditionalProperties }}
+  {{- end }}
+  {{- if and .IsTuple .HasAdditionalItems .AdditionalItems }}
+
+Other items: {{ template "markdownSiteType" .AdditionalItems }}
+  {{- end }}
+{{- end -}}

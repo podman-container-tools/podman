@@ -102,20 +102,13 @@ import (
   {{- else }}
   // missing a CLI flag library setting
   {{- end }}
+  {{- if not .ExcludeSpec }}
   "github.com/go-openapi/loads"
-  {{- if .ExcludeSpec }}
-  "github.com/go-openapi/loads/fmts"
   {{- end }}
   {{ imports .DefaultImports }}
   {{ imports .Imports }}
 )
 
-{{- if .ExcludeSpec }}{{/* spec excluded means that it is not built inside the generated code and loaded at runtime */}}
-
-func init() {
-  loads.AddLoader(fmts.YAMLMatcher, fmts.YAMLDoc)
-}
-{{- end }}
 
 func main() {
 {{- if .ExcludeSpec }}
@@ -125,7 +118,7 @@ func main() {
   server := {{ .ServerPackageAlias }}.NewServer(nil)
   {{- end }}
 {{- else }}
-  swaggerSpec, err := loads.Embedded({{ .ServerPackageAlias }}.SwaggerJSON, {{ .ServerPackageAlias }}.FlatSwaggerJSON)
+  swaggerSpec, err := loads.Analyzed({{ .ServerPackageAlias }}.SwaggerJSON, "")
   if err != nil {
     log.Fatalln(err)
   }
@@ -147,12 +140,15 @@ func main() {
     log.Fatalln("a spec must be provided by the command line")
   }
 
-  swaggerSpec, err := loads.Spec({{ if .UseGoStructFlags }}string({{ end }}server.Spec{{ if .UseGoStructFlags }}){{ end }})
+  // the spec is flattened, so the server routes on and serves one document, even for a spec split in several files
+  swaggerSpec, err := {{ .ServerPackageAlias }}.LoadFlatSpec({{ if .UseGoStructFlags }}string({{ end }}server.Spec{{ if .UseGoStructFlags }}){{ end }})
   if err != nil {
     log.Fatalln(err)
   }
   api := {{.APIPackageAlias}}.New{{ pascalize .Name }}API(swaggerSpec)
   server.SetAPI(api)
+{{- else if not .UseGoStructFlags }}
+  server = {{ .ServerPackageAlias }}.NewServer(api) // NewServer reads the flags, so it must be called again after parsing
 {{- end }}
 
 	server.ConfigureAPI() // configure handlers, routes and middleware

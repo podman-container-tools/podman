@@ -80,7 +80,7 @@ func (p *Parser) recordBuiltKeyOnce(key ast.MapKeyNode) {
 		return
 	}
 
-	p.keys.RecordBuilt(identity, keyDisplayName(key), tk.Position)
+	p.keys.RecordBuilt(identity, func() string { return keyDisplayName(key) }, tk.Position)
 }
 
 // keepsNothing reports whether a walk may reuse the cells of the nodes it has just read.

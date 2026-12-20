@@ -108,7 +108,7 @@ func (sd SpecDifferences) Contains(diff SpecDifference) bool {
 
 // String std string renderer.
 func (sd SpecDifference) String() string {
-	isResponse := sd.DifferenceLocation.Response > 0
+	isResponse := sd.DifferenceLocation.Response != 0
 	hasMethod := len(sd.DifferenceLocation.Method) > 0
 	hasURL := len(sd.DifferenceLocation.URL) > 0
 
@@ -120,7 +120,11 @@ func (sd SpecDifference) String() string {
 			prefix = fmt.Sprintf("%s:%s", sd.DifferenceLocation.URL, sd.DifferenceLocation.Method)
 		}
 		if isResponse {
-			prefix += fmt.Sprintf(" -> %d", sd.DifferenceLocation.Response)
+			if sd.DifferenceLocation.Response == DefaultResponse {
+				prefix += " -> default"
+			} else {
+				prefix += fmt.Sprintf(" -> %d", sd.DifferenceLocation.Response)
+			}
 			direction = "Response"
 		} else {
 			direction = "Request"
@@ -193,7 +197,7 @@ func equalNodes(a, b *Node) bool {
 
 func (sd SpecDifferences) addDiff(diff SpecDifference) SpecDifferences {
 	context := Request
-	if diff.DifferenceLocation.Response > 0 {
+	if diff.DifferenceLocation.Response != 0 {
 		context = Response
 	}
 	diff.Compatibility = getCompatibilityForChange(diff.Code, context)

@@ -352,8 +352,7 @@ func (ld *loadState) loadDir(dir, pkgPath string, root bool) (*Package, error) {
 
 	bp, err := ld.ctx.ImportDir(dir, 0)
 	if err != nil {
-		var nogo *build.NoGoError
-		if errors.As(err, &nogo) {
+		if _, ok := errors.AsType[*build.NoGoError](err); ok {
 			// A constraint-excluded directory is not an error, it is simply not a package.
 			// Callers discriminate on the nil *Package, which is why no sentinel is invented for it.
 			return nil, nil //nolint:nilnil // "not a package" is a normal outcome, not a failure
@@ -474,8 +473,7 @@ func (ld *loadState) loadDir(dir, pkgPath string, root bool) (*Package, error) {
 // go/types reports a *types.Error carrying a token.Pos; flattening it into the message alone loses the one field
 // a caller can act on, and renders as "-: file:line: msg" when something later asks where the error was.
 func typeError(err error) Error {
-	var terr types.Error
-	if errors.As(err, &terr) {
+	if terr, ok := errors.AsType[types.Error](err); ok {
 		return Error{
 			Pos:  terr.Fset.Position(terr.Pos).String(),
 			Msg:  terr.Msg,

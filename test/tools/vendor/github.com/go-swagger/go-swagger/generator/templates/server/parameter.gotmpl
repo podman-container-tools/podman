@@ -128,14 +128,14 @@
   {{- if .MinItems }}
 
 // {{ .ItemsDepth }}minItems: {{ .MinItems }}
-if err := validate.MinItems({{ .Path }}, {{ printf "%q" .Location }}, {{ camelize .Name }}Size, {{ .MinItems }}); err != nil {
+if err := validate.MinItems({{ .Path }}, {{ printf "%q" .Location }}, {{ camelize .Name }}Size, {{ if .MinItemsConst }}{{ .MinItemsConst }}{{ else }}{{ .MinItems }}{{ end }}); err != nil {
   return err
 }
   {{- end }}
   {{- if .MaxItems }}
 
 // {{ .ItemsDepth }}maxItems: {{ .MaxItems }}
-if err := validate.MaxItems({{ .Path }}, {{ printf "%q" .Location }}, {{ camelize .Name }}Size, {{.MaxItems}}); err != nil {
+if err := validate.MaxItems({{ .Path }}, {{ printf "%q" .Location }}, {{ camelize .Name }}Size, {{ if .MaxItemsConst }}{{ .MaxItemsConst }}{{ else }}{{ .MaxItems }}{{ end }}); err != nil {
   return err
 }
   {{- end }}
@@ -240,7 +240,7 @@ if err := validate.EnumCase(
   {{- if .IsPrimitive }}
     {{ template "validationPrimitive" . }}
   {{- end }}
-  {{- if and .IsCustomFormatter (not .IsStream) (not .IsBase64) }}
+  {{- if and .IsCustomFormatter (not .IsStream) (not .IsBase64) (not .IsBinary) }}
 
 if err := validate.FormatOf({{.Path}}, {{ printf "%q" .Location }}, {{ printf "%q" .SwaggerFormat }}, {{ .ValueExpression}}.String(), formats); err != nil {
   return err
@@ -421,6 +421,16 @@ type {{ pascalize .Name }}Params struct {
   {{ if not .Schema }}{{ .ID }} {{ if and (not .IsArray) (not .HasDiscriminator) (not .IsInterface) (not .IsStream) .IsNullable }}*{{ end }}{{.GoType}}{{ else }}{{ .ID }} {{ if and (not .Schema.IsBaseType) .IsNullable (not .Schema.IsStream) }}*{{ end }}{{.GoType}}{{ end }}
   {{- end}}
 }
+{{- range .ServerParams }}
+{{- if .DeclaredValidationConstants }}
+const (
+{{- range .DeclaredValidationConstants }}
+	// {{ .Name }} is a validation bound generated from the specification.
+	{{ .Name }} = {{ .Value }}
+{{- end }}
+)
+{{- end }}
+{{- end }}
 {{- if .WantsGetters }}
   {{- range .ServerParams }}
     {{- if not .IsFileParam }}
@@ -597,14 +607,14 @@ func ({{ .ReceiverName }} *{{ $className }}Params) bind{{ .ID }}(file multipart.
     {{- end }}
 
     {{- if .MinLength}}
-    if size < {{.MinLength}} {
-        return errors.ExceedsMinimum({{ .Path }}, {{ printf "%q" .Location }}, {{ .MinLength }}, false, size)
+    if size < {{ if .MinLengthConst }}{{ .MinLengthConst }}{{ else }}{{ .MinLength }}{{ end }} {
+        return errors.ExceedsMinimum({{ .Path }}, {{ printf "%q" .Location }}, {{ if .MinLengthConst }}{{ .MinLengthConst }}{{ else }}{{ .MinLength }}{{ end }}, false, size)
     }
     {{- end }}
 
     {{- if .MaxLength}}
-    if size > {{.MaxLength}} {
-        return errors.ExceedsMaximum({{ .Path }}, {{ printf "%q" .Location }}, {{ .MaxLength }}, false, size)
+    if size > {{ if .MaxLengthConst }}{{ .MaxLengthConst }}{{ else }}{{ .MaxLength }}{{ end }} {
+        return errors.ExceedsMaximum({{ .Path }}, {{ printf "%q" .Location }}, {{ if .MaxLengthConst }}{{ .MaxLengthConst }}{{ else }}{{ .MaxLength }}{{ end }}, false, size)
     }
     {{- end }}
 
@@ -642,6 +652,11 @@ func ({{ .ReceiverName }} *{{ $className }}Params) bind{{ .ID }}(rawData []strin
       {{- else if and ( not .IsPathParam ) (or (not .Required) .AllowEmptyValue) }}
 
   if raw == "" { // empty values pass all other validations
+        {{- if and .AllowEmptyValue (eq .GoType "string") (not .Converter) (not .IsCustomFormatter) }}
+    if hasKey { // allowEmptyValue: the parameter is sent with an empty value, which replaces any default
+      {{ .ValueExpression }} = {{ if .IsNullable }}&{{ end }}raw
+    }
+        {{- end }}
         {{- if .HasDefault }}
     // Default values have been previously initialized by New{{ $className }}Params()
         {{- end }}

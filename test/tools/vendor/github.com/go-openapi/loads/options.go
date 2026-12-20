@@ -62,6 +62,9 @@ func WithDocLoaderMatches(l ...DocLoaderWithMatch) LoaderOption {
 //
 // This is the recommended place to confine loading of untrusted input, for example with [loading.WithRoot] (local) and
 // [loading.WithHTTPClient] (remote). See the package documentation on Security.
+//
+// Pass [loading.WithYAMLOptions] to change how YAML documents are read. By default, a mapping that repeats a key
+// is an error: use [github.com/go-openapi/swag/yamlutils.WithAllowDuplicateKeys] to keep the first value.
 func WithLoadingOptions(loadingOptions ...loading.Option) LoaderOption {
 	return func(opt *options) {
 		opt.loadingOptions = loadingOptions

@@ -1,0 +1,28 @@
+{{- /* A response of an operation, from a dict: Operation (its name), Code (or "default") and Response. */ -}}
+{{- $code := printf "%v" .Code -}}
+{{- $text := $code }}{{ if ne $code "default" }}{{ $text = printf "%s %s" $code (httpStatus .Code) }}{{ else }}{{ $text = "Default response" }}{{ end -}}
+{{ template "markdownSiteHeading" (dict "Level" "###" "Text" $text "Title" (mdTitle "response" .Operation $code) "Anchor" (mdAnchor "response" .Operation $code)) }}
+{{- with .Response.Description }}
+
+{{ hugoText . }}
+{{- end }}
+{{- with .Response.Schema }}
+
+Body: {{ template "markdownSiteType" . }}
+{{- end }}
+{{- if .Response.Headers }}
+
+| Header | Type | Default | Description |
+|---|---|---|---|
+  {{- range .Response.Headers }}
+| `{{ hugoCell .Name }}` | {{ headerDocType . }}{{ with .CollectionFormat }} ({{ . }}){{ end }} | {{ if .Default }}`{{ hugoCell (json .Default) }}`{{ end }} | {{ template "markdownSiteDetails" . }} |
+  {{- end }}
+{{- end }}
+{{- range .Response.Examples }}
+
+Example, `{{ hugoCell .MediaType }}`:
+
+```json
+{{ hugoText (prettyjson .Example) }}
+```
+{{- end -}}

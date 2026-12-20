@@ -1,0 +1,6 @@
+{{- /* A table of operations. */ -}}
+| Operation | Method | Path | Summary |
+|---|---|---|---|
+{{- range . }}
+| {{ $name := .Name }}{{ with pageRef "operation" .Name }}{{ template "markdownSiteLink" (dict "Ref" .Ref "Text" .Name) }}{{ else }}{{ hugoCell $name }}{{ end }} | {{ upper .Method }} | `{{ hugoCell (joinPath .BasePath .Path) }}` | {{ hugoCell .Summary }} |
+{{- end -}}

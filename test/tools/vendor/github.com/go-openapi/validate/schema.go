@@ -208,7 +208,7 @@ func (s *SchemaValidator) Validate(data any) *Result {
 
 	tpe := reflect.TypeOf(data)
 	kind := tpe.Kind()
-	for kind == reflect.Ptr {
+	for kind == reflect.Pointer {
 		tpe = tpe.Elem()
 		kind = tpe.Kind()
 	}

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2015-2025 go-swagger maintainers
 // SPDX-License-Identifier: Apache-2.0
 
+// Package normalize knows how to rebase a $ref.
 package normalize
 
 import (
@@ -31,7 +32,7 @@ func RebaseRef(baseRef string, ref string) string {
 	parts := strings.Split(ref, "#")
 
 	baseParts := strings.Split(baseRef, "#")
-	baseURL, _ := url.Parse(baseParts[0])
+	baseURL, _ := url.Parse(escapePercent(baseParts[0]))
 	if strings.HasPrefix(ref, "#") {
 		if baseURL.Host == "" {
 			return strings.Join([]string{baseParts[0], parts[1]}, "#")
@@ -40,7 +41,7 @@ func RebaseRef(baseRef string, ref string) string {
 		return strings.Join([]string{baseParts[0], parts[1]}, "#")
 	}
 
-	refURL, _ := url.Parse(parts[0])
+	refURL, _ := url.Parse(escapePercent(parts[0]))
 	if refURL.Host != "" || filepath.IsAbs(parts[0]) {
 		// not rebasing an absolute path
 		return ref
@@ -67,7 +68,7 @@ func RebaseRef(baseRef string, ref string) string {
 	return relPath
 }
 
-// Path renders absolute path on remote file refs
+// Path renders the absolute path on remote file refs
 //
 // NOTE(windows):
 //
@@ -79,7 +80,7 @@ func Path(ref spec.Ref, basePath string) string {
 		return uri
 	}
 
-	refURL, _ := url.Parse(uri)
+	refURL, _ := url.Parse(escapePercent(uri))
 	if refURL.Host != "" {
 		return uri
 	}

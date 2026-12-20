@@ -1,0 +1,51 @@
+{{- /* The page of an operation. */ -}}
+{{- $op := .Operation -}}
+{{- $path := joinPath $op.BasePath $op.Path -}}
+{{ template "markdownSiteFrontmatter" (dict
+  "Title"     (or $op.Summary (humanize $op.Name))
+  "LinkTitle" $op.Name
+  "Weight"    .Weight
+  "Params"    (dict "kind" "operation" "method" (upper $op.Method) "path" $path "operationId" $op.Name "tags" $op.Tags)
+) }}
+
+```
+{{ upper $op.Method }} {{ hugoText $path }}
+```
+{{- with $op.Description }}
+
+{{ hugoText . }}
+{{- end }}
+{{- template "markdownSiteExternaldocs" $op }}
+{{- if or $op.SchemeOverrides $op.ExtraSchemeOverrides $op.Consumes $op.Produces }}
+{{ if or $op.SchemeOverrides $op.ExtraSchemeOverrides }}
+* Schemes: {{ range $op.SchemeOverrides }}`{{ . }}` {{ end }}{{ range $op.ExtraSchemeOverrides }}`{{ . }}` {{ end }}
+  {{- end }}
+  {{- with $op.Consumes }}
+* Request media types: {{ range $i, $media := . }}{{ if $i }}, {{ end }}`{{ hugoCell $media }}`{{ end }}
+  {{- end }}
+  {{- with $op.Produces }}
+* Response media types: {{ range $i, $media := . }}{{ if $i }}, {{ end }}`{{ hugoCell $media }}`{{ end }}
+  {{- end }}
+{{- end }}
+{{- with $op.Security }}
+
+## Authentication
+{{ template "markdownSiteSecurity" . }}
+{{- end }}
+{{- if $op.Params }}
+
+## Parameters
+
+{{ template "markdownSiteParameters" $op }}
+{{- end }}
+
+## Responses
+{{- range $op.Responses }}
+
+{{ template "markdownSiteResponse" (dict "Operation" $op.Name "Code" .Code "Response" .) }}
+{{- end }}
+{{- with $op.DefaultResponse }}
+
+{{ template "markdownSiteResponse" (dict "Operation" $op.Name "Code" "default" "Response" .) }}
+{{- end }}
+{{- template "markdownSiteInlined" $op.ExtraSchemas }}

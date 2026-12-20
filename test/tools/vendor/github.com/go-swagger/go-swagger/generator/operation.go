@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"maps"
 	"path/filepath"
 	"regexp"
@@ -129,7 +128,6 @@ func GenerateServerOperation(operationNames []string, opts *GenOpts) error {
 	}
 
 	limit := max(opts.Parallel, 1)
-	log.Printf("rendering %d operations (parallel: %d)", len(built), limit)
 
 	var genGroup errgroup.Group
 	genGroup.SetLimit(limit)
@@ -140,7 +138,7 @@ func GenerateServerOperation(operationNames []string, opts *GenOpts) error {
 		})
 	}
 
-	return genGroup.Wait()
+	return opts.summarize(genGroup.Wait())
 }
 
 type operationGenerator struct {
@@ -312,12 +310,36 @@ func (b *codeGenOpBuilder) MakeOperation() (GenOperation, error) {
 	produces := producesOrDefault(operation.Produces, swaggerSpec.Produces, b.DefaultProduces)
 	consumes := producesOrDefault(operation.Consumes, swaggerSpec.Consumes, b.DefaultConsumes)
 
+	allResponses := slices.Clone(splitResponses.responses) // all coded responses, successes included
+	if splitResponses.defaultResponse != nil {
+		allResponses = append(allResponses, *splitResponses.defaultResponse)
+	}
+	if undecodable := undecodableResponses(produces, allResponses...); len(undecodable) > 0 {
+		b.GenOpts.diagnostics.reportf(SeverityWarning, CodeUndecodableMedia, pointerTo("paths", b.Path, strings.ToLower(b.Method)),
+			`operation %q produces only %s, which cannot decode the object, array or map schema of response(s) %s. `+
+				`If the server sends JSON, add application/json to "produces"`,
+			b.Name, strings.Join(produces, ", "), strings.Join(undecodable, ", "),
+		)
+	}
+	if body := undecodableBody(consumes, splitParams.params...); body != "" {
+		b.GenOpts.diagnostics.reportf(SeverityWarning, CodeUndecodableMedia, pointerTo("paths", b.Path, strings.ToLower(b.Method)),
+			`operation %q consumes only %s, which cannot decode the object, array or map schema of body parameter %q. `+
+				`If the client sends JSON, add application/json to "consumes"`,
+			b.Name, strings.Join(consumes, ", "), body,
+		)
+	}
+
 	var importTarget string
 	if !b.GenOpts.skipImports {
 		importTarget, err = b.GenOpts.LanguageOpts.BaseImport(b.GenOpts.Target)
 		if err != nil {
 			return GenOperation{}, errTarget(b.GenOpts.Target, err)
 		}
+	}
+
+	securityDefinitions, err := b.makeSecuritySchemes(receiver)
+	if err != nil {
+		return GenOperation{}, err
 	}
 
 	return GenOperation{
@@ -357,14 +379,14 @@ func (b *codeGenOpBuilder) MakeOperation() (GenOperation, error) {
 		MultipartFormName:    splitParams.multipartFormName,
 		Authorized:           b.Authed,
 		Security:             b.makeSecurityRequirements(receiver), // resolved security requirements, for codegen
-		SecurityDefinitions:  b.makeSecuritySchemes(receiver),
+		SecurityDefinitions:  securityDefinitions,
 		SecurityRequirements: specs.SecurityRequirements(operation.Security), // raw security requirements, for doc
 		Principal:            b.Principal,
 		Responses:            splitResponses.responses,
 		DefaultResponse:      splitResponses.defaultResponse,
 		SuccessResponse:      splitResponses.successResponse,
 		SuccessResponses:     splitResponses.successResponses,
-		ExtraSchemas:         gatherExtraSchemas(b.ExtraSchemas),
+		ExtraSchemas:         gatherExtraSchemas(b.GenOpts.diagnostics, b.ExtraSchemas),
 		Schemes:              schemeOrDefault(schemes, b.DefaultScheme),
 		SchemeOverrides:      originalSchemes,      // raw operation schemes, for doc
 		ProducesMediaTypes:   produces,             // resolved produces, for codegen
@@ -426,7 +448,7 @@ func (b *codeGenOpBuilder) MakeResponse(receiver, name string, isSuccess bool, r
 
 	if resp.Schema != nil {
 		// resolve schema model
-		schema, ers := b.buildOperationSchema(fmt.Sprintf("%q", name), name+"Body", mangle(name+"Body"), receiver, "i", resp.Schema, resolver)
+		schema, ers := b.buildOperationSchema(fmt.Sprintf("%q", name), name+"Body", mangle(name+"Body"), receiver, "i", resp.Schema, resolver, true)
 		if ers != nil {
 			return GenResponse{}, ers
 		}
@@ -449,7 +471,7 @@ func (b *codeGenOpBuilder) MakeResponse(receiver, name string, isSuccess bool, r
 }
 
 func (b *codeGenOpBuilder) MakeHeader(receiver, name string, hdr spec.Header) (GenHeader, error) {
-	tpe := simpleResolvedType(hdr.Type, hdr.Format, hdr.Items, &hdr.CommonValidations)
+	tpe := simpleResolvedType(b.GenOpts.diagnostics, hdr.Type, hdr.Format, hdr.Items, &hdr.CommonValidations)
 
 	id := goident.ExtensionName(hdr.Extensions, name, b.GenOpts.LanguageOpts.Mangler)
 	res := GenHeader{
@@ -503,11 +525,12 @@ func itemVarName(mangler naming.Mangler, name string) string {
 
 func (b *codeGenOpBuilder) MakeHeaderItem(receiver, paramName, indexVar, path, valueExpression string, items, _ *spec.Items) (GenItems, error) {
 	var res GenItems
-	res.resolvedType = simpleResolvedType(items.Type, items.Format, items.Items, &items.CommonValidations)
+	res.resolvedType = simpleResolvedType(b.GenOpts.diagnostics, items.Type, items.Format, items.Items, &items.CommonValidations)
 	res.sharedValidations = sharedValidations{
 		Required:          false,
 		SchemaValidations: items.Validations(),
 	}
+	b.bindValidationConstants(&res.sharedValidations, b.parameterItemConstPrefix(paramName), res.GoType)
 	res.Name = paramName
 	res.Path = path
 	res.Location = "header"
@@ -549,12 +572,13 @@ func (b *codeGenOpBuilder) HasValidations(sh spec.CommonValidations, rt resolved
 
 func (b *codeGenOpBuilder) MakeParameterItem(receiver, paramName, indexVar, path, valueExpression, location string, resolver *typeResolver, items, _ *spec.Items) (GenItems, error) {
 	var res GenItems
-	res.resolvedType = simpleResolvedType(items.Type, items.Format, items.Items, &items.CommonValidations)
+	res.resolvedType = simpleResolvedType(b.GenOpts.diagnostics, items.Type, items.Format, items.Items, &items.CommonValidations)
 
 	res.sharedValidations = sharedValidations{
 		Required:          false,
 		SchemaValidations: items.Validations(),
 	}
+	b.bindValidationConstants(&res.sharedValidations, b.parameterItemConstPrefix(paramName), res.GoType)
 	res.Name = paramName
 	res.Path = path
 	res.Location = location
@@ -649,11 +673,12 @@ func (b *codeGenOpBuilder) MakeParameter(receiver string, resolver *typeResolver
 		}
 	} else {
 		// Process parameters declared in other inputs: path, query, header (SimpleSchema)
-		res.resolvedType = simpleResolvedType(param.Type, param.Format, param.Items, &param.CommonValidations)
+		res.resolvedType = simpleResolvedType(b.GenOpts.diagnostics, param.Type, param.Format, param.Items, &param.CommonValidations)
 		res.sharedValidations = sharedValidations{
 			Required:          param.Required,
 			SchemaValidations: param.Validations(),
 		}
+		b.bindValidationConstants(&res.sharedValidations, b.validationConstPrefix(b.Name, res.GoName), res.GoType)
 
 		res.ZeroValue = res.Zero()
 
@@ -668,7 +693,9 @@ func (b *codeGenOpBuilder) MakeParameter(receiver string, resolver *typeResolver
 			// Propagates HasValidations from child array
 			hasChildValidations = pi.HasValidations
 		}
-		res.IsNullable = !param.Required && !param.AllowEmptyValue
+		// An optional parameter is a pointer: nil when the request leaves it out. With allowEmptyValue,
+		// a non-nil pointer to "" tells a parameter sent empty from a missing one.
+		res.IsNullable = !param.Required
 		res.HasValidations, res.HasSliceValidations = b.HasValidations(param.CommonValidations, res.resolvedType)
 		res.HasValidations = res.HasValidations || hasChildValidations
 		res.IsEnumCI = b.GenOpts.AllowEnumCI || hasEnumCI(param.Extensions)
@@ -686,7 +713,7 @@ func (b *codeGenOpBuilder) MakeParameter(receiver string, resolver *typeResolver
 func (b *codeGenOpBuilder) MakeBodyParameter(res *GenParameter, resolver *typeResolver, sch *spec.Schema) error {
 	mangle := b.GenOpts.LanguageOpts.Mangler.GoName
 	// resolve schema model
-	schema, ers := b.buildOperationSchema(res.Path, b.Operation.ID+"ParamsBody", mangle(b.Operation.ID+" Body"), res.ReceiverName, res.IndexVar, sch, resolver)
+	schema, ers := b.buildOperationSchema(res.Path, b.Operation.ID+"ParamsBody", mangle(b.Operation.ID+" Body"), res.ReceiverName, res.IndexVar, sch, resolver, true)
 	if ers != nil {
 		return ers
 	}
@@ -711,8 +738,10 @@ func (b *codeGenOpBuilder) MakeBodyParameter(res *GenParameter, resolver *typeRe
 	schema.HasValidations = schema.HasValidations || items.HasValidations
 	res.resolvedType = schema.resolvedType
 
-	// simple and schema views share the same validations
+	// simple and schema views share the same validations.
+	// Body checks are rendered with the schema, which owns the constants.
 	res.sharedValidations = schema.sharedValidations
+	res.stripValidationConstants()
 	res.ZeroValue = schema.Zero()
 
 	return nil
@@ -723,7 +752,7 @@ func (b *codeGenOpBuilder) MakeBodyParameter(res *GenParameter, resolver *typeRe
 //
 // Constructed children assume simple structures: any complex object is assumed to be resolved by a model or extra schema definition.
 //
-//nolint:gocognit // TODO(fredbi): refactor
+//nolint:gocognit // maitainers: refactor
 func (b *codeGenOpBuilder) MakeBodyParameterItemsAndMaps(res *GenParameter, it *GenSchema) *GenItems {
 	mangler := b.GenOpts.LanguageOpts.Mangler
 	items := new(GenItems)
@@ -778,7 +807,7 @@ func (b *codeGenOpBuilder) MakeBodyParameterItemsAndMaps(res *GenParameter, it *
 				next.IsAliased = true
 				break
 			}
-			if next.IsInterface || next.IsStream || next.IsBase64 {
+			if next.IsInterface || next.IsStream || next.IsBase64 || next.IsBinary {
 				next.HasValidations = false
 			}
 			next.NeedsIndex = next.HasValidations || next.Converter != "" || (next.IsCustomFormatter && !next.SkipParse)
@@ -876,11 +905,13 @@ func (b *codeGenOpBuilder) paramMappings(params map[string]spec.Parameter) (map[
 	for id, p := range params {
 		// guard against possible validation failures and/or skipped issues
 		if _, found := idMapping[p.In]; !found {
-			log.Printf(`warning: parameter named %q has an invalid "in": %q. Skipped`, p.Name, p.In)
+			b.GenOpts.diagnostics.reportf(SeverityWarning, CodeInvalidParameter, pointerTo("paths", b.Path, strings.ToLower(b.Method)),
+				`parameter %q has an invalid "in": %q. Skipped`, p.Name, p.In)
 			continue
 		}
 		if p.Name == "" {
-			log.Printf(`warning: unnamed parameter (%+v). Skipped`, p)
+			b.GenOpts.diagnostics.reportf(SeverityWarning, CodeInvalidParameter, pointerTo("paths", b.Path, strings.ToLower(b.Method)),
+				`parameter in %q has no name. Skipped`, p.In)
 			continue
 		}
 
@@ -901,6 +932,10 @@ func (b *codeGenOpBuilder) paramMappings(params map[string]spec.Parameter) (map[
 				return nil, "", "", fmt.Errorf("%s %s, parameter %q: %w", b.Method, b.Path, prevParam.Name, err)
 			}
 
+			unique, _ := goident.ExtensionNameOrError(p.Extensions, p.Name, mangler) // checked: the extension is valid
+			b.reportParameterRenamed(p.Name, p.In, unique, goID, previous.in)
+			b.reportParameterRenamed(prevParam.Name, previous.in, idMapping[previous.in][prevParam.Name], prevGoID, p.In)
+
 			idMapping[p.In][p.Name] = goID
 			// rewrite the previously found one
 			idMapping[previous.in][p.Name] = prevGoID
@@ -917,8 +952,32 @@ func (b *codeGenOpBuilder) paramMappings(params map[string]spec.Parameter) (map[
 	// pick a deconflicted private name for timeout for this operation
 	timeoutName := rename(timeoutVarNamePreferences)(seenIDs, timeoutVarNamePreferences[0], 0)
 	ctxName := rename(contextVarNamePreferences)(seenIDs, contextVarNamePreferences[0], 0)
+	b.reportFieldRenamed(timeoutVarNamePreferences[0], timeoutName)
+	b.reportFieldRenamed(contextVarNamePreferences[0], ctxName)
 
 	return idMapping, timeoutName, ctxName, nil
+}
+
+// reportParameterRenamed reports the Go name given to parameter name in location in, to tell it from the parameter
+// with the same name in location other. The hint names the parameter only once, when its name changes.
+func (b *codeGenOpBuilder) reportParameterRenamed(name, in, before, after, other string) {
+	if after == before {
+		return
+	}
+
+	b.GenOpts.diagnostics.reportf(SeverityHint, CodeParameterRenamed, pointerTo("paths", b.Path, strings.ToLower(b.Method)),
+		"parameter %q in %s is named %s: a parameter in %s has the same name", name, in, after, other)
+}
+
+// reportFieldRenamed reports the name given to a field of the parameters struct, when a parameter takes the preferred
+// one.
+func (b *codeGenOpBuilder) reportFieldRenamed(preferred, name string) {
+	if name == preferred {
+		return
+	}
+
+	b.GenOpts.diagnostics.reportf(SeverityHint, CodeParameterRenamed, pointerTo("paths", b.Path, strings.ToLower(b.Method)),
+		"the %s field of the parameters is named %s: a parameter is named %s", preferred, name, preferred)
 }
 
 func (b *codeGenOpBuilder) setBodyParamValidation(p *GenParameter) {
@@ -937,7 +996,7 @@ func (b *codeGenOpBuilder) setBodyParamValidation(p *GenParameter) {
 	var hasSimpleBodyParams, hasSimpleBodyItems, hasSimpleBodyMap, hasModelBodyParams, hasModelBodyItems, hasModelBodyMap bool
 	s := p.Schema
 	if s != nil {
-		doNot := s.IsInterface || s.IsStream || s.IsBase64
+		doNot := s.IsInterface || s.IsStream || s.IsBase64 || s.IsBinary
 		// composition of primitive fields must be properly identified: hack this through
 		_, isPrimitive := primitives[s.GoType]
 		_, isFormatter := customFormatters[s.GoType]
@@ -948,7 +1007,7 @@ func (b *codeGenOpBuilder) setBodyParamValidation(p *GenParameter) {
 
 		if s.IsArray && s.Items != nil {
 			it := s.Items
-			doNot = it.IsInterface || it.IsStream || it.IsBase64
+			doNot = it.IsInterface || it.IsStream || it.IsBase64 || it.IsBinary
 			hasSimpleBodyItems = !it.IsComplexObject && !it.IsAliased && !doNot
 			hasModelBodyItems = (it.IsComplexObject || it.IsAliased) && !doNot
 		}
@@ -968,7 +1027,7 @@ func (b *codeGenOpBuilder) setBodyParamValidation(p *GenParameter) {
 }
 
 // makeSecuritySchemes produces a sorted list of security schemes for this operation.
-func (b *codeGenOpBuilder) makeSecuritySchemes(receiver string) GenSecuritySchemes {
+func (b *codeGenOpBuilder) makeSecuritySchemes(receiver string) (GenSecuritySchemes, error) {
 	return gatherSecuritySchemes(b.SecurityDefinitions, b.Name, b.Principal, receiver, pkgnames.PrincipalIsNullable(b.GenOpts.Principal, b.GenOpts.PrincipalCustomIface))
 }
 
@@ -1086,7 +1145,9 @@ func (b *codeGenOpBuilder) liftExtraSchemas(resolver, rslv *typeResolver, bs *sp
 // available from models or must be generated alongside the schema in the operations package.
 //
 // Duplicate extra schemas are pruned later on, when operations grouping in packages (e.g. from tags) takes place.
-func (b *codeGenOpBuilder) buildOperationSchema(schemaPath, containerName, schemaName, receiverName, indexVar string, sch *spec.Schema, resolver *typeResolver) (GenSchema, error) {
+//
+// With streamable set (a body parameter or a response), a binary string schema resolves as a stream: see [isBinaryStream].
+func (b *codeGenOpBuilder) buildOperationSchema(schemaPath, containerName, schemaName, receiverName, indexVar string, sch *spec.Schema, resolver *typeResolver, streamable bool) (GenSchema, error) {
 	var schema GenSchema
 
 	if sch == nil {
@@ -1094,6 +1155,7 @@ func (b *codeGenOpBuilder) buildOperationSchema(schemaPath, containerName, schem
 	}
 	shallowClonedResolver := *resolver
 	shallowClonedResolver.ModelsFullPkg = b.DefaultImports[b.ModelsPackage]
+	shallowClonedResolver.streamBinary = streamable && isBinaryStream(resolver.Doc.Spec(), sch)
 	rslv := &shallowClonedResolver
 
 	pascalize, ok := b.GenOpts.funcMap["pascalize"].(func(string) string)
@@ -1107,6 +1169,7 @@ func (b *codeGenOpBuilder) buildOperationSchema(schemaPath, containerName, schem
 	}
 
 	sc := schemaGenContext{
+		diagnostics:                b.GenOpts.diagnostics,
 		Path:                       schemaPath,
 		Name:                       containerName,
 		Receiver:                   receiverName,
@@ -1118,6 +1181,7 @@ func (b *codeGenOpBuilder) buildOperationSchema(schemaPath, containerName, schem
 		Named:                      false,
 		IncludeModel:               true,
 		IncludeValidator:           b.GenOpts.IncludeValidator,
+		ValidationConstants:        b.GenOpts.ValidationConstants,
 		StrictAdditionalProperties: b.GenOpts.StrictAdditionalProperties,
 		ExtraSchemas:               make(map[string]GenSchema),
 		StructTags:                 b.GenOpts.StructTags,
@@ -1164,7 +1228,7 @@ func (b *codeGenOpBuilder) buildOperationSchema(schemaPath, containerName, schem
 	}
 
 	// a generated name for anonymous schema
-	// TODO: support x-go-name
+	// maintainers: should also support x-go-name
 	hasProperties := len(schema.Properties) > 0
 	isAllOf := len(schema.AllOf) > 0
 	isInterface := schema.IsInterface
@@ -1226,7 +1290,7 @@ func (b *codeGenOpBuilder) analyzeTags() (string, []string, bool) {
 		// override generation with: x-go-operation-tag
 		tag, hasTagOverride = b.Operation.Extensions.GetString(extensions.GoOperationTag)
 		if !hasTagOverride {
-			// TODO(fred): this part should be delegated to some new TagsFor(operation) in go-openapi/analysis
+			// maintainers: this part should be delegated to some new TagsFor(operation) in go-openapi/analysis
 			tag = intersected[0]
 			gtags := b.Doc.Spec().Tags
 			for _, gtag := range gtags {
@@ -1326,6 +1390,7 @@ func (f *paramFlags) handleParameters(params map[string]spec.Parameter) error {
 	if f.hasStreamingForm {
 		f.serverParams = filterServerParameters(f.params)
 		f.multipartFormName = deconflictMultipartFormName(f.serverParams)
+		f.builder.reportFieldRenamed(multipartFormNamePreferences[0], f.multipartFormName)
 	} else {
 		f.serverParams = f.params
 	}
@@ -1335,6 +1400,11 @@ func (f *paramFlags) handleParameters(params map[string]spec.Parameter) error {
 
 // handleParameter builds the parameter and categorizes it.
 func (f *paramFlags) handleParameter(p spec.Parameter) error {
+	p, err := applyGoFile(f.builder.GenOpts.diagnostics, p, f.builder.Method, f.builder.Path)
+	if err != nil {
+		return err
+	}
+
 	cp, err := f.builder.MakeParameter(f.receiver, f.resolver, p, f.paramMappings)
 	if err != nil {
 		return err
@@ -1525,4 +1595,78 @@ func (f *responseFlags) handleResponse(v respSort) error {
 	f.responses = append(f.responses, gr)
 
 	return nil
+}
+
+func (b *codeGenOpBuilder) validationConstPrefix(parts ...string) string {
+	if b.GenOpts == nil || b.GenOpts.LanguageOpts == nil || b.GenOpts.LanguageOpts.Mangler == nil {
+		return ""
+	}
+
+	mangler := b.GenOpts.LanguageOpts.Mangler
+	words := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			continue
+		}
+		words = append(words, mangler.HumanName(part))
+	}
+
+	return strings.Join(words, " ")
+}
+
+// parameterItemConstPrefix names constants for array items of a parameter.
+// paramName is "<param> i", and each nested level appends another "i".
+func (b *codeGenOpBuilder) parameterItemConstPrefix(paramName string) string {
+	fields := strings.Fields(paramName)
+	depth := 0
+	for len(fields) > 1 && strings.Trim(fields[len(fields)-1], "i") == "" {
+		depth++
+		fields = fields[:len(fields)-1]
+	}
+	parts := append([]string{b.Name}, fields...)
+	for range depth {
+		parts = append(parts, "item")
+	}
+
+	return b.validationConstPrefix(parts...)
+}
+
+func (b *codeGenOpBuilder) bindValidationConstants(validations *sharedValidations, prefix, goType string) {
+	if b.GenOpts == nil || !b.GenOpts.ValidationConstants {
+		return
+	}
+	mangler := b.GenOpts.LanguageOpts.Mangler
+	validations.applyValidationConstants(func(kind string) string {
+		return unexportedConstant(mangler, prefix, kind)
+	}, goType)
+}
+
+// isBinaryStream reports whether sch is a "type": "string", "format": "binary" schema, inline or through local $ref's,
+// with no x-go-type on the way.
+//
+// At the top of a body parameter or a response, such a schema is a stream (io.ReadCloser, or io.Writer for a client
+// response). Anywhere else, "format": "binary" is strfmt.Binary. An x-go-type cancels the stream: the type it gives
+// is used as is.
+func isBinaryStream(root *spec.Swagger, sch *spec.Schema) bool {
+	const maxDepth = 32 // guard against a cyclic $ref chain
+
+	for range maxDepth {
+		if sch == nil {
+			return false
+		}
+		if _, hasExtType := sch.Extensions[extensions.GoType]; hasExtType {
+			return false
+		}
+		if sch.Ref.String() == "" {
+			return sch.Type.Contains(str) && len(sch.Type) == 1 && sch.Format == binary
+		}
+
+		next, err := spec.ResolveRef(root, &sch.Ref)
+		if err != nil {
+			return false
+		}
+		sch = next
+	}
+
+	return false
 }

@@ -1,0 +1,9 @@
+*.out
+*.pprof
+.idea/
+.mcp.json
+.worktrees
+bin/
+go.work
+go.work.sum
+analysis.test

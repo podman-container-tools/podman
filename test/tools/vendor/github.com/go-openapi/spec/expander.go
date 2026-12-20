@@ -536,8 +536,6 @@ func expandSchemaRef(target Schema, parentRefs []string, resolver *schemaLoader,
 		// this means there is a cycle in the recursion tree: return the Ref
 		// - circular refs cannot be expanded. We leave them as ref.
 		// - denormalization means that a new local file ref is set relative to the original basePath
-		debugLog("short circuit circular ref: basePath: %s, normalizedPath: %s, normalized ref: %s",
-			basePath, normalizedBasePath, normalizedRef.String())
 		if !resolver.options.AbsoluteCircularRef {
 			target.Ref = denormalizeRef(normalizedRef, resolver.context.basePath, resolver.context.rootID)
 		} else {

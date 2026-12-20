@@ -30,11 +30,10 @@ github.com/felixge/httpsnoop
 ## explicit; go 1.23
 github.com/fsnotify/fsnotify
 github.com/fsnotify/fsnotify/internal
-# github.com/go-openapi/analysis v1.0.2
+# github.com/go-openapi/analysis v1.0.4
 ## explicit; go 1.26.0
 github.com/go-openapi/analysis
 github.com/go-openapi/analysis/diff
-github.com/go-openapi/analysis/internal/debug
 github.com/go-openapi/analysis/internal/flatten/normalize
 github.com/go-openapi/analysis/internal/flatten/operations
 github.com/go-openapi/analysis/internal/flatten/replace
@@ -61,7 +60,7 @@ github.com/go-openapi/codegen/mangling
 github.com/go-openapi/codegen/mangling/internal/tokens
 github.com/go-openapi/codegen/mangling/numbers
 github.com/go-openapi/codegen/mangling/runewords
-# github.com/go-openapi/codescan v0.36.9
+# github.com/go-openapi/codescan v0.36.10
 ## explicit; go 1.26.0
 github.com/go-openapi/codescan
 github.com/go-openapi/codescan/internal/builders/common
@@ -74,6 +73,7 @@ github.com/go-openapi/codescan/internal/builders/responses
 github.com/go-openapi/codescan/internal/builders/routes
 github.com/go-openapi/codescan/internal/builders/schema
 github.com/go-openapi/codescan/internal/builders/spec
+github.com/go-openapi/codescan/internal/builders/tagrules
 github.com/go-openapi/codescan/internal/builders/validations
 github.com/go-openapi/codescan/internal/ifaces
 github.com/go-openapi/codescan/internal/packages
@@ -83,6 +83,7 @@ github.com/go-openapi/codescan/internal/parsers
 github.com/go-openapi/codescan/internal/parsers/grammar
 github.com/go-openapi/codescan/internal/parsers/routebody
 github.com/go-openapi/codescan/internal/parsers/security
+github.com/go-openapi/codescan/internal/parsers/validatetag
 github.com/go-openapi/codescan/internal/parsers/yaml
 github.com/go-openapi/codescan/internal/scanner
 github.com/go-openapi/codescan/internal/scanner/classify
@@ -103,8 +104,9 @@ github.com/go-openapi/core/json/types
 # github.com/go-openapi/errors v0.22.9
 ## explicit; go 1.26.0
 github.com/go-openapi/errors
-# github.com/go-openapi/go-yaml v0.0.4
+# github.com/go-openapi/go-yaml v0.0.7
 ## explicit; go 1.26.0
+github.com/go-openapi/go-yaml
 github.com/go-openapi/go-yaml/ast
 github.com/go-openapi/go-yaml/codec
 github.com/go-openapi/go-yaml/codec/internal/astutils
@@ -113,6 +115,7 @@ github.com/go-openapi/go-yaml/codec/internal/structfields
 github.com/go-openapi/go-yaml/errors
 github.com/go-openapi/go-yaml/internal/excerpt
 github.com/go-openapi/go-yaml/internal/format
+github.com/go-openapi/go-yaml/internal/limits
 github.com/go-openapi/go-yaml/internal/nocopy
 github.com/go-openapi/go-yaml/internal/parserpool
 github.com/go-openapi/go-yaml/internal/probe
@@ -134,70 +137,73 @@ github.com/go-openapi/inflect
 ## explicit; go 1.26.0
 github.com/go-openapi/jsonpointer
 github.com/go-openapi/jsonpointer/jsonname
-# github.com/go-openapi/jsonreference v1.0.3
+# github.com/go-openapi/jsonreference v1.0.4
 ## explicit; go 1.26.0
 github.com/go-openapi/jsonreference
 github.com/go-openapi/jsonreference/internal
-# github.com/go-openapi/loads v0.25.5
+# github.com/go-openapi/loads v0.26.1
 ## explicit; go 1.26.0
 github.com/go-openapi/loads
-# github.com/go-openapi/runtime v0.33.6
+# github.com/go-openapi/runtime v0.34.1
 ## explicit; go 1.26.0
 github.com/go-openapi/runtime
-# github.com/go-openapi/runtime/server-middleware v0.33.5
+# github.com/go-openapi/runtime/server-middleware v0.34.1
 ## explicit; go 1.26.0
 github.com/go-openapi/runtime/server-middleware/docui
-# github.com/go-openapi/spec v1.0.2
+# github.com/go-openapi/spec v1.0.4
 ## explicit; go 1.26.0
 github.com/go-openapi/spec
-# github.com/go-openapi/strfmt v0.27.5
+# github.com/go-openapi/strfmt v0.28.1
 ## explicit; go 1.26.0
 github.com/go-openapi/strfmt
 github.com/go-openapi/strfmt/internal/bsonlite
 github.com/go-openapi/strfmt/internal/countries
-# github.com/go-openapi/swag/conv v0.29.3
+# github.com/go-openapi/swag/conv v0.30.1
 ## explicit; go 1.26.0
 github.com/go-openapi/swag/conv
-# github.com/go-openapi/swag/fileutils v0.29.3
+# github.com/go-openapi/swag/fileutils v0.30.1
 ## explicit; go 1.26.0
 github.com/go-openapi/swag/fileutils
-# github.com/go-openapi/swag/jsonutils v0.29.3
+# github.com/go-openapi/swag/jsonutils v0.30.1
 ## explicit; go 1.26.0
 github.com/go-openapi/swag/jsonutils
 github.com/go-openapi/swag/jsonutils/adapters
 github.com/go-openapi/swag/jsonutils/adapters/ifaces
 github.com/go-openapi/swag/jsonutils/adapters/stdlib/json
-# github.com/go-openapi/swag/loading v0.29.3
+# github.com/go-openapi/swag/loading v0.30.1
 ## explicit; go 1.26.0
 github.com/go-openapi/swag/loading
-# github.com/go-openapi/swag/mangling v0.29.3
+# github.com/go-openapi/swag/mangling v0.30.1
 ## explicit; go 1.26.0
 github.com/go-openapi/swag/mangling
-# github.com/go-openapi/swag/netutils v0.29.3
+# github.com/go-openapi/swag/netutils v0.30.1
 ## explicit; go 1.26.0
 github.com/go-openapi/swag/netutils
-# github.com/go-openapi/swag/pools v0.29.3
+# github.com/go-openapi/swag/pools v0.30.1
 ## explicit; go 1.26.0
 github.com/go-openapi/swag/pools
 github.com/go-openapi/swag/pools/shared
-# github.com/go-openapi/swag/stringutils v0.29.3
+# github.com/go-openapi/swag/stringutils v0.30.1
 ## explicit; go 1.26.0
 github.com/go-openapi/swag/stringutils
-# github.com/go-openapi/swag/typeutils v0.29.3
+# github.com/go-openapi/swag/typeutils v0.30.1
 ## explicit; go 1.26.0
 github.com/go-openapi/swag/typeutils
-# github.com/go-openapi/swag/yamlutils v0.29.3
+# github.com/go-openapi/swag/yamlutils v0.30.1
 ## explicit; go 1.26.0
 github.com/go-openapi/swag/yamlutils
-# github.com/go-openapi/validate v1.0.4
+github.com/go-openapi/swag/yamlutils/internal/legacy
+# github.com/go-openapi/validate v1.0.6
 ## explicit; go 1.26.0
 github.com/go-openapi/validate
-# github.com/go-swagger/go-swagger v0.37.0
+# github.com/go-swagger/go-swagger v0.38.0
 ## explicit; go 1.26.0
 github.com/go-swagger/go-swagger/cmd/swagger
 github.com/go-swagger/go-swagger/cmd/swagger/commands
 github.com/go-swagger/go-swagger/cmd/swagger/commands/generate
 github.com/go-swagger/go-swagger/cmd/swagger/commands/initcmd
+github.com/go-swagger/go-swagger/cmd/swagger/internal/diag
+github.com/go-swagger/go-swagger/cmd/swagger/internal/yamlflags
 github.com/go-swagger/go-swagger/generator
 github.com/go-swagger/go-swagger/generator/internal/extensions
 github.com/go-swagger/go-swagger/generator/internal/funcmaps
@@ -219,7 +225,7 @@ github.com/google/uuid
 # github.com/gorilla/handlers v1.5.2
 ## explicit; go 1.20
 github.com/gorilla/handlers
-# github.com/huandu/xstrings v1.6.8
+# github.com/huandu/xstrings v1.6.11
 ## explicit; go 1.12
 github.com/huandu/xstrings
 # github.com/jessevdk/go-flags v1.6.1
@@ -294,29 +300,29 @@ github.com/toqueteos/webbrowser
 # go.yaml.in/yaml/v3 v3.0.6
 ## explicit; go 1.16
 go.yaml.in/yaml/v3
-# golang.org/x/crypto v0.60.0
+# golang.org/x/crypto v0.61.0
 ## explicit; go 1.26.0
 golang.org/x/crypto/bcrypt
 golang.org/x/crypto/blowfish
 golang.org/x/crypto/pbkdf2
 golang.org/x/crypto/scrypt
-# golang.org/x/mod v0.43.0
+# golang.org/x/mod v0.44.0
 ## explicit; go 1.26.0
 golang.org/x/mod/internal/lazyregexp
 golang.org/x/mod/modfile
 golang.org/x/mod/module
 golang.org/x/mod/semver
-# golang.org/x/net v0.64.0
+# golang.org/x/net v0.65.0
 ## explicit; go 1.26.0
 golang.org/x/net/idna
 # golang.org/x/sync v0.25.0
 ## explicit; go 1.26.0
 golang.org/x/sync/errgroup
-# golang.org/x/sys v0.50.0
+# golang.org/x/sys v0.51.0
 ## explicit; go 1.26.0
 golang.org/x/sys/unix
 golang.org/x/sys/windows
-# golang.org/x/text v0.44.0
+# golang.org/x/text v0.45.0
 ## explicit; go 1.26.0
 golang.org/x/text/cases
 golang.org/x/text/currency
@@ -338,24 +344,25 @@ golang.org/x/text/secure/bidirule
 golang.org/x/text/transform
 golang.org/x/text/unicode/bidi
 golang.org/x/text/unicode/norm
-# golang.org/x/tools v0.53.0
+# golang.org/x/tools v0.54.0
 ## explicit; go 1.26.0
 golang.org/x/tools/go/ast/astutil
 golang.org/x/tools/go/ast/edge
 golang.org/x/tools/go/ast/inspector
 golang.org/x/tools/go/gcexportdata
 golang.org/x/tools/go/packages
-golang.org/x/tools/go/types/objectpath
 golang.org/x/tools/internal/event
 golang.org/x/tools/internal/event/core
 golang.org/x/tools/internal/event/keys
 golang.org/x/tools/internal/event/label
-golang.org/x/tools/internal/gcimporter
+golang.org/x/tools/internal/exportdata
 golang.org/x/tools/internal/gocommand
+golang.org/x/tools/internal/moreiters
 golang.org/x/tools/internal/moremaps
 golang.org/x/tools/internal/packagesinternal
 golang.org/x/tools/internal/pkgbits
 golang.org/x/tools/internal/stdlib
+golang.org/x/tools/internal/typeparams
 golang.org/x/tools/internal/typesinternal
 golang.org/x/tools/internal/versions
 # mvdan.cc/gofumpt v0.12.0

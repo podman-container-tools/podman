@@ -7,12 +7,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"maps"
+	"slices"
 
 	"github.com/go-openapi/analysis"
 	"github.com/go-openapi/spec"
 	"github.com/go-openapi/swag/jsonutils"
-	"github.com/go-openapi/swag/yamlutils"
+	"github.com/go-openapi/swag/loading"
 )
 
 // Document represents a swagger spec document.
@@ -99,6 +101,9 @@ func Spec(path string, opts ...LoaderOption) (*Document, error) {
 }
 
 // Analyzed creates a new analyzed spec document for a root [json.RawMessage].
+//
+// The data may also hold a YAML document, which Analyzed converts to JSON.
+// Use [WithLoadingOptions] with [github.com/go-openapi/swag/loading.WithYAMLOptions] to change how it is read.
 func Analyzed(data json.RawMessage, version string, options ...LoaderOption) (*Document, error) {
 	if version == "" {
 		version = "2.0"
@@ -107,7 +112,9 @@ func Analyzed(data json.RawMessage, version string, options ...LoaderOption) (*D
 		return nil, fmt.Errorf("%w: spec version %q is not supported", ErrLoads, version)
 	}
 
-	raw, err := trimData(data) // trim blanks, then convert yaml docs into json
+	ldr := loaderFromOptions(options)
+
+	raw, err := toJSON(data, ldr.loadingOptions)
 	if err != nil {
 		return nil, err
 	}
@@ -128,13 +135,32 @@ func Analyzed(data json.RawMessage, version string, options ...LoaderOption) (*D
 		spec:       swspec,
 		raw:        raw,
 		origSpec:   origsqspec,
-		pathLoader: loaderFromOptions(options),
+		pathLoader: ldr,
 	}
 
 	return d, nil
 }
 
-func trimData(in json.RawMessage) (json.RawMessage, error) {
+// rawDocument is a file system that serves one document in memory, under any name.
+//
+// The YAML options are private to the loading package. Loading the document through [loading.YAMLDoc] applies them.
+type rawDocument []byte
+
+// Open always fails: the loading package only calls ReadFile.
+func (d rawDocument) Open(string) (fs.File, error) {
+	return nil, fs.ErrNotExist
+}
+
+// ReadFile returns the document.
+func (d rawDocument) ReadFile(string) ([]byte, error) {
+	return d, nil
+}
+
+// toJSON returns a JSON document without the blanks around it, and converts any other document from YAML.
+//
+// The YAML parser receives the document untouched: leading blanks count in its indentation and in the positions
+// that errors give. The parser also skips a byte order mark, so a JSON document that starts with one is read as YAML.
+func toJSON(in json.RawMessage, opts []loading.Option) (json.RawMessage, error) {
 	trimmed := bytes.TrimSpace(in)
 	if len(trimmed) == 0 {
 		return in, nil
@@ -144,13 +170,7 @@ func trimData(in json.RawMessage) (json.RawMessage, error) {
 		return trimmed, nil
 	}
 
-	// assume yaml doc: convert it to json
-	yml, err := yamlutils.BytesToYAMLDoc(trimmed)
-	if err != nil {
-		return nil, fmt.Errorf("analyzed: %w", errLoads(err))
-	}
-
-	d, err := yamlutils.YAMLToJSON(yml)
+	d, err := loading.YAMLDoc("document.yaml", append(slices.Clone(opts), loading.WithFS(rawDocument(in)))...)
 	if err != nil {
 		return nil, fmt.Errorf("analyzed: %w", errLoads(err))
 	}

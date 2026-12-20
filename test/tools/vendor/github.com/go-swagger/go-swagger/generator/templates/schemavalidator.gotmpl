@@ -24,17 +24,17 @@
   }
   {{- end }}
   {{ if .MinLength }}
-    if err := validate.MinLength({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ .ToString }}, {{.MinLength }}); err != nil {
+    if err := validate.MinLength({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ .ToString }}, {{ if .MinLengthConst }}{{ .MinLengthConst }}{{ else }}{{ .MinLength }}{{ end }}); err != nil {
     return err
   }
   {{- end }}
   {{ if .MaxLength }}
-  if err := validate.MaxLength({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ .ToString }}, {{.MaxLength }}); err != nil {
+  if err := validate.MaxLength({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ .ToString }}, {{ if .MaxLengthConst }}{{ .MaxLengthConst }}{{ else }}{{ .MaxLength }}{{ end }}); err != nil {
     return err
   }
   {{ end }}
   {{ if .Pattern }}
-  if err := validate.Pattern({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ .ToString }}, `{{ escapeBackticks .Pattern }}`); err != nil {
+  if err := validate.Pattern({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ .ToString }}, {{ if .PatternConst }}{{ .PatternConst }}{{ else }}`{{ escapeBackticks .Pattern }}`{{ end }}); err != nil {
     return err
   }
   {{- end }}
@@ -53,7 +53,7 @@
     return err
   }
   {{- end }}
-  {{ if and .IsCustomFormatter (not .IsStream) (not .IsBase64) }}
+  {{ if and .IsCustomFormatter (not .IsStream) (not .IsBase64) (not .IsBinary) }}
     {{ template "validationCustomformat" . }}
   {{- end }}
 {{ end }}
@@ -106,12 +106,12 @@
     {{ .IndexVar }}{{ .GoName }}Size := int64(len({{.ValueExpression }}))
   {{ end }}
   {{ if .MinItems }}
-    if err := validate.MinItems({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ .IndexVar }}{{ .GoName }}Size, {{.MinItems }}); err != nil {
+    if err := validate.MinItems({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ .IndexVar }}{{ .GoName }}Size, {{ if .MinItemsConst }}{{ .MinItemsConst }}{{ else }}{{ .MinItems }}{{ end }}); err != nil {
       return err
     }
   {{ end }}
   {{ if .MaxItems }}
-    if err := validate.MaxItems({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ .IndexVar }}{{ .GoName }}Size, {{.MaxItems }}); err != nil {
+    if err := validate.MaxItems({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ .IndexVar }}{{ .GoName }}Size, {{ if .MaxItemsConst }}{{ .MaxItemsConst }}{{ else }}{{ .MaxItems }}{{ end }}); err != nil {
       return err
     }
   {{ end }}
@@ -228,7 +228,7 @@
             {{ template "primitivefieldcontextvalidator" . }}
           {{ end }}
         {{- else if and .IsCustomFormatter (or .HasValidations .Required) }}{{/* custom format not captured as primitive */}}
-          {{- if and (not .IsStream) (not .IsBase64) }}{{/* TODO: IsStream and CustomFormattershould be mutually exclusive in type resolver */}}
+          {{- if and (not .IsStream) (not .IsBase64) (not .IsBinary) }}{{/* TODO: IsStream and CustomFormattershould be mutually exclusive in type resolver */}}
       // TODO: context validating custom formatter items should go here, if you see this raise an issue
       // at https://github.com/go-swagger/go-swagger/issues
             {{/*
@@ -328,9 +328,15 @@
         continue
       }
         {{- else if and (.Required) (not .IsArray) }}{{/* Required slice is processed below */}}
+          {{- if .IsInterface }}{{/* validate.Required would reject zero values such as "", 0 or false: only reject null */}}
+      if {{ $validatedValues }}[{{ $keyVar }}] == nil {
+        return errors.Required({{ .ErrPath }}, {{ printf "%q" .Location }}, nil)
+      }
+          {{- else }}
       if err := validate.Required({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ $validatedValues }}[{{ $keyVar }}]); err != nil {
         return err
       }
+          {{- end }}
         {{- end }}
         {{- if and  .IsPrimitive (not .SkipExternalValidation ) }}
           {{- if .IsAliased }}
@@ -378,7 +384,7 @@
         return err
       }
           {{- end }}
-          {{- if and (not .IsStream) (not .IsBase64) (not .SkipExternalValidation) }}{{/* TODO: IsStream and CustomFormattershould be mutually exclusive in type resolver */}}
+          {{- if and (not .IsStream) (not .IsBase64) (not .IsBinary) (not .SkipExternalValidation) }}{{/* TODO: IsStream and CustomFormattershould be mutually exclusive in type resolver */}}
             {{ template "validationCustomformat" . }}
           {{- end }}
         {{- else if .IsArray }}
@@ -543,7 +549,7 @@
 
     // short circuits minProperties > 0
     if {{ .ReceiverName }} == nil {
-      return errors.TooFewProperties({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ .MinProperties }})
+      return errors.TooFewProperties({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ if .MinPropertiesConst }}{{ .MinPropertiesConst }}{{ else }}{{ .MinProperties }}{{ end }})
     }
         {{- end }}
       {{- end }}
@@ -562,14 +568,14 @@
     {{- end }}
     {{ if .MinProperties }}
     // minProperties: {{ .MinProperties }}
-    if nprops < {{ .MinProperties }} {
-      return errors.TooFewProperties({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ .MinProperties }})
+    if nprops < {{ if .MinPropertiesConst }}{{ .MinPropertiesConst }}{{ else }}{{ .MinProperties }}{{ end }} {
+      return errors.TooFewProperties({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ if .MinPropertiesConst }}{{ .MinPropertiesConst }}{{ else }}{{ .MinProperties }}{{ end }})
     }
     {{- end }}
     {{ if .MaxProperties }}
     // maxProperties: {{ .MaxProperties }}
-    if nprops > {{ .MaxProperties }} {
-      return errors.TooManyProperties({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ .MaxProperties }})
+    if nprops > {{ if .MaxPropertiesConst }}{{ .MaxPropertiesConst }}{{ else }}{{ .MaxProperties }}{{ end }} {
+      return errors.TooManyProperties({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ if .MaxPropertiesConst }}{{ .MaxPropertiesConst }}{{ else }}{{ .MaxProperties }}{{ end }})
     }
     {{- end }}
   {{- end }}
@@ -656,7 +662,7 @@
     return err
   }
     {{- end }}
-    {{- if and (not .IsStream) (not .IsBase64) }}
+    {{- if and (not .IsStream) (not .IsBase64) (not .IsBinary) }}
   // TODO: context validating properties with custom formatter should go here, if you see this raise an issue
   // at https://github.com/go-swagger/go-swagger/issues
     {{/*{{ template "validationCustomformat" . }}*/}}
@@ -689,7 +695,7 @@
     return err
   }
     {{- end }}
-    {{- if and (not .IsStream) (not .IsBase64) }}
+    {{- if and (not .IsStream) (not .IsBase64) (not .IsBinary) }}
       {{ template "validationCustomformat" . }}
     {{- end }}
    {{- else if .IsArray }}
@@ -727,7 +733,7 @@
   {{- if .IsPrimitive }}
     {{ template "primitivefieldcontextvalidator" . }}
   {{- else if and .IsCustomFormatter (or .HasValidations .Required) }}{{/* custom format not captured as primitive */}}
-    {{- if and (not .IsStream) (not .IsBase64) }}
+    {{- if and (not .IsStream) (not .IsBase64) (not .IsBinary) }}
       // TODO: context validating properties with custom formatter should go here, if you see this raise an issue
       // at https://github.com/go-swagger/go-swagger/issues
       {{/*
@@ -751,7 +757,7 @@
     return err
   }
     {{- end }}
-    {{- if and (not .IsStream) (not .IsBase64) }}
+    {{- if and (not .IsStream) (not .IsBase64) (not .IsBinary) }}
       {{ template "validationCustomformat" . }}
     {{- end }}
   {{- else if .IsArray }}
@@ -836,7 +842,7 @@ func ({{.ReceiverName }} *{{ if $.Discriminates }}{{ camelize $.Name }}{{ else i
 
 {{define "schemavalidator" }}
   {{ if .Enum }}
-    {{ if (eq .SwaggerType "string") }}
+    {{ if and (eq .SwaggerType "string") (or (not .IsCustomFormatter) (stringContains .Zero "(\"")) }}
       {{ $gotype := .GoType }}
 const (
       {{ range .Enum }}
@@ -869,8 +875,8 @@ func ({{ .ReceiverName }} {{ if not .IsPrimitive }}*{{ end }}{{ if .IsExported }
 }
   {{ end }}
   {{ if .ItemsEnum }}
-    {{ if (eq .Items.SwaggerType "string") }}
-      {{ $gotype := .Items.GoType }}
+    {{ if (eq .ItemsEnumSchema.SwaggerType "string") }}
+      {{ $gotype := .ItemsEnumSchema.GoType }}
       {{ $modelname := .GoName }}
 const (
       {{ range .ItemsEnum }}
@@ -883,7 +889,7 @@ const (
 var {{ camelize .Name }}ItemsEnum []any
 
 func init() {
-  var res []{{ template "dereffedSchemaType" .Items }}
+  var res []{{ template "dereffedSchemaType" .ItemsEnumSchema }}
   if err := json.Unmarshal([]byte(`{{ escapeBackticks (json .ItemsEnum) }}`), &res); err != nil {
     panic(err)
   }
@@ -892,7 +898,7 @@ func init() {
   }
 }
 
-func ({{ .ReceiverName }} *{{ if $.IsExported }}{{ $.GoName }}{{ else }}{{  $.Name }}{{ end }}) validate{{ .GoName }}ItemsEnum(path, location string, value {{ if or .IsTuple .IsComplexObject .IsAdditionalProperties }}*{{ end }}{{ template "dereffedSchemaType" .Items }}) error {
+func ({{ .ReceiverName }} *{{ if $.IsExported }}{{ $.GoName }}{{ else }}{{  $.Name }}{{ end }}) validate{{ .GoName }}ItemsEnum(path, location string, value {{ if or .IsTuple .IsComplexObject .IsAdditionalProperties }}*{{ end }}{{ template "dereffedSchemaType" .ItemsEnumSchema }}) error {
   if err := validate.EnumCase(path, location, value, {{ camelize .Name }}ItemsEnum, {{ if .IsEnumCI }}false{{ else }}true{{ end }}); err != nil {
     return err
   }
@@ -1021,8 +1027,8 @@ func ({{ .ReceiverName }} *{{ if $.Discriminates }}{{ camelize $.Name }}{{ else 
 }
       {{ end }}
       {{ if .ItemsEnum }}
-        {{ if (eq .Items.SwaggerType "string") }}
-          {{ $gotype := .Items.GoType }}
+        {{ if (eq .ItemsEnumSchema.SwaggerType "string") }}
+          {{ $gotype := .ItemsEnumSchema.GoType }}
           {{ $propname := .GoName }}
 const (
           {{ range .ItemsEnum }}
@@ -1034,7 +1040,7 @@ const (
         {{ end }}
 var {{ camelize $.Name }}{{ .GoName }}ItemsEnum []any
 func init() {
-  var res []{{ template "dereffedSchemaType" .Items }}
+  var res []{{ template "dereffedSchemaType" .ItemsEnumSchema }}
   if err := json.Unmarshal([]byte(`{{ escapeBackticks (json .ItemsEnum) }}`), &res); err != nil {
     panic(err)
   }
@@ -1043,7 +1049,7 @@ func init() {
   }
 }
 
-func ({{ .ReceiverName }} *{{ if $.Discriminates }}{{ camelize $.Name }}{{ else if $.IsExported }}{{ $.GoName }}{{ else }}{{ $.Name }}{{ end }}) validate{{ .GoName }}ItemsEnum(path, location string, value {{ if or .Items.IsTuple .Items.IsComplexObject .Items.IsAdditionalProperties }}*{{ end }}{{ template "dereffedSchemaType" .Items }}) error {
+func ({{ .ReceiverName }} *{{ if $.Discriminates }}{{ camelize $.Name }}{{ else if $.IsExported }}{{ $.GoName }}{{ else }}{{ $.Name }}{{ end }}) validate{{ .GoName }}ItemsEnum(path, location string, value {{ if or .ItemsEnumSchema.IsTuple .ItemsEnumSchema.IsComplexObject .ItemsEnumSchema.IsAdditionalProperties }}*{{ end }}{{ template "dereffedSchemaType" .ItemsEnumSchema }}) error {
   if err := validate.EnumCase(path, location, value, {{ camelize $.Name }}{{ .GoName }}ItemsEnum, {{ if .IsEnumCI }}false{{ else }}true{{ end }}); err != nil {
     return err
   }
@@ -1154,8 +1160,8 @@ func ({{ .ReceiverName }} *{{ if $.Discriminates }}{{ camelize $.Name }}{{ else 
 }
         {{ end }}
         {{ if .ItemsEnum }}
-          {{ if (eq .Items.SwaggerType "string") }}
-            {{ $gotype := .Items.GoType }}
+          {{ if (eq .ItemsEnumSchema.SwaggerType "string") }}
+            {{ $gotype := .ItemsEnumSchema.GoType }}
             {{ $propname := .GoName }}
 const (
             {{ range .ItemsEnum }}
@@ -1168,7 +1174,7 @@ const (
 var {{ camelize $.Name }}{{ .GoName }}ItemsEnum []any
 
 func init() {
-  var res []{{ template "dereffedSchemaType" .Items }}
+  var res []{{ template "dereffedSchemaType" .ItemsEnumSchema }}
   if err := json.Unmarshal([]byte(`{{ escapeBackticks (json .ItemsEnum) }}`), &res); err != nil {
     panic(err)
   }
@@ -1177,7 +1183,7 @@ func init() {
   }
 }
 
-func ({{ .ReceiverName }} *{{ if $.Discriminates }}{{ camelize $.Name }}{{ else if $.IsExported }}{{ $.GoName }}{{ else }}{{ $.Name }}{{ end }}) validate{{ .GoName }}ItemsEnum(path, location string, value {{ if or .Items.IsTuple .Items.IsComplexObject .Items.IsAdditionalProperties }}*{{ end }}{{ template "dereffedSchemaType" .Items }}) error {
+func ({{ .ReceiverName }} *{{ if $.Discriminates }}{{ camelize $.Name }}{{ else if $.IsExported }}{{ $.GoName }}{{ else }}{{ $.Name }}{{ end }}) validate{{ .GoName }}ItemsEnum(path, location string, value {{ if or .ItemsEnumSchema.IsTuple .ItemsEnumSchema.IsComplexObject .ItemsEnumSchema.IsAdditionalProperties }}*{{ end }}{{ template "dereffedSchemaType" .ItemsEnumSchema }}) error {
   if err := validate.EnumCase(path, location, value, {{ camelize $.Name }}{{ .GoName }}ItemsEnum, {{ if .IsEnumCI }}false{{ else }}true{{ end }}); err != nil {
     return err
   }

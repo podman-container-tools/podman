@@ -10,10 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"go.yaml.in/yaml/v3"
-
+	"github.com/go-openapi/go-yaml/codec"
 	"github.com/go-openapi/spec"
-	"github.com/go-openapi/swag/jsonutils"
 	"github.com/go-openapi/swag/mangling"
 )
 
@@ -45,7 +43,6 @@ func (s Spec) Usage() string {
 
 // Execute this command.
 func (s *Spec) Execute(args []string) error {
-	log.Printf("%#v", s)
 	dest, err := resolveDest(s.Destination, args, s.Format, filepath.Join(".", "swagger"))
 	if err != nil {
 		return err
@@ -103,21 +100,9 @@ func (s *Spec) Execute(args []string) error {
 		return enc.Encode(doc)
 	}
 
-	// yaml
-	var dynamicDoc any
-	err = jsonutils.FromDynamicJSON(doc, &dynamicDoc)
-	if err != nil {
-		return err
-	}
-	b, err := yaml.Marshal(dynamicDoc)
-	if err != nil {
-		return err
-	}
-	if _, err := file.Write(b); err != nil {
-		return err
-	}
+	yenc := codec.NewEncoder(file)
 
-	return nil
+	return yenc.Encode(doc)
 }
 
 func resolveDest(pth string, args []string, format, defaultPth string) (string, error) {

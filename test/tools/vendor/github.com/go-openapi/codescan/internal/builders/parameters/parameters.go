@@ -12,6 +12,7 @@ import (
 	"github.com/go-openapi/codescan/internal/builders/common"
 	"github.com/go-openapi/codescan/internal/builders/resolvers"
 	"github.com/go-openapi/codescan/internal/builders/schema"
+	"github.com/go-openapi/codescan/internal/builders/tagrules"
 	"github.com/go-openapi/codescan/internal/builders/validations"
 	"github.com/go-openapi/codescan/internal/ifaces"
 	"github.com/go-openapi/codescan/internal/parsers/grammar"
@@ -703,6 +704,20 @@ func (p *Builder) processParamField(fld *types.Var, decl *scanner.EntityDecl, se
 			ps.Ref = oaispec.Ref{}
 			ps.Items = nil
 		}
+	}
+
+	// Validation tags (Options.ValidationTags) go in before the comment block, so an annotation
+	// overrides them. A body parameter takes the rules on its schema.
+	if specs := p.ValidationTags(afld); len(specs) > 0 {
+		if common.RequiredByTags(specs) {
+			ps.Required = true
+		}
+		locked := signals.strfmtSet || signals.swTypeSet
+		tgt := tagrules.ParamTarget(&ps, fld.Type(), locked, p.FormatAnnotated)
+		if in == inBody && ps.Schema != nil {
+			tgt = tagrules.SchemaTarget(ps.Schema, fld.Type(), locked, p.FormatAnnotated)
+		}
+		p.ApplyValidationTags(specs, afld, fld.Type(), tgt)
 	}
 
 	_, fieldSetRequired := p.ParseBlock(afld.Doc).GetBool(grammar.KwRequired)

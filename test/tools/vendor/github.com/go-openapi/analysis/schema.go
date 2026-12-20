@@ -5,6 +5,7 @@ package analysis
 
 import (
 	"encoding/json"
+	"slices"
 
 	"github.com/go-openapi/spec"
 	"github.com/go-openapi/strfmt"
@@ -26,11 +27,15 @@ type SchemaOpts struct {
 	// used.
 	PathLoaderWithOptions func(string, ...loading.Option) (json.RawMessage, error)
 
+	followed []string // $refs followed to get to this schema, to stop on recursive schemas
+
 	_ struct{}
 }
 
 // Schema analysis, will classify the schema according to known
 // patterns.
+//
+// A recursive array or map (e.g. an array of itself) is neither a simple array nor a simple map.
 func Schema(opts SchemaOpts) (*AnalyzedSchema, error) {
 	if opts.Schema == nil {
 		return nil, ErrNoSchema
@@ -41,6 +46,7 @@ func Schema(opts SchemaOpts) (*AnalyzedSchema, error) {
 		root:                  opts.Root,
 		basePath:              opts.BasePath,
 		pathLoaderWithOptions: opts.PathLoaderWithOptions,
+		followed:              opts.followed,
 	}
 
 	a.initializeFlags()
@@ -72,6 +78,7 @@ type AnalyzedSchema struct {
 	root                  any
 	basePath              string
 	pathLoaderWithOptions func(string, ...loading.Option) (json.RawMessage, error)
+	followed              []string // $refs followed to get to this schema
 
 	hasProps           bool
 	hasAllOf           bool
@@ -126,6 +133,7 @@ func (a *AnalyzedSchema) subSchemaOpts(sch *spec.Schema) SchemaOpts {
 		Root:                  a.root,
 		BasePath:              a.basePath,
 		PathLoaderWithOptions: a.pathLoaderWithOptions,
+		followed:              a.followed,
 	}
 }
 
@@ -137,6 +145,13 @@ func (a *AnalyzedSchema) expandOpts() *spec.ExpandOptions {
 
 func (a *AnalyzedSchema) inferFromRef() error {
 	if a.hasRef {
+		ref := a.schema.Ref.String()
+		if slices.Contains(a.followed, ref) {
+			// recursive array or map: not a simple schema
+			return nil
+		}
+		a.followed = append(slices.Clip(a.followed), ref)
+
 		sch := new(spec.Schema)
 		sch.Ref = a.schema.Ref
 		err := spec.ExpandSchemaWithOptions(sch, a.root, nil, a.expandOpts())

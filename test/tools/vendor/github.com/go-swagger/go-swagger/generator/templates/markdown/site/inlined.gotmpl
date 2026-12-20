@@ -1,0 +1,18 @@
+{{- /* The models declared inside an operation or a model, from its ExtraSchemas. */ -}}
+{{- if . }}
+
+## Inlined models
+  {{- range . }}
+    {{- if .Name }}
+      {{- $name := .GoName }}{{ if not $name }}{{ $name = dropPackage .GoType }}{{ end }}
+
+{{ template "markdownSiteHeading" (dict "Level" "###" "Text" .Name "Title" (mdTitle "model" $name) "Anchor" (mdAnchor "model" $name)) }}
+      {{- with .Description }}
+
+{{ hugoText . }}
+      {{- end }}
+      {{- template "markdownSiteExternaldocs" . }}
+      {{- template "markdownSiteSchema" . }}
+    {{- end }}
+  {{- end }}
+{{- end -}}

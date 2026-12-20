@@ -89,6 +89,10 @@ type Renderer struct {
 	// the node's own style, for a node being written into a flow collection where a
 	// line break would end the collection. See [Renderer.flowing].
 	forceFlow bool
+	// inFlow records that the node is an entry of a flow collection, where a plain scalar ends at ',', ']' or '}'
+	// and '[' or '{' opens a collection. forceFlow alone does not: a block key is written with it, on one line, and
+	// a scalar key there is in block context. See [Renderer.entryOfFlow].
+	inFlow bool
 	// hoisted is the block scalar whose comment group the node opening its
 	// line has already written above that line. See [Renderer.unhoisted].
 	hoisted *LiteralNode
@@ -226,6 +230,20 @@ func (r *Renderer) flowing() *Renderer {
 	flowing.forceFlow = true
 
 	return &flowing
+}
+
+// entryOfFlow is a Renderer for an entry of a flow collection: it lays collections out in flow style, as
+// [Renderer.flowing] does, and quotes a plain scalar holding a flow indicator.
+func (r *Renderer) entryOfFlow() *Renderer {
+	if r.forceFlow && r.inFlow {
+		return r
+	}
+
+	entry := *r
+	entry.forceFlow = true
+	entry.inFlow = true
+
+	return &entry
 }
 
 // flowsInline reports whether a collection is written on one line.
@@ -435,7 +453,12 @@ func (r *Renderer) mapping(n *MappingNode) rendered {
 }
 
 func (r *Renderer) mappingValue(n *MappingValueNode) rendered {
-	key := leaf(r.implicitKey(n.Key))
+	var key rendered
+	_, explicit := n.Key.(*MappingKeyNode)
+	if !explicit {
+		// An explicit key is rendered below. Rendering it here too doubles the cost for each key nested in a key.
+		key = leaf(r.implicitKey(n.Key))
+	}
 	// The key may stand in column 0; nothing after it does.
 	r = r.withMargin(false)
 
@@ -455,7 +478,7 @@ func (r *Renderer) mappingValue(n *MappingValueNode) rendered {
 		r = r.hoisting(lit)
 	}
 
-	if _, explicit := n.Key.(*MappingKeyNode); explicit {
+	if explicit {
 		// The ':' goes on its own line. Written inline as "? a: b", YAML reads
 		// the whole of "a: b" as the key.
 		//
@@ -469,17 +492,18 @@ func (r *Renderer) mappingValue(n *MappingValueNode) rendered {
 			lineComment = " " + r.text(n.LineComment)
 		}
 
-		value := r.value(n.Value, lineComment != "")
+		piece := r.render(n.Value)
+		value := r.value(n.Value, piece, lineComment != "")
 		if r.comments && standsAbove(n.Value) != nil && !value.empty() {
 			// As below: a value with a comment above it opens a line of its own.
-			value = r.below(n.Value)
+			value = r.below(n.Value, piece)
 		} else if lineComment != "" && !value.empty() && !value.leads {
 			// The comment claims the ':' line, so the value opens one of its
 			// own. Renderer.value lets a plain scalar share a commented key's
 			// line, which is right where the comment follows the value and
 			// wrong here, where it stands in front of it: the value would be
 			// written after a '#' and read back as part of the comment.
-			value = r.below(n.Value)
+			value = r.below(n.Value, piece)
 		}
 
 		body := join(sepNone, r.render(n.Key), leaf("\n:"), leaf(lineComment), value)
@@ -490,7 +514,8 @@ func (r *Renderer) mappingValue(n *MappingValueNode) rendered {
 	// A comment on the key belongs after the ':', not before it: written where
 	// the key sits, it would be read back as part of the key.
 	comment := r.keyComment(n.Key)
-	value := r.value(n.Value, comment != "")
+	piece := r.render(n.Value)
+	value := r.value(n.Value, piece, comment != "")
 	if r.comments && !value.empty() &&
 		(standsAbove(n.Value) != nil || (comment != "" && endsOnAComment(n.Value))) {
 		// The value opens a line of its own, for one of two reasons.
@@ -505,7 +530,7 @@ func (r *Renderer) mappingValue(n *MappingValueNode) rendered {
 		// comments on one line come back as a single comment: "key: # Comment"
 		// over "        # lines" over "  value" rendered
 		// "key: value # lines # Comment".
-		value = r.below(n.Value)
+		value = r.below(n.Value, piece)
 	}
 	if comment == "" {
 		// A comment written on the key's line, above a block, is recorded on the
@@ -602,6 +627,14 @@ func (r *Renderer) endsOnProperty(n Node) bool {
 	if r.absorbsColon(n) {
 		return true
 	}
+
+	switch n.(type) {
+	case *MappingNode, *MappingValueNode, *MappingKeyNode, *SequenceNode, *AnchorNode, *TagNode:
+		// A collection always writes its brackets or its entries, and an anchor or a tag its name.
+		// Rendering it to find out doubles the cost for each key nested in a key.
+		return false
+	}
+
 	return r.bare().text(n) == ""
 }
 
@@ -740,13 +773,9 @@ func (r *Renderer) aliasTarget(n *AliasNode, name string) Node {
 	return n.Target
 }
 
-func (r *Renderer) value(n Node, keyCommented bool) rendered {
-	if n == nil {
-		return rendered{}
-	}
-
-	text := r.render(n)
-	if text.empty() {
+// value places text, the rendering of n, after the ':' of its key or on the lines below.
+func (r *Renderer) value(n Node, text rendered, keyCommented bool) rendered {
+	if n == nil || text.empty() {
 		return rendered{}
 	}
 
@@ -781,21 +810,19 @@ func (r *Renderer) value(n Node, keyCommented bool) rendered {
 		// is a value like any other and indents under its key.
 		return join(sepNone, leaf("\n"), text)
 	}
-	if statesWidth(n) {
-		// The header opens a line of its own, one level in from the key.
-		text = r.lifted(n, r.indent)
-	}
+	// A header that states a width opens a line of its own, one level in from the key.
+	text = r.liftedFrom(n, text, r.indent)
 
 	return join(sepNone, leaf("\n"), text.indentedBy(r.indent))
 }
 
-// below renders a value on a line of its own, indented under whatever
-// introduced it.
+// below places text, the rendering of n, on a line of its own, indented under
+// whatever introduced it.
 //
 // A block sequence sits at its key's own indentation unless asked otherwise,
 // which is the one shape that does not take the extra level.
-func (r *Renderer) below(n Node) rendered {
-	text := r.lifted(n, r.indent)
+func (r *Renderer) below(n Node, text rendered) rendered {
+	text = r.liftedFrom(n, text, r.indent)
 	if sequence, ok := r.deref(n).(*SequenceNode); ok && !r.flowsInline(sequence.IsFlowStyle) && !r.indentSequence {
 		return join(sepNone, leaf("\n"), text)
 	}
@@ -868,7 +895,9 @@ func (r *Renderer) mappingKey(n *MappingKeyNode) rendered {
 		r = r.hoisting(lit)
 	}
 
-	value := r.entry(quotedIfColonEnds(n.Value))
+	keyed := quotedIfColonEnds(n.Value)
+	piece := r.render(keyed)
+	value := r.entryOf(keyed, piece)
 	if value.empty() {
 		return leaf(above + n.Start.Value)
 	}
@@ -876,7 +905,6 @@ func (r *Renderer) mappingKey(n *MappingKeyNode) rendered {
 		// The parse leaves the comment closing the "?" line on the "?" when the key's node holds a comment of its
 		// own: "? # c8" over "  # c9" over "  - a". It goes back on that line, and the key opens below it. Left out,
 		// the rendering lost it.
-		piece := r.render(quotedIfColonEnds(n.Value))
 		gap := ""
 		if piece.leads {
 			gap, piece = "\n", piece.withoutLead()
@@ -898,8 +926,10 @@ func (r *Renderer) mappingKey(n *MappingKeyNode) rendered {
 
 // entry renders a node placed after a marker that occupies the start of its
 // line -- "- " or "? " -- indenting its continuation lines to sit under it.
-func (r *Renderer) entry(n Node) rendered {
-	piece := r.render(n)
+func (r *Renderer) entry(n Node) rendered { return r.entryOf(n, r.render(n)) }
+
+// entryOf is entry for a caller that holds piece, the rendering of n.
+func (r *Renderer) entryOf(n Node, piece rendered) rendered {
 	if carriesOwnIndent(r.deref(n)) {
 		return piece
 	}
@@ -926,14 +956,13 @@ func (r *Renderer) entry(n Node) rendered {
 	return piece.hangingBy(markerWidth)
 }
 
-// sequenceEntry renders a node placed after a "- ", and reports whether it opened on a blank line, which the
-// caller writes above the "- ".
+// sequenceEntry places piece, the rendering of n, after a "- ", and reports whether it opened on a blank line,
+// which the caller writes above the "- ".
 //
 // [Renderer.entry] keeps that blank line after the marker and indents what follows by the indent, as a "?" key
 // needs. Moved above the "- ", the text stands after the dash again and hangs by the marker's width. Indented by 4,
 // a blank line over "- ? a" over "  : 1" came back with the ':' two columns past the '?', and did not parse.
-func (r *Renderer) sequenceEntry(n Node) (rendered, bool) {
-	piece := r.render(n)
+func (r *Renderer) sequenceEntry(n Node, piece rendered) (rendered, bool) {
 	if carriesOwnIndent(r.deref(n)) {
 		if piece.leads {
 			return piece.withoutLead(), true
@@ -1011,7 +1040,8 @@ func (r *Renderer) sequence(n *SequenceNode) rendered {
 
 		// A blank line inside an entry surfaces as a leading break on the
 		// entry's own text. It belongs above the "- ", not after it.
-		entry, lifted := er.sequenceEntry(value)
+		piece := er.render(value)
+		entry, lifted := er.sequenceEntry(value, piece)
 		comment := r.entryLineComment(n, i)
 		var blank string
 		if lifted {
@@ -1057,7 +1087,7 @@ func (r *Renderer) sequence(n *SequenceNode) rendered {
 			// "- &a q # c2 # c1".
 			lines = append(lines,
 				leaf(blank+above+"-"+comment),
-				er.lifted(value, r.indent).indentedBy(r.indent))
+				er.liftedFrom(value, piece, r.indent).indentedBy(r.indent))
 
 			continue
 		}
@@ -1263,12 +1293,14 @@ func (r *Renderer) prefixedAt(marker string, value Node, own *CommentGroupNode, 
 	}
 	r = r.withMargin(false)
 
-	text := r.text(value)
+	var text string
 	if lift > 0 {
 		// A marker does not enclose what it names: "&a |2" is still the
 		// enclosing node's child, and the width its header states is counted
 		// from the same place.
 		text = r.lifted(value, lift).string()
+	} else {
+		text = r.text(value)
 	}
 	if text == "" {
 		return marker
@@ -1434,6 +1466,18 @@ func (r *Renderer) lifted(n Node, lift int) rendered {
 		// render wraps it already.
 		return r.render(n)
 	}
+}
+
+// liftedFrom returns what lifted returns, for a caller that holds piece, the rendering of n.
+//
+// It renders n again only for a block scalar that states its width, which holds no other node.
+// Rendering a collection again doubles the cost for each level of nesting.
+func (r *Renderer) liftedFrom(n Node, piece rendered, lift int) rendered {
+	if !statesWidth(n) {
+		return piece
+	}
+
+	return r.lifted(n, lift)
 }
 
 // statesWidth reports whether n is a block scalar whose header states its
@@ -1737,14 +1781,7 @@ func restateIndent(header string, width int) string {
 func (r *Renderer) stringNode(n *StringNode) string {
 	header := blockScalarHeader(n)
 	if header == "" {
-		if r.atMargin && readsAsMarker(n) {
-			return quotedMarker(n, r.comments)
-		}
-		if !r.comments {
-			return n.stringWithoutComment()
-		}
-
-		return n.plainString()
+		return r.oneLineString(n)
 	}
 
 	// One trailing break belongs to the block structure, not to the content:
@@ -1754,6 +1791,45 @@ func (r *Renderer) stringNode(n *StringNode) string {
 	content := strings.TrimSuffix(n.Value, lbc)
 
 	return header + lbc + indentLinesWith(content, r.indent, lbc)
+}
+
+// oneLineString writes a string that needs no block scalar.
+func (r *Renderer) oneLineString(n *StringNode) string {
+	if r.atMargin && readsAsMarker(n) {
+		return quotedMarker(n, r.comments)
+	}
+	if r.inFlow && endsFlowScalar(n) {
+		quoted := strconv.Quote(n.Value)
+		if r.comments && n.Comment != nil {
+			return addCommentString(quoted, n.Comment)
+		}
+
+		return quoted
+	}
+	if !r.comments {
+		return n.stringWithoutComment()
+	}
+
+	return n.plainString()
+}
+
+// endsFlowScalar reports whether n is a plain scalar holding a flow indicator, which ends it or opens a collection
+// inside a flow collection: "a, b" written plain in "[...]" reads back as two values.
+//
+// A plain scalar read from a block, or one built by [Text], may hold one: Text quotes for a block context, and cannot
+// know that the node goes into a flow collection.
+//
+// Text keeps the quotes it adds in the token's text, with the token's type left plain, so a value opening on a quote
+// is already a quoted spelling: no plain scalar starts with '"' or '\”.
+func endsFlowScalar(n *StringNode) bool {
+	if n.Token != nil && (n.Token.Type == token.SingleQuoteType || n.Token.Type == token.DoubleQuoteType) {
+		return false
+	}
+	if strings.HasPrefix(n.Value, `"`) || strings.HasPrefix(n.Value, "'") {
+		return false
+	}
+
+	return strings.ContainsAny(n.Value, ",[]{}")
 }
 
 // blockScalarHeader returns the block header a string needs, or "" when the
@@ -1984,7 +2060,7 @@ func (r *Renderer) flowEntry(n Node, inSequence bool) string {
 		// "[a, , b]" does not parse, so no parse leaves an implicit null here; an edit can.
 		return "null"
 	}
-	flow := r.bare().flowing()
+	flow := r.bare().entryOfFlow()
 	if pair, ok := n.(*MappingNode); ok && inSequence && !pair.IsFlowStyle && len(pair.Values) == 1 &&
 		pair.Comment.Blank() && pair.HeadComment.Blank() {
 		return flow.inline(pair.Values[0])

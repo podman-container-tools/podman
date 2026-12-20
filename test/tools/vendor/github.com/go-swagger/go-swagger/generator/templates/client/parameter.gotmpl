@@ -218,7 +218,7 @@ func ({{ .ReceiverName }} *{{ pascalize .Name }}Params) WriteToRequest(r runtime
   var res []error
   {{- range .Params }}
     {{- if not (or .IsArray .IsMap .IsBodyParam) }}
-      {{- if and .IsNullable (not .AllowEmptyValue) }}
+      {{- if .IsNullable }}
 
   if {{ .ValueExpression }} != nil {
       {{- end}}
@@ -296,7 +296,7 @@ func ({{ .ReceiverName }} *{{ pascalize .Name }}Params) WriteToRequest(r runtime
           {{- end }}
         {{- end }}
       {{- end }}
-      {{- if and .IsNullable (not .AllowEmptyValue) }}
+      {{- if .IsNullable }}
   }
       {{- end }}
     {{- else if .IsArray }}

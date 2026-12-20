@@ -18,6 +18,11 @@ Supports JSON and YAML documents.
 
 ## Announcements
 
+* **2026-12-15** : deprecation notice for YAML helpers
+  * `fmts.YAMLToJSON` and `fmts.BytesToYAMLDoc` are deprecated and will be moved to a noop in a forthcoming release.
+    Other go-openapi libraries and go-swagger have already migrated.
+    Please use instead `github.com/go-openapi/swag/yamlutils.BytesToJSON`.
+
 * **2025-12-19** : new community chat on discord
   * a new discord community channel is available to be notified of changes and support users
 

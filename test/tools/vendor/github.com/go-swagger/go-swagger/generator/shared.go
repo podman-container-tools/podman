@@ -5,9 +5,12 @@ package generator
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -21,6 +24,7 @@ import (
 
 	templatesrepo "github.com/go-openapi/codegen/templates-repo"
 
+	"github.com/go-swagger/go-swagger/generator/internal/extensions"
 	"github.com/go-swagger/go-swagger/generator/internal/language"
 )
 
@@ -238,13 +242,12 @@ func (o opRefs) Less(i, j int) bool { return o[i].Key < o[j].Key }
 func gatherOperations(opts *GenOpts, specDoc *analysis.Spec, operationIDs []string) map[string]opRef {
 	operationIDs = pruneEmpty(operationIDs)
 	var oprefs opRefs
-	mangler := opts.LanguageOpts.Mangler
 
 	for method, pathItem := range specDoc.Operations() {
 		for path, operation := range pathItem {
 			vv := *operation
 			oprefs = append(oprefs, opRef{
-				Key:    mangler.GoName(strings.ToLower(method) + " " + mangler.TitleName(strings.TrimLeft(path, "/"))),
+				Key:    opKey(opts, method, path),
 				Method: method,
 				Path:   path,
 				ID:     vv.ID,
@@ -262,8 +265,11 @@ func gatherOperations(opts *GenOpts, specDoc *analysis.Spec, operationIDs []stri
 			nm = opr.Key
 		}
 
+		// a name already taken always belongs to another operation: each method and path pair is unique
 		oo, found := operations[nm]
-		if found && oo.Method != opr.Method && oo.Path != opr.Path {
+		if found {
+			opts.diagnostics.reportf(SeverityHint, CodeOperationRenamed, pointerTo("paths", opr.Path, strings.ToLower(opr.Method)),
+				"operation %q is named %s: %s %s has the same operationId", nm, opr.Key, strings.ToUpper(oo.Method), oo.Path)
 			nm = opr.Key
 		}
 		if len(operationIDs) == 0 || slices.Contains(operationIDs, opr.ID) || slices.Contains(operationIDs, nm) {
@@ -274,6 +280,75 @@ func gatherOperations(opts *GenOpts, specDoc *analysis.Spec, operationIDs []stri
 	}
 
 	return operations
+}
+
+// errSameRoute wraps the error from checkServerRoutes.
+var errSameRoute = errors.New("operations with the same method get the same server route")
+
+// opKey returns the name of an operation without an operationId, built from its method and path.
+func opKey(opts *GenOpts, method, pth string) string {
+	mangler := opts.LanguageOpts.Mangler
+
+	return mangler.GoName(strings.ToLower(method) + " " + mangler.TitleName(strings.TrimLeft(pth, "/")))
+}
+
+// checkServerRoutes returns an error when two selected operations have the same method and paths that path.Clean
+// makes equal, such as /a and /a/.
+//
+// The generated server keys its handlers by method and cleaned path, and the runtime router cleans the request path:
+// such a server would serve one operation for both paths and never the other. Operations with different methods on
+// /a and /a/ share the route and are accepted.
+func checkServerRoutes(opts *GenOpts, specDoc *analysis.Spec, operationIDs []string) error {
+	operationIDs = pruneEmpty(operationIDs)
+
+	type route struct {
+		method, path, name string
+	}
+	routes := make(map[string][]route)
+
+	for method, pathItem := range specDoc.Operations() {
+		for pth, operation := range pathItem {
+			key := opKey(opts, method, pth)
+			if len(operationIDs) > 0 && !slices.Contains(operationIDs, operation.ID) && !slices.Contains(operationIDs, key) {
+				continue
+			}
+
+			name := operation.ID
+			if name == "" {
+				name = key
+			}
+
+			upper := strings.ToUpper(method)
+			cleaned := upper + " " + path.Clean(pth)
+			routes[cleaned] = append(routes[cleaned], route{method: upper, path: pth, name: name})
+		}
+	}
+
+	var conflicts []string
+	for _, rr := range routes {
+		if len(rr) == 1 {
+			continue
+		}
+
+		slices.SortFunc(rr, func(a, b route) int { return strings.Compare(a.path, b.path) })
+		described := make([]string, 0, len(rr))
+		for _, r := range rr {
+			described = append(described, fmt.Sprintf("%q (%s %s)", r.name, r.method, r.path))
+		}
+		conflicts = append(conflicts, strings.Join(described, " and "))
+	}
+
+	if len(conflicts) == 0 {
+		return nil
+	}
+
+	slices.Sort(conflicts)
+
+	return fmt.Errorf(
+		"%w: %s. The server routes paths that differ only by a trailing slash as one path, "+
+			"so it would serve one operation of each group. Merge each group under one path, or change a method",
+		errSameRoute, strings.Join(conflicts, "; "),
+	)
 }
 
 func pruneEmpty(in []string) (out []string) {
@@ -297,8 +372,19 @@ const (
 )
 
 // gatherSecuritySchemes produces a sorted representation from a map of spec security schemes.
-func gatherSecuritySchemes(securitySchemes map[string]spec.SecurityScheme, appName, principal, receiver string, nullable bool) (security GenSecuritySchemes) {
-	for scheme, req := range securitySchemes {
+func gatherSecuritySchemes(securitySchemes map[string]spec.SecurityScheme, appName, principal, receiver string, nullable bool) (GenSecuritySchemes, error) {
+	security := make(GenSecuritySchemes, 0, len(securitySchemes))
+	for _, scheme := range slices.Sorted(maps.Keys(securitySchemes)) {
+		req, err := applyGoCookie(scheme, securitySchemes[scheme])
+		if err != nil {
+			return nil, err
+		}
+
+		isClientCert, err := hasGoClientCert(scheme, req)
+		if err != nil {
+			return nil, err
+		}
+
 		isOAuth2 := strings.EqualFold(req.Type, securitySchemeOAuth2)
 		scopes := make([]string, 0, len(req.Scopes))
 		genScopes := make([]GenSecurityScope, 0, len(req.Scopes))
@@ -308,6 +394,7 @@ func gatherSecuritySchemes(securitySchemes map[string]spec.SecurityScheme, appNa
 				genScopes = append(genScopes, GenSecurityScope{Name: k, Description: v})
 			}
 			sort.Strings(scopes)
+			slices.SortFunc(genScopes, func(a, b GenSecurityScope) int { return strings.Compare(a.Name, b.Name) })
 		}
 
 		security = append(security, GenSecurityScheme{
@@ -316,8 +403,9 @@ func gatherSecuritySchemes(securitySchemes map[string]spec.SecurityScheme, appNa
 			ReceiverName: receiver,
 			Name:         req.Name,
 			IsBasicAuth:  strings.EqualFold(req.Type, securitySchemeBasic),
-			IsAPIKeyAuth: strings.EqualFold(req.Type, securitySchemeAPIKey),
+			IsAPIKeyAuth: strings.EqualFold(req.Type, securitySchemeAPIKey) && !isClientCert,
 			IsOAuth2:     isOAuth2,
+			IsClientCert: isClientCert,
 			Scopes:       scopes,
 			ScopesDesc:   genScopes,
 			Principal:    principal,
@@ -335,13 +423,72 @@ func gatherSecuritySchemes(securitySchemes map[string]spec.SecurityScheme, appNa
 		})
 	}
 	sort.Sort(security)
-	return security
+
+	return security, nil
+}
+
+// applyGoCookie returns an API key scheme with "x-go-cookie" as a scheme with "in": "cookie" and the name of the cookie.
+//
+// Swagger 2.0 has no API key in a cookie. The spec declares the header which carries it, "Cookie", and x-go-cookie names
+// the cookie. Any other scheme with x-go-cookie is an error.
+//
+// The scheme is a copy: the spec, and the spec the server embeds, keep "in": "header" and "name": "Cookie".
+func applyGoCookie(id string, scheme spec.SecurityScheme) (spec.SecurityScheme, error) {
+	raw, found := scheme.Extensions[extensions.GoCookie]
+	if !found {
+		return scheme, nil
+	}
+
+	name, ok := raw.(string)
+	if !ok {
+		return scheme, fmt.Errorf("security scheme %q: %q must be a string, not a %T", id, extensions.GoCookie, raw)
+	}
+
+	if !strings.EqualFold(scheme.Type, securitySchemeAPIKey) || scheme.In != "header" || !strings.EqualFold(scheme.Name, "Cookie") {
+		return scheme, fmt.Errorf(
+			`security scheme %q: %q requires "type": "apiKey", "in": "header" and "name": "Cookie"`, id, extensions.GoCookie,
+		)
+	}
+
+	if err := (&http.Cookie{Name: name}).Valid(); err != nil { //nolint:gosec // G124: this cookie is never sent
+		return scheme, fmt.Errorf("security scheme %q: %q: %q is not a valid cookie name: %w", id, extensions.GoCookie, name, err)
+	}
+
+	scheme.In = "cookie"
+	scheme.Name = name
+
+	return scheme, nil
+}
+
+// hasGoClientCert returns true for a scheme with "x-go-client-cert": true. The credential is the TLS certificate of the
+// client.
+//
+// Swagger 2.0 has no such scheme. The spec declares the header in which a proxy sends the certificate, "Client-Cert"
+// (RFC 9440). Any other scheme with x-go-client-cert is an error.
+func hasGoClientCert(id string, scheme spec.SecurityScheme) (bool, error) {
+	raw, found := scheme.Extensions[extensions.GoClientCert]
+	if !found {
+		return false, nil
+	}
+
+	isClientCert, ok := raw.(bool)
+	if !ok {
+		return false, fmt.Errorf("security scheme %q: %q must be a boolean, not a %T", id, extensions.GoClientCert, raw)
+	}
+
+	if !strings.EqualFold(scheme.Type, securitySchemeAPIKey) || scheme.In != "header" || !strings.EqualFold(scheme.Name, "Client-Cert") {
+		return false, fmt.Errorf(
+			`security scheme %q: %q requires "type": "apiKey", "in": "header" and "name": "Client-Cert"`, id, extensions.GoClientCert,
+		)
+	}
+
+	return isClientCert, nil
 }
 
 // gatherExtraSchemas produces a sorted list of extra schemas.
 //
 // ExtraSchemas are inlined types rendered in the same model file.
-func gatherExtraSchemas(extraMap map[string]GenSchema) (extras GenSchemaList) {
+func gatherExtraSchemas(diagnostics *diagnostics, extraMap map[string]GenSchema) (extras GenSchemaList) {
 	extraKeys := make([]string, 0, len(extraMap))
 	for k := range extraMap {
 		extraKeys = append(extraKeys, k)
@@ -351,6 +498,7 @@ func gatherExtraSchemas(extraMap map[string]GenSchema) (extras GenSchemaList) {
 		// figure out if top level validations are needed
 		p := extraMap[k]
 		p.HasValidations = shallowValidationLookup(p)
+		warnEmptyAdditionalProperties(diagnostics, p)
 		extras = append(extras, p)
 	}
 	return extras

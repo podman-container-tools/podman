@@ -48,7 +48,7 @@ func (s *Builder) scanEmbeddedFields(
 		if fd.Ignored {
 			continue
 		}
-		_, ignore, isString, omitEmpty, err := resolvers.ParseFieldTag(afld, fld.Name(), s.Ctx.NameFromTags())
+		_, ignore, isString, omittable, err := resolvers.ParseFieldTag(afld, fld.Name(), s.Ctx.NameFromTags())
 		if err != nil {
 			return nil, false, err
 		}
@@ -75,7 +75,7 @@ func (s *Builder) scanEmbeddedFields(
 		)
 
 		if !isAllOf {
-			target, err = s.buildPlainEmbed(fld, afld, fd, isString, omitEmpty, schema, target, nameByJSON)
+			target, err = s.buildPlainEmbed(fld, afld, fd, isString, omittable, schema, target, nameByJSON)
 			restoreOmits()
 			if err != nil {
 				return nil, false, err
@@ -88,11 +88,19 @@ func (s *Builder) scanEmbeddedFields(
 		if target == nil {
 			target = &oaispec.Schema{}
 		}
+		// A `required:` annotation on the embed applies to the properties it contributes
+		// (go-swagger#2701), here those of its allOf member.
+		saved := s.embedInherited
+		s.embedInherited = s.ReadEmbedInheritance(afld.Doc, saved)
 		var newSch oaispec.Schema
 		buildErr := s.buildAllOf(fld.Type(), &newSch)
+		s.embedInherited = saved
 		restoreOmits()
 		if buildErr != nil {
 			return nil, false, buildErr
+		}
+		if newSch.Ref.String() != "" {
+			s.warnRequiredBehindRef(afld, fld)
 		}
 
 		if fd.AllOfClass != "" {
@@ -131,6 +139,20 @@ func (s *Builder) warnIneffectiveEmbedAnnotations(afld *ast.Field, fd fieldDoc) 
 			"declaration instead", strings.Join(annotations, " and ")))
 }
 
+// warnRequiredBehindRef reports a `required:` annotation on an embed composed as a $ref allOf member.
+//
+// The member's properties belong to the shared definition it references, which other schemas use
+// too, so the annotation cannot mark them required.
+func (s *Builder) warnRequiredBehindRef(afld *ast.Field, fld *types.Var) {
+	if !s.ParseBlock(afld.Doc).Has(grammar.KwRequired) {
+		return
+	}
+
+	s.RecordDiagnostic(grammar.Warnf(s.Ctx.PosOf(afld.Pos()), grammar.CodeIneffectiveAnnotation,
+		"required: on an embedded field has no effect when %s is composed as a $ref allOf member; "+
+			"mark the fields required on its own declaration instead", typeLabel(fld.Type())))
+}
+
 // buildPlainEmbed handles an anonymous embed that carries no `swagger:allOf` annotation, returning
 // the (possibly newly-assigned) property target.
 //
@@ -147,7 +169,7 @@ func (s *Builder) warnIneffectiveEmbedAnnotations(afld *ast.Field, fd fieldDoc) 
 //     the contract that allOf is only produced for explicitly-annotated
 //     embeds.)
 func (s *Builder) buildPlainEmbed(
-	fld *types.Var, afld *ast.Field, fd fieldDoc, isString, omitEmpty bool,
+	fld *types.Var, afld *ast.Field, fd fieldDoc, isString, omittable bool,
 	schema, target *oaispec.Schema, nameByJSON map[string]propOwner,
 ) (*oaispec.Schema, error) {
 	if target == nil {
@@ -170,7 +192,7 @@ func (s *Builder) buildPlainEmbed(
 			afld:      afld,
 			fd:        fd,
 			isString:  isString,
-			omitEmpty: omitEmpty,
+			omittable: omittable,
 		}, target, nameByJSON)
 		return target, err
 	}

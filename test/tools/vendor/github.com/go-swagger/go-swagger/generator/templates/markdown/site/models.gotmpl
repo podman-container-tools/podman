@@ -1,0 +1,9 @@
+{{- /* The index of the models. */ -}}
+{{ template "markdownSiteFrontmatter" (dict "Title" "Models" "Weight" 20 "Params" (dict "kind" "models")) }}
+{{ if .App.Models }}
+| Model | Description |
+|---|---|
+  {{- range .App.Models }}
+| {{ $name := .Name }}{{ with pageRef "model" .GoName }}{{ template "markdownSiteLink" (dict "Ref" .Ref "Text" .Name) }}{{ else }}{{ hugoCell $name }}{{ end }} | {{ hugoCell (or .Title .Description) }} |
+  {{- end }}
+{{- end }}

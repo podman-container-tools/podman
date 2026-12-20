@@ -6,7 +6,6 @@ package generator
 import (
 	"bytes"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -59,13 +58,17 @@ func (g *renderer) write(t *TemplateOpts, data any) error {
 		return fmt.Errorf("failed to resolve template location for template %s: %w", t.Name, err)
 	}
 
+	return g.writeTo(t, data, dir, fname)
+}
+
+// writeTo carries out the steps of write that follow the location of the target.
+func (g *renderer) writeTo(t *TemplateOpts, data any, dir, fname string) error {
 	// some targets are write-once: re-run never clobber the initial generation (SkipExists flag)
 	if t.SkipExists && fileExists(dir, fname) {
 		return nil
 	}
 
 	// 2. Render the code
-	log.Printf("rendering generated file %q in %q as %s\n", fname, dir, t.Name)
 	content, err := g.render(t, data)
 	if err != nil {
 		return fmt.Errorf("failed rendering template data for %s: %w", t.Name, err)
@@ -103,6 +106,7 @@ func (g *renderer) write(t *TemplateOpts, data any) error {
 	if err != nil {
 		return fmt.Errorf("failed to write file %q in %q: %w", fname, dir, err)
 	}
+	g.diagnostics.fileWritten()
 
 	return nil
 }
@@ -139,6 +143,10 @@ func (g *renderer) location(t *TemplateOpts, data any) (folder string, fileName 
 	var fNameBuf bytes.Buffer
 	if e := fNameTpl.Execute(&fNameBuf, ctx); e != nil {
 		return "", "", e
+	}
+
+	if g.IsMarkdownSite { // the rules for go file names do not apply, such as no name ending in _test
+		return strings.TrimSpace(pthBuf.String()), strings.TrimSpace(fNameBuf.String()), nil
 	}
 
 	// a path template is written for a reader: we need to sanitize any leading or trailing blanks leaked by the template.
@@ -207,7 +215,6 @@ func (g *renderer) render(t *TemplateOpts, data any) ([]byte, error) {
 	if err := templ.Execute(&tBuf, data); err != nil {
 		return nil, fmt.Errorf("template execution failed for template %s: %w", t.Name, err)
 	}
-	log.Printf("executed template %s", t.Source)
 
 	return tBuf.Bytes(), nil
 }
@@ -229,19 +236,21 @@ func (g *renderer) format(dir, fname, name string, content []byte) (formatted []
 
 	formatted, err = g.LanguageOpts.FormatContent(filepath.Join(dir, fname), content, formatOptions...)
 	if err != nil {
-		log.Printf("source formatting failed on template-generated source (%q for %s). Check that your template produces valid code",
-			filepath.Join(dir, fname), name,
-		)
-		if g.VerifyFile == nil {
-			writeerr := os.WriteFile(filepath.Join(dir, fname), content, readAllFile) // #nosec
-			if writeerr != nil {
-				return nil, fmt.Errorf("failed to write (unformatted) file %q in %q: %w", fname, dir, writeerr)
-			}
-
-			log.Printf("unformatted generated source %q has been dumped for template debugging purposes. DO NOT build on this source!", fname)
+		if g.VerifyFile != nil {
+			return nil, fmt.Errorf(
+				"source formatting failed on %q, generated from %s: check that your template produces valid code: %w",
+				filepath.Join(dir, fname), name, err)
 		}
 
-		return nil, fmt.Errorf("source formatting on generated source %q failed: %w", name, err)
+		writeerr := os.WriteFile(filepath.Join(dir, fname), content, readAllFile) // #nosec
+		if writeerr != nil {
+			return nil, fmt.Errorf("failed to write (unformatted) file %q in %q: %w", fname, dir, writeerr)
+		}
+
+		return nil, fmt.Errorf(
+			"source formatting failed on %q, generated from %s: check that your template produces valid code. "+
+				"The unformatted source is written for debugging: do not build on it: %w",
+			filepath.Join(dir, fname), name, err)
 	}
 
 	return formatted, nil
@@ -259,7 +268,6 @@ func (g *renderer) shouldRenderOperations() bool {
 // higher-level API: iterate over all targets in all sections
 
 func (g *renderer) renderApplication(app *GenApp) error {
-	log.Printf("rendering %d templates for application %s", len(g.Sections.Application), app.Name)
 	for _, tp := range g.Sections.Application {
 		templ := tp
 		if err := g.write(&templ, app); err != nil {
@@ -268,7 +276,6 @@ func (g *renderer) renderApplication(app *GenApp) error {
 	}
 
 	if len(g.Sections.PostModels) > 0 {
-		log.Printf("post-rendering from %d models", len(app.Models))
 		for _, templateToPin := range g.Sections.PostModels {
 			templateConfig := templateToPin
 			for _, modelToPin := range app.Models {
@@ -284,7 +291,10 @@ func (g *renderer) renderApplication(app *GenApp) error {
 }
 
 func (g *renderer) renderOperationGroup(gg *GenOperationGroup) error {
-	log.Printf("rendering %d templates for operation group %s", len(g.Sections.OperationGroups), g.Name)
+	if g.shouldRenderOperations() && len(gg.Operations) > 0 {
+		g.diagnostics.rendered(&g.diagnostics.packages)
+	}
+
 	for _, tp := range g.Sections.OperationGroups {
 		templ := tp
 		if !g.shouldRenderOperations() {
@@ -300,7 +310,10 @@ func (g *renderer) renderOperationGroup(gg *GenOperationGroup) error {
 }
 
 func (g *renderer) renderOperation(gg *GenOperation) error {
-	log.Printf("rendering %d templates for operation %s", len(g.Sections.Operations), g.Name)
+	if g.shouldRenderOperations() && len(g.Sections.Operations) > 0 {
+		g.diagnostics.rendered(&g.diagnostics.operations)
+	}
+
 	for _, tp := range g.Sections.Operations {
 		templ := tp
 		if !g.shouldRenderOperations() {
@@ -316,7 +329,10 @@ func (g *renderer) renderOperation(gg *GenOperation) error {
 }
 
 func (g *renderer) renderDefinition(gg *GenDefinition) error {
-	log.Printf("rendering %d templates for model %s", len(g.Sections.Models), gg.Name)
+	if g.IncludeModel && len(g.Sections.Models) > 0 {
+		g.diagnostics.rendered(&g.diagnostics.models)
+	}
+
 	for _, tp := range g.Sections.Models {
 		templ := tp
 		if !g.IncludeModel {

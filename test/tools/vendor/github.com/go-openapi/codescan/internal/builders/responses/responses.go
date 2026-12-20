@@ -13,6 +13,7 @@ import (
 	"github.com/go-openapi/codescan/internal/builders/handlers"
 	"github.com/go-openapi/codescan/internal/builders/resolvers"
 	"github.com/go-openapi/codescan/internal/builders/schema"
+	"github.com/go-openapi/codescan/internal/builders/tagrules"
 	"github.com/go-openapi/codescan/internal/ifaces"
 	"github.com/go-openapi/codescan/internal/parsers/grammar"
 	"github.com/go-openapi/codescan/internal/scanner"
@@ -697,6 +698,13 @@ func (r *Builder) processResponseField(fld *types.Var, decl *scanner.EntityDecl,
 
 	if signals.strfmtSet {
 		ps.Typed("string", signals.strfmt)
+	}
+
+	// Validation tags (Options.ValidationTags) go in before the comment block, so an annotation
+	// overrides them. A header has no `required`.
+	if specs := r.ValidationTags(afld); len(specs) > 0 {
+		r.ApplyValidationTags(specs, afld, fld.Type(),
+			tagrules.HeaderTarget(&ps, fld.Type(), signals.strfmtSet, r.FormatAnnotated))
 	}
 
 	r.applyBlockToHeader(afld, &ps)

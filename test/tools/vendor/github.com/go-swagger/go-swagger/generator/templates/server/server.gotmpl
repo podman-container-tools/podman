@@ -7,6 +7,7 @@
 package {{ .APIPackage }}
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -27,6 +28,14 @@ import (
   {{ if .UseGoStructFlags }}flags "github.com/jessevdk/go-flags"
   {{ end -}}
   "github.com/go-openapi/runtime/flagext"
+  "github.com/go-openapi/runtime/security"
+  {{- if .ExcludeSpec }}
+  "encoding/json"
+
+  "github.com/go-openapi/analysis"
+  "github.com/go-openapi/loads"
+  "github.com/go-openapi/loads/fmts"
+  {{- end }}
   {{ if .UsePFlags }}flag "github.com/spf13/pflag"
   {{ end -}}
   {{ if .UseFlags }}"flag"
@@ -45,6 +54,38 @@ const (
 )
 
 var defaultSchemes []string
+{{- if .ExcludeSpec }}
+
+func init() {
+  loads.AddLoader(fmts.YAMLMatcher, fmts.YAMLDoc)
+}
+
+// LoadFlatSpec loads the spec at path, JSON or YAML, and flattens it.
+//
+// Flattening pulls every remote $ref into definitions: the result is one document, which the server routes on and
+// serves at /swagger.json. The spec must still match the generated code.
+func LoadFlatSpec(path string) (*loads.Document, error) {
+  doc, err := loads.Spec(path)
+  if err != nil {
+    return nil, fmt.Errorf("could not load spec %q: %w", path, err)
+  }
+
+  if err := analysis.Flatten(analysis.FlattenOpts{
+    Spec:     analysis.New(doc.Spec()),
+    BasePath: doc.SpecFilePath(),
+    Minimal:  true,
+  }); err != nil {
+    return nil, fmt.Errorf("could not flatten spec %q: %w", path, err)
+  }
+
+  flat, err := json.Marshal(doc.Spec())
+  if err != nil {
+    return nil, fmt.Errorf("could not marshal flattened spec %q: %w", path, err)
+  }
+
+  return loads.Analyzed(flat, "")
+}
+{{- end }}
 
 func init() {
 	defaultSchemes = []string{ {{ if (hasInsecure .Schemes) }}
@@ -81,6 +122,7 @@ var (
   tlsWriteTimeout   time.Duration
   tlsCertificate    string
   tlsCertificateKey string
+  tlsKeyPassphraseFile string
   tlsCACertificate  string
 )
 
@@ -130,7 +172,8 @@ func init() {
 	flag.StringVar(&tlsHost, "tls-host", "localhost", "the IP to listen on")
 	flag.IntVar(&tlsPort, "tls-port", 0, "the port to listen on for secure connections, defaults to a random value")
 	flag.StringVar(&tlsCertificate, "tls-certificate", "", "the certificate file to use for secure connections")
-	flag.StringVar(&tlsCertificateKey, "tls-key", "", "the private key file to use for secure connections (without passphrase)")
+	flag.StringVar(&tlsCertificateKey, "tls-key", "", "the private key file to use for secure connections")
+	flag.StringVar(&tlsKeyPassphraseFile, "tls-key-passphrase-file", "", "the file with the passphrase of the private key, when the key is encrypted")
 	flag.StringVar(&tlsCACertificate, "tls-ca", "", "the certificate authority certificate file to be used with mutual tls auth")
 	flag.IntVar(&tlsListenLimit, "tls-listen-limit", 0, "limit the number of outstanding requests")
 	flag.DurationVar(&tlsKeepAlive, "tls-keep-alive", 3*time.Minute, "sets the TCP keep-alive timeouts on accepted connections. It prunes dead TCP connections ( e.g. closing laptop mid-download)")
@@ -187,6 +230,7 @@ func NewServer(api *{{ .APIPackageAlias }}.{{ pascalize .Name }}API) *Server {
 	s.TLSPort = intEnvOverride(tlsPort, 0, "TLS_PORT")
 	s.TLSCertificate = stringEnvOverride(tlsCertificate, "", "TLS_CERTIFICATE")
 	s.TLSCertificateKey = stringEnvOverride(tlsCertificateKey, "", "TLS_PRIVATE_KEY")
+	s.TLSKeyPassphraseFile = stringEnvOverride(tlsKeyPassphraseFile, "", "TLS_PRIVATE_KEY_PASSPHRASE_FILE")
 	s.TLSCACertificate = stringEnvOverride(tlsCACertificate, "", "TLS_CA_CERTIFICATE")
 	s.TLSListenLimit = tlsListenLimit
 	s.TLSKeepAlive = tlsKeepAlive
@@ -238,6 +282,7 @@ type Server struct {
 	TLSPort           int{{ if .UseGoStructFlags }}            `long:"tls-port" description:"the port to listen on for secure connections, defaults to a random value" env:"TLS_PORT"`{{ end }}
 	TLSCertificate    {{ if not .UseGoStructFlags }}string{{ else }}flags.Filename `long:"tls-certificate" description:"the certificate to use for secure connections" env:"TLS_CERTIFICATE"`{{ end }}
 	TLSCertificateKey {{ if not .UseGoStructFlags }}string{{ else }}flags.Filename `long:"tls-key" description:"the private key to use for secure connections" env:"TLS_PRIVATE_KEY"`{{ end }}
+	TLSKeyPassphraseFile {{ if not .UseGoStructFlags }}string{{ else }}flags.Filename `long:"tls-key-passphrase-file" description:"the file with the passphrase of the private key, when the key is encrypted" env:"TLS_PRIVATE_KEY_PASSPHRASE_FILE"`{{ end }}
 	TLSCACertificate  {{ if not .UseGoStructFlags }}string{{ else }}flags.Filename `long:"tls-ca" description:"the certificate authority file to be used with mutual tls auth" env:"TLS_CA_CERTIFICATE"`{{ end }}
 	TLSListenLimit    int{{ if .UseGoStructFlags }}            `long:"tls-listen-limit" description:"limit the number of outstanding requests"`{{ end }}
 	TLSKeepAlive      time.Duration{{ if .UseGoStructFlags }}  `long:"tls-keep-alive" description:"sets the TCP keep-alive timeouts on accepted connections. It prunes dead TCP connections ( e.g. closing laptop mid-download)"`{{ end }}
@@ -412,8 +457,17 @@ func (s *Server) Serve() (err error) {
 
 		// build standard config from server options
 		if s.TLSCertificate != "" && s.TLSCertificateKey != "" {
+			var passphrase []byte
+			if s.TLSKeyPassphraseFile != "" {
+				passphrase, err = os.ReadFile({{ if .UseGoStructFlags }}string({{ end }}s.TLSKeyPassphraseFile{{ if .UseGoStructFlags }}){{ end }})
+				if err != nil {
+					return err
+				}
+				passphrase = bytes.TrimRight(passphrase, "\r\n")
+			}
+
 			httpsServer.TLSConfig.Certificates = make([]tls.Certificate, 1)
-			httpsServer.TLSConfig.Certificates[0], err = tls.LoadX509KeyPair({{ if .UseGoStructFlags }}string({{ end }}s.TLSCertificate{{ if .UseGoStructFlags }}){{ end }}, {{ if .UseGoStructFlags }}string({{ end }}s.TLSCertificateKey{{ if .UseGoStructFlags }}){{ end }})
+			httpsServer.TLSConfig.Certificates[0], err = security.LoadX509KeyPair({{ if .UseGoStructFlags }}string({{ end }}s.TLSCertificate{{ if .UseGoStructFlags }}){{ end }}, {{ if .UseGoStructFlags }}string({{ end }}s.TLSCertificateKey{{ if .UseGoStructFlags }}){{ end }}, passphrase)
 			if err != nil {
 				return err
 			}

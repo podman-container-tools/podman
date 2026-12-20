@@ -5,11 +5,13 @@ package loads
 
 import (
 	"encoding/json"
+	"errors"
 	"net/url"
 	"slices"
 
 	"github.com/go-openapi/spec"
 	"github.com/go-openapi/swag/loading"
+	"github.com/go-openapi/swag/yamlutils"
 )
 
 // Default chain of loaders, defined at the package level.
@@ -173,6 +175,12 @@ func (l *loader) Load(path string) (json.RawMessage, error) {
 		// try then move to next one if there is an error
 		b, err := ldr.Fn(path, l.loadingOptions...)
 		if err == nil {
+			if errors.Is(lastErr, yamlutils.ErrYAML) && !json.Valid(b) {
+				// The fallback only returned the text that the YAML loader rejected: keep the YAML error,
+				// which gives the fault and its position.
+				continue
+			}
+
 			return b, nil
 		}
 

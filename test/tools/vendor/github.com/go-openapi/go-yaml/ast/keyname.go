@@ -4,7 +4,7 @@
 package ast
 
 import (
-	"math/big"
+	"strconv"
 	"time"
 
 	"github.com/go-openapi/go-yaml/token"
@@ -233,29 +233,30 @@ func TaggedKeyName(n *TagNode) (string, token.KeyKind, bool) {
 	}
 }
 
-// wholeFloatKeyName names a whole number written under "!!float" by the float it widens to: "!!float 0x10" is 16.0,
+// wholeFloatKeyName names a whole number written under "!!float" by its decimal digits: "!!float 0x10" is 16.0,
 // as "16.0" is, and "!!float 017" is 15.0 under YAML 1.1. It reports false for any other text.
 //
 // Named by its text, "!!float 0x10" beside "16.0" passed the duplicate check, the decoder kept the second value
-// alone, and ToJSON wrote the name "16.0" twice in one object.
+// alone, and ToJSON wrote the name "16.0" twice in one object. Named through a float64, "!!float 9007199254740993"
+// was 9007199254740992.0.
 func wholeFloatKeyName(text string, schema token.Schema) (string, bool) {
 	base, ok := token.FloatBase(text, schema)
 	if !ok || !base.IsInteger() {
 		return "", false
 	}
+	var digits string
 	if u, negative, ok := token.ParseWholeNumber(text, base); ok {
-		f := float64(u)
+		digits = strconv.FormatUint(u, 10)
 		if negative {
-			f = -f
+			digits = "-" + digits
 		}
-
-		return token.KeyNameOfFloat(f, 64), true
+	} else if b, ok := token.ParseBigInteger(text, base); ok {
+		digits = b.String()
+	} else {
+		return "", false
 	}
-	if b, ok := token.ParseBigInteger(text, base); ok {
-		return token.KeyNameOfBigFloat(new(big.Float).SetInt(b)), true
-	}
 
-	return "", false
+	return token.KeyNameOfDecimal(digits)
 }
 
 // CanonicalKeyName returns the name two keys are compared by, given the name

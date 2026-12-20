@@ -52,4 +52,4 @@ func (v *VerifyServer) generate(opts *generator.GenOpts) error {
 }
 
 // Verification has no post-generation instructions.
-func (*VerifyServer) log(string) {}
+func (*VerifyServer) log(*generator.GenOpts) {}

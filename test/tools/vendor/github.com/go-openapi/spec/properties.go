@@ -33,11 +33,11 @@ func (items OrderSchemaItems) MarshalJSON() ([]byte, error) {
 		return buf.Bytes(), nil
 	}
 
-	if err := items.marshalJSONItem(items[0], buf); err != nil {
+	if err := items.marshalJSONItem(items[0], buf); err != nil { //nolint:gosec // false positive: G602: slice bounds out of range.
 		return nil, err
 	}
 
-	for _, item := range items[1:] {
+	for _, item := range items[1:] { //nolint:gosec // false positive: G602: slice bounds out of range (empty slice doesn't reach here).
 		buf.WriteByte(',')
 		if err := items.marshalJSONItem(item, buf); err != nil {
 			return nil, err

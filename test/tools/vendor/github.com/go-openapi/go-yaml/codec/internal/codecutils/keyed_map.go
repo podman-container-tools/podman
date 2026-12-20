@@ -16,6 +16,10 @@ package codecutils
 type KeyedMap struct {
 	byName map[string]any
 	byKey  map[any]any
+	// Floats records the name of each float64 an own key decoded to, and FloatErr the first collision. See
+	// [FloatNames].
+	Floats   FloatNames
+	FloatErr error
 }
 
 // NewKeyedMap returns an empty KeyedMap with room for size string keys.

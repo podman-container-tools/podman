@@ -1,0 +1,20 @@
+{{- /* The type of a schema in one line, with links to models. */ -}}
+{{- if .IsStream -}}
+  file
+{{- else if eq .GoType "any" "interface{}" -}}
+  any
+{{- else if .IsAliased -}}
+  {{- template "markdownSiteModellink" . -}}
+{{- else if .IsArray -}}
+  []{{ with .Items }}{{ template "markdownSiteType" . }}{{ else }}any{{ end }}
+{{- else if and .IsMap .AdditionalProperties -}}
+  map of {{ template "markdownSiteType" .AdditionalProperties }}
+{{- else if .IsMap -}}
+  map of any
+{{- else if .IsInterface -}}
+  any
+{{- else if .IsPrimitive -}}
+  {{ schemaDocType . }}
+{{- else -}}
+  {{- template "markdownSiteModellink" . -}}
+{{- end -}}

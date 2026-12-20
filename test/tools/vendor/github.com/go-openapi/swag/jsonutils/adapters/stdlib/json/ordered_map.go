@@ -246,7 +246,7 @@ func (s *MapItem) asInterface(in *jlexer) any {
 	case tokenString:
 		return in.String() // consume string
 
-	case tokenNumber, tokenFloat:
+	case tokenNumber:
 		return in.Number()
 
 	case tokenBool:

@@ -1,0 +1,5 @@
+{{- /* The index of the operations. */ -}}
+{{ template "markdownSiteFrontmatter" (dict "Title" "Operations" "Weight" 10 "Params" (dict "kind" "operations")) }}
+{{ if .App.Operations }}
+{{ template "markdownSiteOptable" .App.Operations }}
+{{- end }}

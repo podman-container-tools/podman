@@ -3,11 +3,8 @@
 
 // Package yamlutils provides utilities to work with YAML documents.
 //
-//   - [BytesToYAMLDoc] to construct a [yaml.Node] document
-//   - [YAMLToJSON] to convert a [yaml.Node] document to JSON bytes
-//   - [YAMLMapSlice] to serialize and deserialize YAML with the order of keys maintained
+// Use [BytesToJSON] to convert a YAML document to JSON.
+//
+// To read and write YAML objects with the order of keys maintained,
+// use [github.com/go-openapi/go-yaml/codec.MapSlice]: it replaces [YAMLMapSlice], which is deprecated.
 package yamlutils
-
-import (
-	_ "go.yaml.in/yaml/v3" // for documentation purpose only
-)

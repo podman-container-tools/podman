@@ -157,6 +157,7 @@ func (d *defaultValidator) validateDefaultValueValidAgainstSchema() *Result {
 	return res
 }
 
+//nolint:dupl // maintainers: should refactor since default is almost a mirror of examples
 func (d *defaultValidator) validateDefaultInResponse(
 	resp *spec.Response, responseType, path, method string, responseCode int, operationID string,
 ) *Result {

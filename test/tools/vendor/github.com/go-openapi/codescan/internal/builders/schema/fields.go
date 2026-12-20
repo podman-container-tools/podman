@@ -8,9 +8,12 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"strings"
 
+	"github.com/go-openapi/codescan/internal/builders/common"
 	"github.com/go-openapi/codescan/internal/builders/handlers"
 	"github.com/go-openapi/codescan/internal/builders/resolvers"
+	"github.com/go-openapi/codescan/internal/builders/tagrules"
 	"github.com/go-openapi/codescan/internal/parsers/grammar"
 	"github.com/go-openapi/codescan/internal/scanner"
 	oaispec "github.com/go-openapi/spec"
@@ -21,13 +24,14 @@ import (
 // Per-source extractors (struct field, interface method) build it; applyFieldCarrier consumes it to
 // emit one Swagger property.
 type fieldCarrier struct {
-	name      string     // JSON property name (post-tag, post-mangler)
-	goName    string     // Go identifier (for x-go-name override)
-	propType  types.Type // type to build the property schema from
-	afld      *ast.Field // AST field, used for block-comment lookup
-	fd        fieldDoc   // pre-scanned doc-comment signals
-	isString  bool       // JSON tag's ",string" option (struct only)
-	omitEmpty bool       // affects the nullable rule (struct only)
+	name       string     // JSON property name (post-tag, post-mangler)
+	goName     string     // Go identifier (for x-go-name override)
+	propType   types.Type // type to build the property schema from
+	afld       *ast.Field // AST field, used for block-comment lookup
+	fd         fieldDoc   // pre-scanned doc-comment signals
+	isString   bool       // JSON tag's ",string" option (struct only)
+	omittable  bool       // json tag has ,omitempty or ,omitzero: affects the nullable and required rules (struct only)
+	fromMethod bool       // built from an interface method: no json tag, so InferRequired skips it
 }
 
 // propOwner records the writer of a property: the Go field name and the embed-recursion depth at
@@ -114,21 +118,39 @@ func (s *Builder) applyFieldCarrier(c fieldCarrier, target *oaispec.Schema, name
 		ps.Items = nil
 	}
 
+	// Validation tags (Options.ValidationTags) go in before the comment block, so an annotation
+	// overrides them: `required` on the enclosing object, the other rules on the property.
+	if specs := s.ValidationTags(c.afld); len(specs) > 0 && !c.fromMethod {
+		if common.RequiredByTags(specs) {
+			handlers.SetRequired(target, c.name, true)
+		}
+		locked := c.fd.StrfmtName != "" || c.fd.TypeOverride != ""
+		s.ApplyValidationTags(specs, c.afld, c.propType,
+			tagrules.SchemaTarget(&ps, c.propType, locked, s.FormatAnnotated))
+	}
+
 	s.applyBlockToField(c.afld, target, &ps, c.name)
 
 	// required: inherited from an embedding field (go-swagger#2701), unless the promoted property set
 	// its own required: explicitly.
 	// The flag lives on the enclosing object's Required list, so it is written to target.
-	if s.embedInherited.RequiredSet && s.embedInherited.Required {
+	// Otherwise, with InferRequired, required follows from the field's shape and comment.
+	switch {
+	case s.embedInherited.RequiredSet:
+		if !s.embedInherited.Required {
+			break
+		}
 		if _, ownRequired := s.ParseBlock(c.afld.Doc).GetBool(grammar.KwRequired); !ownRequired {
 			handlers.SetRequired(target, c.name, true)
 		}
+	case s.Ctx.InferRequired() && s.infersRequired(c):
+		handlers.SetRequired(target, c.name, true)
 	}
 
 	if ps.Ref.String() == "" && c.name != c.goName {
 		resolvers.AddExtension(&ps.VendorExtensible, "x-go-name", c.goName, s.skipExtensions)
 	}
-	if _, isPointer := c.propType.(*types.Pointer); isPointer && !c.omitEmpty {
+	if _, isPointer := c.propType.(*types.Pointer); isPointer && !c.omittable {
 		s.applyNullable(&ps)
 	}
 
@@ -265,7 +287,7 @@ func (s *Builder) structFieldCarrier(fld *types.Var, decl *scanner.EntityDecl, t
 		return fieldCarrier{}, false, nil
 	}
 
-	name, ignore, isString, omitEmpty, err := resolvers.ParseFieldTag(afld, fld.Name(), s.Ctx.NameFromTags())
+	name, ignore, isString, omittable, err := resolvers.ParseFieldTag(afld, fld.Name(), s.Ctx.NameFromTags())
 	if err != nil {
 		return fieldCarrier{}, false, err
 	}
@@ -297,7 +319,7 @@ func (s *Builder) structFieldCarrier(fld *types.Var, decl *scanner.EntityDecl, t
 		afld:      afld,
 		fd:        fd,
 		isString:  isString,
-		omitEmpty: omitEmpty,
+		omittable: omittable,
 	}, true, nil
 }
 
@@ -342,12 +364,56 @@ func (s *Builder) methodCarrier(fld *types.Func, decl *scanner.EntityDecl) (fiel
 	}
 
 	return fieldCarrier{
-		name:     name,
-		goName:   fld.Name(),
-		propType: sig.Results().At(0).Type(),
-		afld:     afld,
-		fd:       fd,
+		name:       name,
+		goName:     fld.Name(),
+		propType:   sig.Results().At(0).Type(),
+		afld:       afld,
+		fd:         fd,
+		fromMethod: true,
 	}, true
+}
+
+// infersRequired returns true when nothing about a struct field allows its property to be missing,
+// under the InferRequired rule.
+//
+// The comment block is read directly instead of the emitted property: SkipExtensions drops
+// x-nullable before it is stored, and a $ref'd field moves readOnly and default into an allOf
+// wrapper, or drops them under SkipAllOfCompounding.
+func (s *Builder) infersRequired(c fieldCarrier) bool {
+	if c.fromMethod || c.omittable || c.afld == nil {
+		return false
+	}
+	if _, isPointer := c.propType.Underlying().(*types.Pointer); isPointer {
+		return false
+	}
+
+	block := s.ParseBlock(c.afld.Doc)
+	if block.Has(grammar.KwRequired) || block.Has(grammar.KwDefault) {
+		return false
+	}
+	if readOnly, ok := block.GetBool(grammar.KwReadOnly); ok && readOnly {
+		return false
+	}
+	for ext := range block.Extensions() {
+		if (ext.Name == "x-nullable" || ext.Name == "x-isnullable") && isTrue(ext.Value) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// isTrue returns true for a YAML extension value that reads as true: the boolean, or the string
+// "true" in any case.
+func isTrue(v any) bool {
+	switch val := v.(type) {
+	case bool:
+		return val
+	case string:
+		return strings.EqualFold(val, "true")
+	default:
+		return false
+	}
 }
 
 func (s *Builder) applyNullable(target *oaispec.Schema) {

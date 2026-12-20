@@ -1,0 +1,6 @@
+{{ define "target" }}{{/* The folder of the page of a tag. */}}
+{{ joinFilePath .Target "operations" .Package }}
+{{ end -}}
+{{ define "fileName" }}{{/* The written file name. */}}
+_index.md
+{{ end -}}

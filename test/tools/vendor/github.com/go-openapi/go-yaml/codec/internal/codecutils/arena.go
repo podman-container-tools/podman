@@ -27,6 +27,10 @@ import (
 type Arena struct {
 	text []byte
 	strs []string
+
+	// shared holds the copy made of each long string since Share(true), by the address of its text.
+	// The addresses keep the text alive, so none stands for another string. It is nil while the arena shares nothing.
+	shared map[*byte]string
 }
 
 const (
@@ -37,26 +41,40 @@ const (
 	arenaBig = arenaChunk / 4
 	// arenaSlab sets the number of string headers boxed by one allocation.
 	arenaSlab = 256
+	// arenaShared sets the length from which a string is shared. A map lookup costs more than copying a shorter one.
+	arenaShared = 64
 )
 
-// Clone returns s copied into memory the arena owns.
-func (a *Arena) Clone(s string) string {
+// Share starts or stops sharing. While the arena shares, [Arena.Clone] copies a string of 64 bytes or more once,
+// and returns the same copy each time it receives that string again.
+//
+// Use it to read again the node an alias names: Go strings do not change, so every alias can hold one copy.
+// Share(false) forgets the copies. The text of the strings must stay as it is while the arena shares.
+func (a *Arena) Share(on bool) {
 	switch {
-	case len(s) == 0:
-		return ""
-	case len(s) > arenaBig:
-		return strings.Clone(s)
+	case !on:
+		a.shared = nil
+	case a.shared == nil:
+		a.shared = make(map[*byte]string)
 	}
+}
 
-	if cap(a.text)-len(a.text) < len(s) {
-		a.text = make([]byte, 0, arenaChunk)
+// ShareWith makes a share the copies of b, or stops a sharing when b does not share.
+func (a *Arena) ShareWith(b *Arena) { a.shared = b.shared }
+
+// Clone returns s copied into memory the arena owns. See [Arena.Share].
+func (a *Arena) Clone(s string) string {
+	if a.shared == nil || len(s) < arenaShared {
+		return a.clone(s)
 	}
-	at := len(a.text)
-	a.text = append(a.text, s...)
+	at := unsafe.StringData(s)
+	if held := a.shared[at]; len(held) == len(s) {
+		return held
+	}
+	held := a.clone(s)
+	a.shared[at] = held
 
-	// The chunk is never appended past its capacity, so the bytes just written
-	// stay where they are and the string keeps reading them.
-	return nocopy.String(a.text[at:len(a.text)])
+	return held
 }
 
 // stringProto carries the type word of an any holding a string. Box copies that
@@ -95,4 +113,24 @@ func (a *Arena) Box(s string) any {
 // Value returns s as an any, copied out of the document.
 func (a *Arena) Value(s string) any {
 	return a.Box(a.Clone(s))
+}
+
+// clone returns a copy of s of its own.
+func (a *Arena) clone(s string) string {
+	switch {
+	case len(s) == 0:
+		return ""
+	case len(s) > arenaBig:
+		return strings.Clone(s)
+	}
+
+	if cap(a.text)-len(a.text) < len(s) {
+		a.text = make([]byte, 0, arenaChunk)
+	}
+	at := len(a.text)
+	a.text = append(a.text, s...)
+
+	// The chunk is never appended past its capacity, so the bytes just written
+	// stay where they are and the string keeps reading them.
+	return nocopy.String(a.text[at:len(a.text)])
 }

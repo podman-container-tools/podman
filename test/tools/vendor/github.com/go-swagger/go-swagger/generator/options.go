@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-openapi/analysis"
 	templatesrepo "github.com/go-openapi/codegen/templates-repo"
+	"github.com/go-swagger/go-swagger/generator/internal/funcmaps"
 	"github.com/go-swagger/go-swagger/generator/internal/language"
 )
 
@@ -37,12 +38,14 @@ type GenOpts struct {
 	FlattenOpts                *analysis.FlattenOpts
 	IsClient                   bool
 	IsMarkdown                 bool
+	IsMarkdownSite             bool               // several markdown pages, for Hugo: IsMarkdown is set too
 	machineryBuilt             bool               // guards buildMachinery (language opts, func map)
 	sectionsResolved           bool               // guards resolveSections (default render plan)
 	config                     LanguageDefinition // the configuration file, read once by readConfig
 	specNormalized             bool               // guards normalize (spec path resolution)
 	targetEnsured              bool               // guards ensureTarget (target directory checks)
 	prepared                   bool               // guards Prepare
+	diagnostics                *diagnostics       // wraps OnDiagnostic, see Prepare
 	PropertiesSpecOrder        bool
 	StrictAdditionalProperties bool
 	WithGoRunGoGenerate        bool
@@ -56,6 +59,9 @@ type GenOpts struct {
 	CliPackage             string
 	CliAppName             string // name of cli app. For example "dockerctl"
 	ImplementationPackage  string
+	WithAuthContext        bool // the configure file uses the auth functions that get the request context: KeyAuthCtx, not KeyAuth
+	WithAuth               bool // server: generate auth_{name}.go, with one simple authentication function for each scheme. Excludes WithAuthContext. Client: generate {name}_auth.go, which sends the credentials each operation requires
+	WithAuthRequest        bool // the API has auth functions that get the request: KeyAuthRequest. Excludes WithAuthContext
 	Principal              string
 	PrincipalCustomIface   bool   // user-provided interface for Principal (non-nullable)
 	Target                 string // dir location where generated code is written to
@@ -89,10 +95,13 @@ type GenOpts struct {
 	WantsRootedErrorPath   bool
 	WantsStringer          bool
 	WantsGetters           bool // generate a Get<Field> method for each field on models (--generate-getters)
+	ValidationConstants    bool // generate exported constants for validation parameters (--validation-constants)
 	ReturnErrors           bool
 	WithExtraInitialisms   []string
 	Restricted             bool
 	Rooted                 string
+	AllowDuplicateKeys     bool // accept a YAML mapping that repeats a key, and keep the first value (--allow-duplicate-keys)
+	YAML11                 bool // read YAML specs as YAML 1.1 instead of YAML 1.2 (--yaml11)
 	EnsureTarget           bool // create the target directory when it does not exist
 
 	// InitModule writes a go.mod in the target directory when no module encloses it (--init-module).
@@ -103,6 +112,11 @@ type GenOpts struct {
 	// It defaults to the name of the target directory.
 	ModulePath     string
 	MarkdownOutput string
+
+	// MarkdownAnchors sets how generate markdown declares link targets (--markdown-anchors, or
+	// `markdown: {anchors: ...}`): [MarkdownAnchorsGitHub], the default, or [MarkdownAnchorsAttributes], the default of
+	// [ForMarkdownSite].
+	MarkdownAnchors string
 
 	// VerifyFile receives each generated file in place of writing it to disk.
 	// When Parallel is greater than 1, calls may run concurrently.
@@ -130,7 +144,12 @@ type GenOpts struct {
 	// on [GenOpts.LegacyNaming], [GenOpts.TitleCaseCapsRuns] and [GenOpts.WithSprig].
 	Viper *viper.Viper
 
+	// OnDiagnostic receives the diagnostics of the generator: warnings about the spec, the summary of a run.
+	// The generator calls it from one goroutine at a time. When nil, diagnostics are dropped.
+	OnDiagnostic func(Diagnostic) `json:"-"`
+
 	templates   *templatesrepo.Repository
+	site        *site // the pages of generate markdown site, see pageRef
 	funcMap     template.FuncMap
 	novalidate  bool
 	skipImports bool
@@ -159,6 +178,13 @@ func NewGenOpts(opts ...Option) *GenOpts {
 	return g
 }
 
+// WithDiagnostics sets the callback that receives the diagnostics of the generator.
+//
+// The generator calls it from one goroutine at a time.
+func WithDiagnostics(onDiagnostic func(Diagnostic)) Option {
+	return func(g *GenOpts) { g.OnDiagnostic = onDiagnostic }
+}
+
 // WithSpec sets the source spec location (a file path or an http[s] URL).
 func WithSpec(spec string) Option {
 	return func(g *GenOpts) { g.Spec = spec }
@@ -167,6 +193,23 @@ func WithSpec(spec string) Option {
 // WithTarget sets the directory where generated code is written.
 func WithTarget(target string) Option {
 	return func(g *GenOpts) { g.Target = target }
+}
+
+// Values of [GenOpts.MarkdownAnchors].
+const (
+	// MarkdownAnchorsGitHub declares no ids: links point at the ids renderers derive from the heading text, as GitHub,
+	// GitLab and Hugo do. Headings of link targets hold a label and a go name, such as "Model: Pet".
+	MarkdownAnchorsGitHub = funcmaps.MarkdownAnchorsGitHub
+
+	// MarkdownAnchorsAttributes declares ids with heading attributes, such as "### Pet {#pet}", for Hugo, Pandoc,
+	// kramdown and MkDocs (attr_list).
+	MarkdownAnchorsAttributes = funcmaps.MarkdownAnchorsAttributes
+)
+
+// WithMarkdownAnchors sets how generate markdown declares link targets: [MarkdownAnchorsGitHub] or
+// [MarkdownAnchorsAttributes].
+func WithMarkdownAnchors(anchors string) Option {
+	return func(g *GenOpts) { g.MarkdownAnchors = anchors }
 }
 
 // WithViper sets an optional configuration whose `layout:` sections override the
@@ -254,5 +297,13 @@ func ForMarkdown() Option {
 		g.IsMarkdown = true
 		g.IncludeModel = true
 		g.skipImports = true
+	}
+}
+
+// ForMarkdownSite configures the options to generate a folder of markdown pages, for [GenerateMarkdownSite].
+func ForMarkdownSite() Option {
+	return func(g *GenOpts) {
+		ForMarkdown()(g)
+		g.IsMarkdownSite = true
 	}
 }

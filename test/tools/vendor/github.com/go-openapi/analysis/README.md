@@ -37,6 +37,7 @@ go get github.com/go-openapi/analysis
 * A spec flattener producing a self-contained document bundle, while preserving `$ref`s
 * A spec differ ("diff") to compare two specs and report structural and compatibility changes
 * A spec merger ("mixin") to merge several spec documents into a primary spec
+* Diagnostics for these three: name conflicts when flattening, values dropped when merging, breaking changes when comparing
 * A spec "fixer" ensuring that response descriptions are non empty
 
 ## FAQ

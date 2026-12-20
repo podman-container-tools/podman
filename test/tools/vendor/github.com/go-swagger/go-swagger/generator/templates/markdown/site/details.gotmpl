@@ -1,0 +1,3 @@
+{{- /* The last cell of a row that describes a value: description and allowed values. */ -}}
+{{- with .Description }}{{ hugoCell . }}{{ end }}
+{{- with .Enum }} (one of: {{ range $i, $value := . }}{{ if $i }}, {{ end }}`{{ hugoCell (json $value) }}`{{ end }}){{ end -}}

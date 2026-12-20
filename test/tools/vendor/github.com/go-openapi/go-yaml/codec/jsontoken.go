@@ -15,6 +15,7 @@ import (
 	"github.com/go-openapi/go-yaml/codec/internal/astutils"
 	"github.com/go-openapi/go-yaml/codec/internal/codecutils"
 	yamlerrors "github.com/go-openapi/go-yaml/errors"
+	"github.com/go-openapi/go-yaml/internal/limits"
 	"github.com/go-openapi/go-yaml/internal/nocopy"
 	"github.com/go-openapi/go-yaml/internal/parserpool"
 	"github.com/go-openapi/go-yaml/parser"
@@ -120,6 +121,9 @@ type JSONTokens struct {
 	// An alias writes again everything its anchor names, so a document a few hundred bytes long can name
 	// more values than memory holds.
 	budget int
+	// bounded caps the values and the text written for aliases over the whole stream, as [ToJSON] needs: it has no
+	// caller to stop the range. See limits.Values and limits.Text.
+	bounded bool
 	// oneDocument makes a stream of more than one document an error, instead of converting only its first.
 	oneDocument bool
 
@@ -139,7 +143,7 @@ type JSONTokens struct {
 //
 // The token past the budget stops the conversion with an error matching
 // [github.com/go-openapi/go-yaml/errors.ErrNotJSON], at that token's position.
-// The decoder bounds aliases differently, with ErrExcessiveAliasing, and the two do not match.
+// The decoder and [ToJSON] bound aliases differently, with ErrExcessiveAliasing, and the two do not match.
 //
 // A budget of 0, which is the default, does not bound it.
 func (s *JSONTokens) Budget(tokens int) *JSONTokens {
@@ -279,6 +283,17 @@ type jsonTokener struct {
 	// handed counts those of them that reached the range body instead of a collected run.
 	count  int
 	handed int
+	// built counts the values written for an alias over the whole stream, when JSONTokens.bounded is set. Unlike
+	// count, it includes the tokens that are never handed over, and not the keys nor the closing brackets.
+	built int
+	// text counts the bytes of the keys and the scalars written for an alias, as built counts the values.
+	text aliasText
+	// outermost is the token of the alias being written out, the first of expanding, for the error past the budget.
+	outermost *token.Token
+	// merged counts the entries read by "<<" keys over the whole stream, and meter measures them. A chain of merges
+	// multiplies them without making a token, so JSONTokens.budget does not bound them. See limits.Merges.
+	merged int
+	meter  *astutils.AliasMeter
 
 	// firstDoc holds the index of the document to convert. A "%YAML" or "%TAG" line is a document of its own
 	// in the File's Docs, ahead of the one it applies to. The document to convert is therefore the first one past
@@ -371,6 +386,10 @@ func (t *jsonTokener) Enter(node ast.Node, at parser.Cursor) error {
 	doc := at.Document()
 	if doc != t.doc {
 		t.doc, t.count = doc, 0
+		if t.meter != nil {
+			// The parse hands the nodes of the last document out again.
+			t.meter.Reset()
+		}
 	}
 	t.ended = doc != t.firstDoc
 	if t.ended && t.state.oneDocument && doc > t.firstDoc {
@@ -398,6 +417,7 @@ func (t *jsonTokener) Enter(node ast.Node, at parser.Cursor) error {
 		if frame := t.frame(); frame != nil {
 			frame.mergeValue = true
 			frame.mergeSeq = -1
+			frame.entries++
 			// The parse also records a "<<" written twice as a repeat. Setting
 			// dups here counts it, so the next entry does not take it for its own.
 			if frame.node != nil {
@@ -453,6 +473,8 @@ type tokenMapFrame struct {
 	// mergeSeq holds the depth of a sequence of merge sources, and is -1 when there is none.
 	mergeValue bool
 	mergeSeq   int
+	// entries counts the entries read so far, "<<" included, for the cost of a "<<" naming the mapping.
+	entries int
 
 	// node holds the mapping. The parse appends to its Duplicates as it reads each key.
 	// dups counts the Duplicates entries this frame has seen.
@@ -477,7 +499,9 @@ func (t *jsonTokener) Leave(node ast.Node, at parser.Closing) error {
 		if !inSeq {
 			frame.mergeValue = false
 		}
-		t.mergeFromTree(node, inSeq, astutils.NodeAt(node))
+		if t.countMerges(node, true) {
+			t.mergeFromTree(node, inSeq, astutils.NodeAt(node))
+		}
 
 		return t.halted()
 	}
@@ -645,6 +669,9 @@ func (t *jsonTokener) emit(tok JSONToken) {
 
 		return
 	}
+	if t.state.bounded && len(t.expanding) > 0 && !t.countBuilt(tok) {
+		return
+	}
 
 	if t.peek >= 0 {
 		switch tok.Kind {
@@ -701,6 +728,75 @@ func (t *jsonTokener) emit(tok JSONToken) {
 	if !t.yield(tok) {
 		t.stopped = true
 	}
+}
+
+// countBuilt counts the value opened or held by tok, written for an alias, and reports whether the conversion goes on.
+func (t *jsonTokener) countBuilt(tok JSONToken) bool {
+	if !t.countText(len(tok.Value), t.outermost) {
+		return false
+	}
+	switch tok.Kind {
+	case JSONKey, JSONObjectEnd, JSONArrayEnd:
+		return true
+	default:
+		t.built++
+	}
+
+	if budget := limits.Values(len(t.state.src)); t.built > budget {
+		t.fail(yamlerrors.NewExcessiveAliasing(t.built, budget, t.outermost))
+
+		return false
+	}
+
+	return true
+}
+
+// countText counts n bytes written for the alias at tk, and reports whether the conversion goes on.
+func (t *jsonTokener) countText(n int, tk *token.Token) bool {
+	if !t.state.bounded {
+		return true
+	}
+	t.text.budget = limits.Text(len(t.state.src))
+	t.text.follow(tk)
+	if err := t.text.add(n); err != nil {
+		t.fail(err)
+
+		return false
+	}
+
+	return true
+}
+
+// countMerges counts the entries read by the "<<" keys under node, and by the "<<" naming node where merged is set,
+// through the aliases. It reports whether the conversion goes on.
+func (t *jsonTokener) countMerges(node ast.Node, merged bool) bool {
+	cost := t.aliasMeter().MergeCost(node)
+	read := cost.Held
+	if merged {
+		read = cost.Merged()
+	}
+
+	return t.countMerged(read)
+}
+
+func (t *jsonTokener) aliasMeter() *astutils.AliasMeter {
+	if t.meter == nil {
+		t.meter = astutils.NewAliasMeter(func(n *ast.AliasNode) ast.Node { return n.Target })
+	}
+
+	return t.meter
+}
+
+// countMerged adds read to the entries read by "<<" keys, and reports whether the conversion goes on.
+func (t *jsonTokener) countMerged(read int) bool {
+	t.merged = limits.Add(t.merged, read)
+	if budget := limits.Merges(len(t.state.src)); t.merged > budget {
+		t.fail(yamlerrors.NewExcessiveMerging(t.merged, budget, t.aliasMeter().LastAlias()))
+
+		return false
+	}
+
+	return true
 }
 
 // omapMark records one "!!omap" being handed over, and where its tokens stand in the shape the tag names.
@@ -1008,6 +1104,9 @@ func (t *jsonTokener) emitKey(node ast.Node, at token.Position) {
 func (t *jsonTokener) emitKeyNamed(name string, at token.Position) {
 	tok := JSONToken{Kind: JSONKey, Value: name, At: at}
 	frame := t.frame()
+	if frame != nil {
+		frame.entries++
+	}
 	if frame != nil && frame.node != nil {
 		frame.pending, frame.hasPending = tok, true
 
@@ -1024,9 +1123,34 @@ func (t *jsonTokener) emitKeyNamed(name string, at token.Position) {
 // names the entry of an empty key "null", the word JSON writes for it. The value
 // converter holds the entry under the same name.
 func (t *jsonTokener) keyName(node ast.Node) string {
-	if named := t.throughAlias(node); named != nil {
-		node = named
+	named := t.throughAlias(node)
+	if named == nil {
+		return keyText(node)
 	}
+	name := keyText(named)
+	if len(t.expanding) == 0 {
+		// The key counts as it is handed over where an alias around it is being written out.
+		t.countText(len(name), keyAlias(node).GetToken())
+	}
+
+	return name
+}
+
+// keyAlias returns the alias standing as the key node, under any "?" and anchor, or node itself.
+func keyAlias(node ast.Node) ast.Node {
+	for {
+		switch n := node.(type) {
+		case *ast.MappingKeyNode:
+			node = n.Value
+		case *ast.AnchorNode:
+			node = n.Value
+		default:
+			return node
+		}
+	}
+}
+
+func keyText(node ast.Node) string {
 	if astutils.StandsOnNothing(node) {
 		return "null"
 	}
@@ -1174,6 +1298,14 @@ func (t *jsonTokener) aliasTarget(n *ast.AliasNode) (ast.Node, error) {
 	return n.Target, nil
 }
 
+// expand records that the conversion writes out the node n names. The caller drops the last name of expanding after.
+func (t *jsonTokener) expand(n *ast.AliasNode) {
+	if len(t.expanding) == 0 {
+		t.outermost = n.GetToken()
+	}
+	t.expanding = append(t.expanding, astutils.AnchorName(n.Value))
+}
+
 // emitAlias hands over again everything the alias names.
 //
 // The node comes from [ast.AliasNode.Target]. The parser fills it as it reads,
@@ -1189,8 +1321,10 @@ func (t *jsonTokener) emitAlias(n *ast.AliasNode, at parser.Cursor) {
 		return
 	}
 
-	name := astutils.AnchorName(n.Value)
-	t.expanding = append(t.expanding, name)
+	if !t.countMerges(n, false) {
+		return
+	}
+	t.expand(n)
 	t.emitTree(target, astutils.NodeAt(n))
 	t.expanding = t.expanding[:len(t.expanding)-1]
 }
@@ -1216,8 +1350,7 @@ func (t *jsonTokener) emitTree(node ast.Node, at token.Position) {
 
 			return
 		}
-		name := astutils.AnchorName(n.Value)
-		t.expanding = append(t.expanding, name)
+		t.expand(n)
 		t.emitTree(target, at)
 		t.expanding = t.expanding[:len(t.expanding)-1]
 	case *ast.TagNode:
@@ -1290,9 +1423,10 @@ func (t *jsonTokener) treeEntries(n *ast.MappingNode) ([]treeEntry, bool) {
 	var (
 		entries []treeEntry
 		sources []ast.MapNode
+		index   codecutils.NameIndex
 	)
 	held := func(name string) bool {
-		return slices.ContainsFunc(entries, func(e treeEntry) bool { return e.name == name })
+		return index.Holds(len(entries), func(i int) string { return entries[i].name }, name)
 	}
 
 	// A mapping the walk handed over was checked for repeats as it closed. One read whole was not: collectMerge
@@ -1413,7 +1547,10 @@ func (t *jsonTokener) enterKey(node ast.Node, at parser.Cursor) error {
 	if _, aliased := node.(*ast.AliasNode); aliased {
 		// An alias names the entry as the node its anchor names would, written
 		// as a bare key.
-		t.emitKeyNamed(t.wrappedKeyName(node), astutils.NodeAt(node))
+		name := t.wrappedKeyName(node)
+		if t.countText(len(name), node.GetToken()) {
+			t.emitKeyNamed(name, astutils.NodeAt(node))
+		}
 
 		return t.skipped()
 	}
@@ -1679,7 +1816,9 @@ func (t *jsonTokener) collectMerge(node ast.Node, at parser.Cursor) error {
 		if !inSeq {
 			frame.mergeValue = false
 		}
-		t.mergeFromTree(n, inSeq, astutils.NodeAt(n))
+		if t.countMerges(n, true) {
+			t.mergeFromTree(n, inSeq, astutils.NodeAt(n))
+		}
 
 		return t.skipped()
 	case *ast.AnchorNode, *ast.TagNode:
@@ -1741,7 +1880,7 @@ func (t *jsonTokener) mergeFromTree(node ast.Node, inSeq bool, at token.Position
 
 				return
 			}
-			t.expanding = append(t.expanding, astutils.AnchorName(n.Value))
+			t.expand(n)
 			node = target
 
 			continue
@@ -1817,12 +1956,16 @@ func (t *jsonTokener) closeMapping(at parser.Closing, end *token.Token) {
 	frame := t.maps[len(t.maps)-1]
 	t.maps = t.maps[:len(t.maps)-1]
 
+	var index codecutils.NameIndex
+	brought := func(name string) bool {
+		return index.Holds(len(frame.brought), func(i int) string { return frame.brought[i] }, name)
+	}
 	for _, run := range frame.merged {
 		for _, member := range mergedMembers(run) {
 			// An own key takes precedence over a merged one whatever their order in the document,
 			// and an earlier merge over a later one. at.HoldsKey checks the first rule against the
 			// parse's own key ledger. brought checks the second, which the parse never saw.
-			if at.HoldsKey(member.key) || slices.Contains(frame.brought, member.key) {
+			if at.HoldsKey(member.key) || brought(member.key) {
 				continue
 			}
 			frame.brought = append(frame.brought, member.key)
@@ -1837,6 +1980,7 @@ func (t *jsonTokener) closeMapping(at parser.Closing, end *token.Token) {
 	if n := len(t.inPlace); n > 0 && at.Depth() == t.inPlace[n-1].depth {
 		source := t.inPlace[n-1]
 		t.inPlace = t.inPlace[:n-1]
+		t.countMerged(1 + frame.entries)
 		run := *t.buffer
 		t.buffer = source.held
 		if source.owner >= 0 && source.owner < len(t.maps) && !t.stopped {

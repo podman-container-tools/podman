@@ -26,6 +26,8 @@ trade-offs, and known quirks live here.
 - [§json-dash](#json-dash) — what `json:"-"` does, and the two shapes it is confused with
 - [§method-mangler](#method-mangler) — interface-method JSON-name derivation
 - [§user-overrides](#user-overrides) — explicit user-driven type/format overrides at decl-site and field-site
+- [§infer-required](#infer-required) — `InferRequired`: `required` from field shape (`infersRequired`)
+- [§validation-tags](#validation-tags) — `ValidationTags`: Swagger validations from `binding:` / `validate:` struct tags
 - [§traceability](#traceability) — `x-go-name` / `x-go-package` / `x-go-type` origin extensions and `EmitXGoType`
 - [§additional-properties](#additional-properties) — the `swagger:additionalProperties` decl-level marker
 - [§pattern-properties](#pattern-properties) — the typed `swagger:patternProperties` decl-level marker
@@ -622,6 +624,13 @@ via allOf regardless — see [§embedded](#embedded)). Default off ⇒ output
 unchanged. Pinned by `testdata/enhancements/default-allof-embeds/` +
 `integration/coverage_default_allof_embeds_test.go`.
 
+A `required:` on such an embed (go-swagger#2701) travels with it: the allOf arm passes
+`embedInherited` down around `buildAllOf`, as `buildPlainEmbed` does, so an inline member lists
+the promoted properties in its own `required`. A `$ref` member cannot: its properties belong to the
+shared definition, so `warnRequiredBehindRef` raises `scan.ineffective-annotation` on the embed.
+An explicit `swagger:allOf` never gets this far: the grammar rejects `required:` under it
+(`parse.context-invalid`). Pinned by `TestCoverage_EmbedInheritanceAllOf`.
+
 The `swagger:allOf` arg, when present, is recorded as
 `x-class: <arg>` on the outer schema (`fd.AllOfClass`). This is the
 discriminator hint downstream go-swagger consumes.
@@ -1091,8 +1100,8 @@ several names on one line (`R, G, B, A uint8`) expands to one
 AST `*ast.Field` is the same node for all of them, so the name must
 come from the var, not `field.Names[0]` (go-swagger#2638). A json
 rename names a single field, so it is dropped for a multi-name group
-(each member keeps its Go name) while `-`, `,omitempty` and `,string`
-still apply to every member.
+(each member keeps its Go name) while `-`, `,omitempty`, `,omitzero`
+and `,string` still apply to every member.
 
 This asymmetry is intentional, not a quirk:
 
@@ -1287,6 +1296,64 @@ Semantics:
   under the default flags (see [§ref-override](#ref-override)).
 
 See `.claude/plans/features/swagger-description-override-design.md`.
+
+---
+
+## <a id="infer-required"></a>§infer-required — `InferRequired`: `required` from field shape
+
+With `InferRequired` on, `applyFieldCarrier` adds a struct field's property to the enclosing
+schema's `Required` list when `infersRequired` returns true: the field is not a pointer
+(`propType.Underlying()`), its json tag is not `omittable` (`,omitempty` / `,omitzero`), and its
+comment block has no `x-nullable: true`, no `x-isnullable: true`, no `readOnly: true`, no `default:`
+and no `required:` line. go-swagger#3275.
+
+- **Precedence.** An explicit `required:` on the field wins (the walker writes it; `infersRequired`
+  then returns false). Required inherited from an embedding field (go-swagger#2701,
+  `embedInherited`) comes next: when the embed sets `required:`, true or false, inference is skipped
+  for its promoted fields.
+- **The comment block, not the emitted schema.** `SkipExtensions` drops `x-nullable` before it is
+  stored, and a `$ref`'d field moves `readOnly`/`default` into an allOf wrapper (or drops them under
+  `SkipAllOfCompounding`). `infersRequired` reads `s.ParseBlock(afld.Doc)` so these modes infer the
+  same list.
+- **Interface methods are skipped** (`fieldCarrier.fromMethod`): a method has no json tag, so the
+  author has no way to opt out.
+- **Slices, maps and interfaces are required.** encoding/json writes their key even when nil (as
+  `null`), and go-openapi/validate checks `required` by key presence only. The `null` then fails the
+  type check, required or not.
+- **Scope.** Only the schema builder infers, so `swagger:parameters` non-body fields and response
+  headers (SimpleSchema mode, other builders) never do. A body parameter's schema does.
+
+Witness: `testdata/enhancements/infer-required` + `TestCoverage_InferRequired` (goldens off / on /
+with `DefaultAllOfForEmbeds`).
+
+---
+
+## <a id="validation-tags"></a>§validation-tags — `ValidationTags`: Swagger validations from validation struct tags
+
+`Options.ValidationTags` names struct-tag keys (`binding` for gin, `validate` for go-playground) whose
+values are go-playground/validator rules. `common.Builder.ValidationTags` parses each listed key
+through `internal/parsers/validatetag` (one `TagSpec` per key) and records
+`scan.invalid-validation-tag` for a tag the validator would refuse.
+
+- **`required`.** `common.RequiredByTags` checks for `required` on the value itself (not after `dive`,
+  not inside a `|` disjunction); `applyFieldCarrier` calls `handlers.SetRequired` on the enclosing
+  object.
+- **Every other rule** goes through `internal/builders/tagrules`: `Apply` takes the field's Go type
+  and a `Target` (`SchemaTarget` here; `ParamTarget` / `HeaderTarget` in the parameters and responses
+  builders) and writes through `ifaces.ValidationBuilder`. `KindOf` peels the Go type to the
+  validator's kind, which picks the keyword (`min` → `minLength`, `minimum`, `minItems` or
+  `minProperties`). A rule is written only when the emitted type matches that kind; otherwise, and on
+  a `$ref` level, it raises `scan.unapplied-validation-tag` (Hint). `dive` continues on `Items` or on
+  `AdditionalProperties`.
+- **Order gives precedence.** Tags are applied *before* `applyBlockToField`, so a comment annotation
+  overwrites them. A field-level `swagger:strfmt` / `swagger:type`, or one on the type's declaration
+  (`common.Builder.FormatAnnotated`), sets `Target.FormatLocked`: a tag format does not replace it.
+  Inference (`infersRequired`) runs after and only adds.
+- Interface-method properties carry no tag and are skipped.
+
+Not done: tag validations on a `$ref`'d field (would need `refOverrideCollector`). Witness:
+`testdata/enhancements/validation-tags{,-rules}` + `TestCoverage_ValidationTags{,Rules}`, and
+`tagrules_test.go` per mapping row.
 
 ---
 

@@ -1,0 +1,81 @@
+{{- /* The page of the API. */ -}}
+{{- $title := .App.Name }}{{ $description := "" }}
+{{- with .App.Info }}{{ with .Title }}{{ $title = . }}{{ end }}{{ $description = .Description }}{{ end -}}
+{{ template "markdownSiteFrontmatter" (dict "Title" $title "Params" (dict "kind" "api")) }}
+{{- with $description }}
+
+{{ hugoText . }}
+{{- end }}
+{{- template "markdownSiteExternaldocs" .App }}
+{{- template "markdownSiteContents" .App }}
+{{- with .App.Info }}
+  {{- if or .Version .License .Contact .TermsOfService }}
+
+## About this API
+{{ with .Version }}
+* Version: {{ hugoCell . }}
+    {{- end }}
+    {{- with .License }}
+* License: {{ if and .Name .URL }}[{{ hugoCell .Name }}]({{ .URL }}){{ else }}{{ hugoCell .Name }}{{ .URL }}{{ end }}
+    {{- end }}
+    {{- with .Contact }}
+* Contact: {{ hugoCell .Name }}{{ with .Email }} <{{ . }}>{{ end }}{{ with .URL }} <{{ . }}>{{ end }}
+    {{- end }}
+    {{- with .TermsOfService }}
+* Terms of service: {{ hugoCell . }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+
+## Base URL
+{{ $base := printf "%s%s" .App.Host .App.BasePath }}
+{{- range .App.Schemes }}
+* `{{ . }}://{{ $base }}`
+{{- end }}
+{{- range .App.ExtraSchemes }}
+* `{{ . }}://{{ $base }}`
+{{- end }}
+{{- if or .App.Consumes .App.Produces }}
+
+## Media types
+
+| Request | Response |
+|---|---|
+| {{ range .App.Consumes }}{{ range .AllSerializers }}`{{ .MediaType }}` {{ end }}{{ end }}| {{ range .App.Produces }}{{ range .AllSerializers }}`{{ .MediaType }}` {{ end }}{{ end }}|
+{{- end }}
+{{- if .App.SecurityDefinitions }}
+
+## Authentication
+  {{- range .App.SecurityDefinitions }}
+
+### {{ hugoCell .ID }}
+    {{- with .Description }}
+
+{{ hugoText . }}
+    {{- end }}
+{{ if .IsClientCert }}
+* TLS client certificate
+    {{- else }}
+* Type: {{ .Type }}{{ if .Source }}, in {{ .Source }}{{ with .Name }} `{{ hugoCell . }}`{{ end }}{{ end }}
+    {{- end }}
+    {{- if .IsOAuth2 }}
+      {{- with .Flow }}
+* Flow: {{ . }}
+      {{- end }}
+      {{- with .AuthorizationURL }}
+* Authorization URL: {{ . }}
+      {{- end }}
+      {{- with .TokenURL }}
+* Token URL: {{ . }}
+      {{- end }}
+      {{- if .ScopesDesc }}
+
+| Scope | Description |
+|---|---|
+        {{- range .ScopesDesc }}
+| `{{ hugoCell .Name }}` | {{ hugoCell .Description }} |
+        {{- end }}
+      {{- end }}
+    {{- end }}
+  {{- end }}
+{{- end }}
