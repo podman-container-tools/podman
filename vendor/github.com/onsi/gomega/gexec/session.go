@@ -109,6 +109,10 @@ This allows you to make gbytes.Say matcher assertions against stdout without hav
 	Eventually(session).Should(gbytes.Say("foo"))
 */
 func (s *Session) Buffer() *gbytes.Buffer {
+	// gbytes.Say calls this on whatever it is given; nil makes it fail the assertion rather than panic
+	if s == nil {
+		return nil
+	}
 	return s.Out
 }
 

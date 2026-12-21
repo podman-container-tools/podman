@@ -137,11 +137,11 @@ func isEmptyYAMLDocument(document *yaml.Node) bool {
 func (matcher *MatchYAMLMatcher) toStrings(actual any) (actualFormatted, expectedFormatted string, err error) {
 	actualString, ok := toString(actual)
 	if !ok {
-		return "", "", fmt.Errorf("MatchYAMLMatcher matcher requires a string, stringer, or []byte.  Got actual:\n%s", format.Object(actual, 1))
+		return "", "", fmt.Errorf("MatchYAMLMatcher matcher requires a string, []byte, fmt.Stringer or json.RawMessage.  Got actual:\n%s", format.Object(actual, 1))
 	}
 	expectedString, ok := toString(matcher.YAMLToMatch)
 	if !ok {
-		return "", "", fmt.Errorf("MatchYAMLMatcher matcher requires a string, stringer, or []byte.  Got expected:\n%s", format.Object(matcher.YAMLToMatch, 1))
+		return "", "", fmt.Errorf("MatchYAMLMatcher matcher requires a string, []byte, fmt.Stringer or json.RawMessage.  Got expected:\n%s", format.Object(matcher.YAMLToMatch, 1))
 	}
 
 	return actualString, expectedString, nil
