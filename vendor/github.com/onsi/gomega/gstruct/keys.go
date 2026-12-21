@@ -113,7 +113,7 @@ func (m *KeysMatcher) FailureMessage(actual any) (message string) {
 	for i := range m.failures {
 		failures[i] = m.failures[i].Error()
 	}
-	return format.Message(reflect.TypeOf(actual).Name(),
+	return format.Message(actual,
 		fmt.Sprintf("to match keys: {\n%v\n}\n", strings.Join(failures, "\n")))
 }
 

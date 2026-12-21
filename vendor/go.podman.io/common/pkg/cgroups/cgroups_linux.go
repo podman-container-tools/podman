@@ -64,22 +64,34 @@ var handlers = map[string]statFunc{
 	Blkio:  blkioStat,
 }
 
-// AvailableControllers get string:bool map of all the available controllers.
-func AvailableControllers() ([]string, error) {
-	controllers := []string{}
-	controllersFile := filepath.Join(cgroupRoot, "cgroup.controllers")
-
+// AvailableControllersPath returns the cgroup directory AvailableControllers
+// reads from: the root cgroup, or the current process cgroup when rootless.
+func AvailableControllersPath() (string, error) {
 	// rootless cgroupv2: check available controllers for current user, systemd or servicescope will inherit
 	if unshare.IsRootless() {
 		userSlice, err := getCgroupPathForCurrentProcess()
 		if err != nil {
-			return controllers, err
+			return "", err
 		}
 		// userSlice already contains '/' so not adding here
-		basePath := cgroupRoot + userSlice
-		controllersFile = filepath.Join(basePath, "cgroup.controllers")
+		return cgroupRoot + userSlice, nil
 	}
-	controllersFileBytes, err := os.ReadFile(controllersFile)
+	return cgroupRoot, nil
+}
+
+// AvailableControllers get string:bool map of all the available controllers.
+func AvailableControllers() ([]string, error) {
+	basePath, err := AvailableControllersPath()
+	if err != nil {
+		return []string{}, err
+	}
+	return AvailableControllersAt(basePath)
+}
+
+// AvailableControllersAt returns the controllers listed in basePath/cgroup.controllers.
+func AvailableControllersAt(basePath string) ([]string, error) {
+	controllers := []string{}
+	controllersFileBytes, err := os.ReadFile(filepath.Join(basePath, "cgroup.controllers"))
 	if err != nil {
 		return nil, fmt.Errorf("failed while reading controllers for cgroup v2: %w", err)
 	}

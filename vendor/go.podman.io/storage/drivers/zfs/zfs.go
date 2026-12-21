@@ -13,6 +13,7 @@ import (
 	"time"
 
 	zfs "github.com/mistifyio/go-zfs/v4"
+	"github.com/moby/sys/mountinfo"
 	"github.com/opencontainers/selinux/go-selinux/label"
 	"github.com/sirupsen/logrus"
 	graphdriver "go.podman.io/storage/drivers"
@@ -145,28 +146,14 @@ func parseOptions(opt []string) (zfsOptions, error) {
 }
 
 func lookupZfsDataset(rootdir string) (string, error) {
-	var stat unix.Stat_t
-	if err := unix.Stat(rootdir, &stat); err != nil {
-		return "", fmt.Errorf("failed to access '%s': %w", rootdir, err)
-	}
-	wantedDev := stat.Dev
-
-	mounts, err := mount.GetMounts()
+	mi, err := mountinfo.MountOf(rootdir)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("failed to find mount for '%s': %w", rootdir, err)
 	}
-	for _, m := range mounts {
-		if err := unix.Stat(m.Mountpoint, &stat); err != nil {
-			logrus.WithField("storage-driver", "zfs").Debugf("failed to stat '%s' while scanning for zfs mount: %v", m.Mountpoint, err)
-			continue // may fail on fuse file systems
-		}
-
-		if stat.Dev == wantedDev && m.FSType == "zfs" {
-			return m.Source, nil
-		}
+	if mi.FSType != "zfs" {
+		return "", fmt.Errorf("failed to find zfs dataset mounted on '%s' in /proc/mounts", rootdir)
 	}
-
-	return "", fmt.Errorf("failed to find zfs dataset mounted on '%s' in /proc/mounts", rootdir)
+	return mi.Source, nil
 }
 
 // Driver holds information about the driver, such as zfs dataset, options and cache.

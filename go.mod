@@ -48,8 +48,8 @@ require (
 	github.com/moby/sys/user v0.5.1
 	github.com/moby/term v0.5.2
 	github.com/nxadm/tail v1.4.11
-	github.com/onsi/ginkgo/v2 v2.39.0
-	github.com/onsi/gomega v1.46.0
+	github.com/onsi/ginkgo/v2 v2.39.1
+	github.com/onsi/gomega v1.47.1
 	github.com/opencontainers/cgroups v0.1.2
 	github.com/opencontainers/go-digest v1.0.0
 	github.com/opencontainers/image-spec v1.1.1
@@ -192,3 +192,9 @@ require (
 	gopkg.in/tomb.v1 v1.0.0-20141024135613-dd632973f1e7 // indirect
 	tags.cncf.io/container-device-interface/specs-go v1.1.1 // indirect
 )
+
+replace go.podman.io/common => github.com/njagan04/container-libs/common v0.0.0-20261221160302-cce46d9df252
+
+replace go.podman.io/storage => github.com/njagan04/container-libs/storage v0.0.0-20261221160302-cce46d9df252
+
+replace go.podman.io/image/v5 => github.com/njagan04/container-libs/image/v5 v5.0.0-20261221160302-cce46d9df252

@@ -16,13 +16,19 @@ package gomega
 import (
 	"errors"
 	"fmt"
+	"reflect"
+	"runtime"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/onsi/gomega/internal"
 	"github.com/onsi/gomega/types"
 )
 
-const GOMEGA_VERSION = "1.46.0"
+var gomegaType = reflect.TypeOf((*Gomega)(nil)).Elem()
+
+const GOMEGA_VERSION = "1.47.1"
 
 const nilGomegaPanic = `You are trying to make an assertion, but haven't registered Gomega's fail handler.
 If you're using Ginkgo then you probably forgot to put your assertion in an It().
@@ -162,6 +168,190 @@ func InterceptGomegaFailure(f func()) (err error) {
 
 	f()
 	return err
+}
+
+// VerifyAll runs every assertion in the function it is passed and reports all of the failures at once,
+// instead of stopping at the first.  If anything failed, VerifyAll makes a single failure through the
+// registered fail handler, located at the call to VerifyAll, that lists each failed assertion in order
+// with the file and line of the Expect (or Eventually, or Consistently) that failed, honouring the offset
+// of ExpectWithOffset and WithOffset but not GinkgoHelper.  If nothing failed VerifyAll does nothing.
+//
+// VerifyAll takes one of two kinds of function.  The first makes its assertions with the global DSL:
+//
+//	VerifyAll(func() {
+//		Expect(a).To(Equal(1))
+//		Expect(b).To(Equal(2))
+//	})
+//
+// This works by swapping the global fail handler for the duration of the function, as
+// InterceptGomegaFailures does, so it is not safe to use from several goroutines at once, nor to make
+// assertions from goroutines the function starts.  For those, pass a function that takes a Gomega and
+// make the assertions through it:
+//
+//	VerifyAll(func(g Gomega) {
+//		g.Expect(a).To(Equal(1))
+//		g.Eventually(b).Should(Equal(2))
+//	})
+//
+// Here the global fail handler is never touched, so any number of VerifyAll calls can run in parallel.
+//
+// If the function panics, the failures recorded so far (if any) are reported, noting the panic, and the
+// original panic value is then raised again.  A fail handler that itself panics, as Ginkgo's does,
+// takes the place of that second panic.
+//
+// Anything that ends the spec from inside the function - Skip, Ginkgo's Fail, a global Expect made in the
+// func(g Gomega) form by mistake - wins, and the failures recorded so far are lost.
+//
+// The report goes through the global fail handler, so VerifyAll needs RegisterFailHandler (as Ginkgo does)
+// or RegisterTestingT(t) to have been called.
+//
+// Any other argument is a failure; VerifyAll does not panic on it.
+func VerifyAll(assertions any) {
+	ensureDefaultGomegaIsConfigured()
+	internalGomega(Default).THelper()
+	fail := internalGomega(Default).Fail
+
+	fn, takesGomega := verifyAllFunction(assertions)
+	if !fn.IsValid() {
+		fail(fmt.Sprintf("VerifyAll must be passed a func() or a func(g Gomega) that returns nothing, but was passed %s", describeVerifyAllArgument(assertions)), 1)
+		return
+	}
+
+	recorder := &verifyAllRecorder{}
+	reportAfterGoexit := func() {
+		internalGomega(Default).THelper()
+		fail(verifyAllMessage(recorder.failures(), false, nil), 0)
+	}
+
+	panicked, panicValue := recordPanicIfFailed(recorder, reportAfterGoexit, func() {
+		if takesGomega {
+			fn.Call([]reflect.Value{reflect.ValueOf(NewGomega(recorder.record))})
+		} else {
+			interceptWith(recorder.record, func() { fn.Call(nil) })
+		}
+	})
+
+	failures := recorder.failures()
+	if len(failures) == 0 {
+		return
+	}
+	fail(verifyAllMessage(failures, panicked, panicValue), 1)
+	if panicked {
+		panic(panicValue)
+	}
+}
+
+// verifyAllRecorder collects failures under a lock because the g handed to a VerifyAll function can be
+// used from goroutines the function starts.
+type verifyAllRecorder struct {
+	lock     sync.Mutex
+	recorded []string
+}
+
+// record is a fail handler.  Its callerSkip counts frames up from record to the failing assertion, as
+// Ginkgo's Fail reads it.
+func (r *verifyAllRecorder) record(message string, callerSkip ...int) {
+	skip := 0
+	if len(callerSkip) > 0 {
+		skip = callerSkip[0]
+	}
+	_, file, line, _ := runtime.Caller(skip + 1)
+	entry := fmt.Sprintf("%s:%d\n%s", file, line, indentVerifyAllMessage(message))
+	r.lock.Lock()
+	defer r.lock.Unlock()
+	r.recorded = append(r.recorded, entry)
+}
+
+func (r *verifyAllRecorder) failures() []string {
+	r.lock.Lock()
+	defer r.lock.Unlock()
+	return append([]string(nil), r.recorded...)
+}
+
+func indentVerifyAllMessage(message string) string {
+	lines := strings.Split(message, "\n")
+	for i, line := range lines {
+		if line != "" {
+			lines[i] = "    " + line
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// verifyAllFunction returns assertions as a reflect.Value if it is a non-nil func() or func(Gomega),
+// and the zero Value if it is anything else.
+func verifyAllFunction(assertions any) (fn reflect.Value, takesGomega bool) {
+	fn = reflect.ValueOf(assertions)
+	if fn.Kind() != reflect.Func || fn.IsNil() {
+		return reflect.Value{}, false
+	}
+	t := fn.Type()
+	switch {
+	case t.NumOut() != 0 || t.IsVariadic():
+		return reflect.Value{}, false
+	case t.NumIn() == 0:
+		return fn, false
+	case t.NumIn() == 1 && t.In(0) == gomegaType:
+		return fn, true
+	}
+	return reflect.Value{}, false
+}
+
+func describeVerifyAllArgument(assertions any) string {
+	if assertions == nil {
+		return "nil"
+	}
+	if fn := reflect.ValueOf(assertions); fn.Kind() == reflect.Func && fn.IsNil() {
+		return fmt.Sprintf("a nil %T", assertions)
+	}
+	return fmt.Sprintf("a value of type %T", assertions)
+}
+
+// recordPanicIfFailed runs f.  A panic in f is left alone, so the original stack survives, unless
+// something failed first; then it is recovered so the caller can report the failures and raise it again.
+// If f ends the goroutine instead (t.FailNow does), the failures are reported by reportAfterGoexit
+// before the goroutine finishes.
+func recordPanicIfFailed(recorder *verifyAllRecorder, reportAfterGoexit func(), f func()) (panicked bool, panicValue any) {
+	completed := false
+	defer func() {
+		if completed || len(recorder.failures()) == 0 {
+			return
+		}
+		panicked, panicValue = true, recover()
+		if panicValue == nil {
+			panicked = false
+			reportAfterGoexit()
+		}
+	}()
+	f()
+	completed = true
+	return
+}
+
+// interceptWith runs f with the global fail handler replaced by fail.  The swap is visible to every goroutine.
+func interceptWith(fail types.GomegaFailHandler, f func()) {
+	originalHandler := internalGomega(Default).Fail
+	internalGomega(Default).Fail = fail
+	defer func() {
+		internalGomega(Default).Fail = originalHandler
+	}()
+	f()
+}
+
+func verifyAllMessage(failures []string, panicked bool, panicValue any) string {
+	noun := "assertions"
+	if len(failures) == 1 {
+		noun = "assertion"
+	}
+	header := fmt.Sprintf("VerifyAll: %d %s failed", len(failures), noun)
+	if panicked {
+		header += ", then the function panicked"
+	}
+	message := header + "\n\n" + strings.Join(failures, "\n\n")
+	if panicked {
+		message += fmt.Sprintf("\n\nThe function panicked with: %v", panicValue)
+	}
+	return message
 }
 
 func ensureDefaultGomegaIsConfigured() {

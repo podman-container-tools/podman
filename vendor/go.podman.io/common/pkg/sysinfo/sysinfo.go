@@ -25,7 +25,7 @@ type SysInfo struct {
 	// Whether bridge-nf-call-ip6tables is supported or not
 	BridgeNFCallIP6TablesDisabled bool
 
-	// Whether the cgroup has the mountpoint of "devices" or not
+	// Whether the devices cgroup can be used (not in a user namespace)
 	CgroupDevicesEnabled bool
 }
 

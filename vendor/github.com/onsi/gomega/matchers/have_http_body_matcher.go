@@ -90,15 +90,19 @@ func (matcher *HaveHTTPBodyMatcher) body(actual any) ([]byte, error) {
 		return matcher.cachedBody, nil
 	}
 
+	var resp *http.Response
 	switch a := actual.(type) {
 	case *http.Response:
-		matcher.cachedResponse = a
-		return body(a)
+		resp = a
 	case *httptest.ResponseRecorder:
-		matcher.cachedResponse = a
-		return body(a.Result())
-	default:
+		if a != nil {
+			resp = a.Result()
+		}
+	}
+	if resp == nil {
 		return nil, fmt.Errorf("HaveHTTPBody matcher expects *http.Response or *httptest.ResponseRecorder. Got:\n%s", format.Object(actual, 1))
 	}
 
+	matcher.cachedResponse = actual
+	return body(resp)
 }
