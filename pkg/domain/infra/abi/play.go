@@ -1085,7 +1085,13 @@ func (ic *ContainerEngine) playKubePod(ctx context.Context, podName string, podY
 	}
 
 	ctrNames := make(map[string]string)
+	initTmpfsVolumes := make(map[string]struct{})
 	for _, initCtr := range podYAML.Spec.InitContainers {
+		for _, mount := range initCtr.VolumeMounts {
+			if v := volumes[mount.Name]; v != nil && v.Type == kube.KubeVolumeTypeEmptyDirTmpfs {
+				initTmpfsVolumes[v.Source] = struct{}{}
+			}
+		}
 		// Error out if same name is used for more than one container
 		if _, ok := ctrNames[initCtr.Name]; ok {
 			return nil, nil, fmt.Errorf("the pod %q is invalid; duplicate container name %q detected", podName, initCtr.Name)
@@ -1306,7 +1312,7 @@ func (ic *ContainerEngine) playKubePod(ctx context.Context, podName string, podY
 
 	if options.Start != types.OptionalBoolFalse {
 		// Start the containers
-		podStartErrors, err := pod.Start(ctx)
+		podStartErrors, err := ic.startKubePod(ctx, pod, initTmpfsVolumes)
 		if err != nil && !errors.Is(err, define.ErrPodPartialFail) {
 			return nil, nil, err
 		}
@@ -1362,6 +1368,26 @@ func (ic *ContainerEngine) playKubePod(ctx context.Context, podName string, podY
 	report.Pods = append(report.Pods, playKubePod)
 
 	return &report, sdNotifyProxies, nil
+}
+
+// Hold a mount reference during startup so init container cleanup cannot
+// unmount the tmpfs and erase its contents before the next container starts.
+func (ic *ContainerEngine) startKubePod(ctx context.Context, pod *libpod.Pod, initTmpfsVolumes map[string]struct{}) (map[string]error, error) {
+	for name := range initTmpfsVolumes {
+		vol, err := ic.Libpod.GetVolume(name)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := vol.Mount(); err != nil {
+			return nil, fmt.Errorf("mounting emptyDir volume %s: %w", name, err)
+		}
+		defer func() {
+			if err := vol.Unmount(); err != nil {
+				logrus.Errorf("Unmounting emptyDir volume %s: %v", name, err)
+			}
+		}()
+	}
+	return pod.Start(ctx)
 }
 
 // buildImageFromContainerfile builds the container image and returns its details if these conditions are met:
