@@ -8,7 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -56,7 +56,13 @@ func (g *GenOpts) Prepare() error {
 		return nil
 	}
 
+	g.diagnostics = newDiagnostics(g.OnDiagnostic)
+
 	if err := g.readConfig(); err != nil {
+		return err
+	}
+
+	if err := g.resolveMarkdownAnchors(); err != nil {
 		return err
 	}
 
@@ -127,6 +133,14 @@ func (g *GenOpts) validate() error {
 		return fmt.Errorf("you shouldn't specify an absolute path in --server-package: %s", g.ServerPackage)
 	}
 
+	if g.WithAuth && g.WithAuthContext {
+		return errors.New("--with-auth and --with-auth-context exclude each other: use one of them")
+	}
+
+	if g.WithAuthRequest && g.WithAuthContext {
+		return errors.New("--with-auth-request and --with-auth-context exclude each other: the request has the context")
+	}
+
 	return nil
 }
 
@@ -156,6 +170,7 @@ func (g *GenOpts) buildMachinery() {
 	}
 
 	g.funcMap = funcmaps.DefaultFuncMap(g.LanguageOpts, g.WithSprig) // extra features for specific scopes may be merged later
+	maps.Copy(g.funcMap, funcmaps.MarkdownFuncMap(g.LanguageOpts, g.MarkdownAnchors))
 
 	// set defaults for flattening options
 	if g.FlattenOpts == nil {
@@ -196,6 +211,10 @@ func (g *GenOpts) buildMachinery() {
 		codegenfuncs.Coalesce(g.funcMap, cliFuncMap(g.LanguageOpts.Mangler))
 	}
 
+	if g.IsMarkdownSite {
+		g.funcMap["pageRef"] = g.pageRef
+	}
+
 	if g.IsMarkdown {
 		codegenfuncs.Coalesce(g.funcMap, markdownFuncMap())
 	}
@@ -226,7 +245,7 @@ func (g *GenOpts) resolveSections() error {
 //
 // A `formatting:` section replaces [GenOpts.Formatting]. A `naming:` or `templates:` section may turn on
 // [GenOpts.LegacyNaming], [GenOpts.TitleCaseCapsRuns] or [GenOpts.WithSprig]; it never turns off what a flag turned
-// on.
+// on. A `markdown:` section sets [GenOpts.MarkdownAnchors] when no flag did.
 func (g *GenOpts) readConfig() error {
 	if g.Viper == nil {
 		return nil
@@ -243,6 +262,28 @@ func (g *GenOpts) readConfig() error {
 	g.LegacyNaming = g.LegacyNaming || g.config.Naming.Legacy
 	g.TitleCaseCapsRuns = g.TitleCaseCapsRuns || g.config.Naming.TitleCaseCapsRuns
 	g.WithSprig = g.WithSprig || g.config.Templates.Sprig
+	if g.MarkdownAnchors == "" {
+		g.MarkdownAnchors = g.config.Markdown.Anchors
+	}
+
+	return nil
+}
+
+// resolveMarkdownAnchors defaults [GenOpts.MarkdownAnchors] to [MarkdownAnchorsGitHub], or to [MarkdownAnchorsAttributes] for a
+// markdown site, and rejects an unknown value,
+// such as one read from a configuration file.
+func (g *GenOpts) resolveMarkdownAnchors() error {
+	switch g.MarkdownAnchors {
+	case "":
+		g.MarkdownAnchors = MarkdownAnchorsGitHub
+		if g.IsMarkdownSite {
+			g.MarkdownAnchors = MarkdownAnchorsAttributes
+		}
+	case MarkdownAnchorsGitHub, MarkdownAnchorsAttributes:
+	default:
+		return fmt.Errorf("invalid markdown anchors %q: use %q or %q",
+			g.MarkdownAnchors, MarkdownAnchorsGitHub, MarkdownAnchorsAttributes)
+	}
 
 	return nil
 }
@@ -395,7 +436,8 @@ func (g *GenOpts) warnIdleTemplateFiles() {
 			return nil
 		}
 
-		log.Printf("warning: template %q in --template-dir doesn't override anything", asset)
+		g.diagnostics.reportf(SeverityWarning, CodeTemplateOverride, "",
+			"template %q in --template-dir does not override any built-in template", asset)
 
 		return nil
 	})

@@ -43,7 +43,7 @@ func toCamelCase(str string, isBig bool) string {
 	}
 
 	buf := &stringBuilder{}
-	var isFirstRuneUpper bool
+	var isFirstRuneCapitalized bool
 	var r0, r1 rune
 	var r0Unit, r1Unit string
 	var size int
@@ -55,10 +55,10 @@ func toCamelCase(str string, isBig bool) string {
 		str = str[size:]
 
 		if !isConnector(r0) {
-			isFirstRuneUpper = unicode.IsUpper(r0)
+			isFirstRuneCapitalized = isCapitalizedRune(r0)
 
 			if isBig {
-				r0 = unicode.ToUpper(r0)
+				r0 = unicode.ToTitle(r0)
 			} else {
 				r0 = unicode.ToLower(r0)
 			}
@@ -91,14 +91,14 @@ func toCamelCase(str string, isBig bool) string {
 		}
 
 		if isConnector(r1) {
-			isFirstRuneUpper = unicode.IsUpper(r0)
-			r0 = unicode.ToUpper(r0)
+			isFirstRuneCapitalized = isCapitalizedRune(r0)
+			r0 = unicode.ToTitle(r0)
 		} else {
-			if isFirstRuneUpper {
-				if unicode.IsUpper(r0) {
+			if isFirstRuneCapitalized {
+				if isCapitalizedRune(r0) {
 					r0 = unicode.ToLower(r0)
 				} else {
-					isFirstRuneUpper = false
+					isFirstRuneCapitalized = false
 				}
 			}
 
@@ -247,6 +247,15 @@ const (
 	otherWord
 )
 
+// isCapitalizedRune reports whether r starts a capitalized word: uppercase
+// letters (Lu) and titlecase letters (Lt) such as ǅ are both treated as
+// capitalized. It is only a word-boundary predicate for case conversions.
+// It does not mean ToUpper and ToTitle are interchangeable: ToTitle must be
+// used whenever a titlecase form is required in the output.
+func isCapitalizedRune(r rune) bool {
+	return unicode.IsUpper(r) || unicode.IsTitle(r)
+}
+
 func nextWord(str string) (wt wordType, word, remaining string) {
 	if len(str) == 0 {
 		return
@@ -300,7 +309,7 @@ func nextWord(str string) (wt wordType, word, remaining string) {
 			remaining = remaining[size:]
 		}
 
-	case unicode.IsUpper(r):
+	case isCapitalizedRune(r):
 		wt = upperCaseWord
 		remaining = remaining[size:]
 
@@ -311,7 +320,7 @@ func nextWord(str string) (wt wordType, word, remaining string) {
 		r, size = nextValidRune(remaining, r)
 
 		switch {
-		case unicode.IsUpper(r):
+		case isCapitalizedRune(r):
 			prevSize := size
 			offset += size
 			remaining = remaining[size:]
@@ -319,7 +328,7 @@ func nextWord(str string) (wt wordType, word, remaining string) {
 			for len(remaining) > 0 {
 				r, size = nextValidRune(remaining, r)
 
-				if !unicode.IsUpper(r) {
+				if !isCapitalizedRune(r) {
 					break
 				}
 
@@ -343,7 +352,7 @@ func nextWord(str string) (wt wordType, word, remaining string) {
 			for len(remaining) > 0 {
 				r, size = nextValidRune(remaining, r)
 
-				if !isAlphabet(r) || unicode.IsUpper(r) {
+				if !isAlphabet(r) || isCapitalizedRune(r) {
 					break
 				}
 
@@ -359,7 +368,7 @@ func nextWord(str string) (wt wordType, word, remaining string) {
 		for len(remaining) > 0 {
 			r, size = nextValidRune(remaining, r)
 
-			if !isAlphabet(r) || unicode.IsUpper(r) {
+			if !isAlphabet(r) || isCapitalizedRune(r) {
 				break
 			}
 
@@ -433,7 +442,7 @@ func toLower(buf *stringBuilder, wt wordType, str string, connector rune) {
 
 		if isConnector(r) {
 			buf.WriteRune(connector)
-		} else if unicode.IsUpper(r) {
+		} else if isCapitalizedRune(r) {
 			buf.WriteRune(unicode.ToLower(r))
 		} else if size == 1 {
 			// Preserve invalid bytes that decode to utf8.RuneError.
@@ -447,6 +456,15 @@ func toLower(buf *stringBuilder, wt wordType, str string, connector rune) {
 }
 
 // SwapCase will swap characters case from upper to lower or lower to upper.
+//
+// It uses Unicode simple case mappings: uppercase (Lu) and titlecase (Lt)
+// letters are mapped with the simple lowercase mapping, and lowercase (Ll)
+// letters with the simple uppercase mapping. The lowercase branch must stay
+// on the uppercase mapping, not the titlecase mapping: for example, 46
+// Georgian lowercase letters have an identity titlecase mapping, so ა would
+// stay unchanged instead of becoming Ა.
+//
+// SwapCase is not an involution for cased digraphs: ǅ → ǆ → Ǆ → ǆ.
 func SwapCase(str string) string {
 	var r rune
 	var size int
@@ -457,7 +475,7 @@ func SwapCase(str string) string {
 		r, size = utf8.DecodeRuneInString(str)
 
 		switch {
-		case unicode.IsUpper(r):
+		case isCapitalizedRune(r):
 			buf.WriteRune(unicode.ToLower(r))
 
 		case unicode.IsLower(r):

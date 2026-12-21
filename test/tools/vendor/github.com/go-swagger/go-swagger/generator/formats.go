@@ -146,7 +146,7 @@ var formatMapping = map[string]map[string]string{
 		// plus the following aliases:
 		//  - "datetime" alias for the more official "date-time"
 		//  - "objectid" and "ObjectId" aliases for "bsonobjectid"
-		"binary":       "io.ReadCloser",
+		"binary":       "strfmt.Binary",
 		"byte":         "strfmt.Base64",
 		"creditcard":   "strfmt.CreditCard",
 		"date":         "strfmt.Date",
@@ -229,7 +229,8 @@ var customFormatters = map[string]struct{}{
 	"strfmt.UUID4":      {},
 	"strfmt.UUID5":      {},
 	// the following interfaces do not generate validations
-	"io.ReadCloser": {}, // for "format": "binary" (server side)
-	"io.Writer":     {}, // for "format": "binary" (client side)
+	"strfmt.Binary": {},
+	"io.ReadCloser": {}, // for a streamed body or response, or "type": "file" (server side)
+	"io.Writer":     {}, // for a streamed response (client side)
 	// NOTE: runtime.File is not a customFormatter
 }

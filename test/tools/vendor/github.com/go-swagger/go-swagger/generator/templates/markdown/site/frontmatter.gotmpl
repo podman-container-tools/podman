@@ -1,0 +1,21 @@
+{{- /* The front matter of a page, from a dict: Title, and optionally LinkTitle, Description, Weight, Params (a dict).
+      JSON strings are valid YAML. */ -}}
+---
+title: {{ json .Title }}
+{{- with .LinkTitle }}
+linkTitle: {{ json . }}
+{{- end }}
+{{- with .Description }}
+description: {{ json . }}
+{{- end }}
+{{- with .Weight }}
+weight: {{ . }}
+{{- end }}
+{{- with .Params }}
+params:
+  {{- range $key, $value := . }}
+  {{ $key }}: {{ json $value }}
+  {{- end }}
+{{- end }}
+---
+{{- /* keep the blank line after the front matter in the pages */ -}}

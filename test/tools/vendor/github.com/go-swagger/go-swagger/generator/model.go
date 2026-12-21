@@ -6,7 +6,6 @@ package generator
 import (
 	"errors"
 	"fmt"
-	"log"
 	"maps"
 	"os"
 	"path"
@@ -59,7 +58,7 @@ func GenerateModels(modelNames []string, opts *GenOpts) error {
 		return err
 	}
 
-	return generator.Generate()
+	return opts.summarize(generator.Generate())
 }
 
 // GenerateDefinition generates a single model file for some schema definitions.
@@ -112,7 +111,6 @@ func GenerateDefinition(modelNames []string, opts *GenOpts) error {
 	}
 
 	limit := max(opts.Parallel, 1)
-	log.Printf("rendering %d models (parallel: %d)", len(built), limit)
 
 	var genGroup errgroup.Group
 	genGroup.SetLimit(limit)
@@ -121,13 +119,12 @@ func GenerateDefinition(modelNames []string, opts *GenOpts) error {
 			if err := newRenderer(opts).renderDefinition(mod); err != nil {
 				return fmt.Errorf("could not generate model %s: %w", mod.Name, err)
 			}
-			log.Println("generated model", mod.Name)
 
 			return nil
 		})
 	}
 
-	return genGroup.Wait()
+	return opts.summarize(genGroup.Wait())
 }
 
 func dumpDefinition(mod *GenDefinition) error {
@@ -146,6 +143,9 @@ func dumpDefinition(mod *GenDefinition) error {
 // quadratic in the size of the spec (go-swagger/go-swagger#3151).
 type modelAnalysis struct {
 	discriminators *discInfo
+
+	// diagnostics receives the observations of the analysis, see [GenOpts.OnDiagnostic].
+	diagnostics *diagnostics
 }
 
 func newModelAnalysis(specDoc *loads.Document, analyzed *analysis.Spec, opts *GenOpts) *modelAnalysis {
@@ -155,6 +155,7 @@ func newModelAnalysis(specDoc *loads.Document, analyzed *analysis.Spec, opts *Ge
 
 	return &modelAnalysis{
 		discriminators: discriminatorInfo(analyzed, opts),
+		diagnostics:    opts.diagnostics,
 	}
 }
 
@@ -172,11 +173,19 @@ func makeGenDefinitionWithAnalysis(name, pkg string, schema spec.Schema, specDoc
 		// We do this at the top level because of the possibility of aliased types which always bubble up validation to types which
 		// are referring to them. This results in correct but inelegant code with empty validations.
 		gd.HasValidations = shallowValidationLookup(gd.GenSchema)
+		warnEmptyAdditionalProperties(opts.diagnostics, gd.GenSchema)
 	}
 	return gd, err
 }
 
-//nolint:gocognit,gocyclo,cyclop // TODO(fredbi): refactor
+// warnEmptyAdditionalProperties reports a schema with an empty additionalProperties schema.
+func warnEmptyAdditionalProperties(diagnostics *diagnostics, sch GenSchema) {
+	if sch.HasAdditionalProperties && sch.AdditionalProperties == nil {
+		diagnostics.reportf(SeverityWarning, CodeEmptySchema, "", "the additionalProperties schema of %q is empty: skipped", sch.Name)
+	}
+}
+
+//nolint:gocyclo,cyclop // maintainers: refactor
 func shallowValidationLookup(sch GenSchema) bool {
 	// scan top level need for validations
 	//
@@ -185,10 +194,6 @@ func shallowValidationLookup(sch GenSchema) bool {
 	// to establish a distinction between HasValidations (e.g. carries on validations)
 	// and NeedsValidation (e.g. should have a Validate method with something in it).
 	// The latter was almost not used anyhow.
-
-	if sch.HasAdditionalProperties && sch.AdditionalProperties == nil {
-		log.Printf("warning: schema for additional properties in schema %q is empty. skipped", sch.Name)
-	}
 
 	if sch.IsArray && sch.HasValidations {
 		return true
@@ -235,11 +240,11 @@ func shallowValidationLookup(sch GenSchema) bool {
 }
 
 func isExternal(schema spec.Schema) bool {
-	extType, ok := hasExternalType(schema.Extensions)
+	extType, ok := hasExternalType(nil, schema.Extensions) // the type resolver reports a bad x-go-type
 	return ok && !extType.Embedded
 }
 
-//nolint:gocognit,maintidx // TODO(fredbi): refactor
+//nolint:gocognit,maintidx // maintainers: refactor
 func makeGenDefinitionHierarchy(name, pkg, container string, schema spec.Schema, specDoc *loads.Document, opts *GenOpts, sharedAnalysis *modelAnalysis) (*GenDefinition, error) {
 	// Check if model is imported from external package using x-go-type
 	receiver := "m"
@@ -264,6 +269,7 @@ func makeGenDefinitionHierarchy(name, pkg, container string, schema spec.Schema,
 	}
 
 	pg := schemaGenContext{
+		diagnostics:                opts.diagnostics,
 		Path:                       "",
 		Name:                       name,
 		Receiver:                   receiver,
@@ -284,6 +290,7 @@ func makeGenDefinitionHierarchy(name, pkg, container string, schema spec.Schema,
 		WantsRootedErrorPath:       opts.WantsRootedErrorPath,
 		WantsStringer:              opts.WantsStringer,
 		WantsGetters:               opts.WantsGetters,
+		ValidationConstants:        opts.ValidationConstants,
 		WantsEnumCI:                opts.AllowEnumCI,
 		mangler:                    opts.LanguageOpts.Mangler,
 		pascalize:                  pascalize,
@@ -332,7 +339,8 @@ func makeGenDefinitionHierarchy(name, pkg, container string, schema spec.Schema,
 		swsp := specDoc.Spec()
 		for i, ss := range schema.AllOf {
 			if pg.GenSchema.AllOf == nil {
-				log.Printf("warning: resolved schema for subtype %q.AllOf[%d] is empty. skipped", name, i)
+				opts.diagnostics.reportf(SeverityWarning, CodeEmptySchema, pointerTo("definitions", name, "allOf", strconv.Itoa(i)),
+					"the resolved schema of allOf[%d] in %q is empty: skipped", i, name)
 				continue
 			}
 			ref := ss.Ref
@@ -424,7 +432,7 @@ func makeGenDefinitionHierarchy(name, pkg, container string, schema spec.Schema,
 		GenSchema:      pg.GenSchema,
 		DependsOn:      pg.Dependencies,
 		DefaultImports: defaultImports,
-		ExtraSchemas:   gatherExtraSchemas(pg.ExtraSchemas),
+		ExtraSchemas:   gatherExtraSchemas(opts.diagnostics, pg.ExtraSchemas),
 		Imports:        imports,
 		External:       isExternal(schema),
 	}, nil
@@ -493,6 +501,9 @@ type schemaGenContext struct {
 	WantsRootedErrorPath       bool
 	WantsStringer              bool
 	WantsGetters               bool
+	ValidationConstants        bool
+	constParent                string // owning type used to prefix validation constant names
+	constPlace                 string // "", "value", or "additional items"
 	WithXML                    bool
 	WantsEnumCI                bool
 	Index                      int
@@ -527,6 +538,9 @@ type schemaGenContext struct {
 	mangler   naming.Mangler
 	pascalize func(string) string
 	jsonify   func(any) (string, error)
+
+	// diagnostics receives the observations of the model builder, see [GenOpts.OnDiagnostic]. Branches share it.
+	diagnostics *diagnostics
 }
 
 func (sg *schemaGenContext) NewSliceBranch(schema *spec.Schema) *schemaGenContext {
@@ -554,6 +568,7 @@ func (sg *schemaGenContext) NewSliceBranch(schema *spec.Schema) *schemaGenContex
 	pg.Schema = *schema
 	pg.Required = false
 	pg.IsElem = true
+	pg.constPlace = ""
 	if sg.IsVirtual {
 		pg.TypeResolver = sg.TypeResolver.NewWithModelName(sg.TypeResolver.ModelName)
 	}
@@ -586,6 +601,7 @@ func (sg *schemaGenContext) NewAdditionalItems(schema *spec.Schema) *schemaGenCo
 		pg.Schema = *schema
 	}
 	pg.Required = false
+	pg.constPlace = "additional items"
 	return pg
 }
 
@@ -616,6 +632,7 @@ func (sg *schemaGenContext) NewStructBranch(name string, schema spec.Schema) *sc
 	pg.ValueExpr = pg.ValueExpr + "." + goident.SchemaName(&schema, name, sg.mangler)
 	pg.Schema = schema
 	pg.IsProperty = true
+	pg.constPlace = ""
 	if slices.Contains(sg.Schema.Required, name) {
 		pg.Required = true
 	}
@@ -647,6 +664,7 @@ func (sg *schemaGenContext) NewAdditionalProperty(schema spec.Schema) *schemaGen
 		pg.Path = sg.Path + "+\".\"+" + pg.KeyVar
 	}
 	pg.IsElem = true
+	pg.constPlace = "value"
 	// propagates the special IsNullable override for maps of slices and
 	// maps of aliased types.
 	pg.GenSchema.IsMapNullOverride = sg.GenSchema.IsMapNullOverride
@@ -712,20 +730,26 @@ func (sg *schemaGenContext) schemaValidations() sharedValidations {
 		// when readOnly or default is specified, this disables Required validation (Swagger-specific)
 		isRequired = false
 		if sg.Required {
-			log.Printf("warning: properties with a default value or readOnly should not be required [%s]", sg.Name)
+			sg.diagnostics.reportf(SeverityWarning, CodeRequiredDefault, "",
+				"property %q is required, with a default value or readOnly: the required validation is skipped", sg.Name)
 		}
 	}
 
 	v := model.Validations()
+	if model.Format == binary {
+		// the type resolver clears these later on, with a warning: see [guardFormatConflicts]
+		v.ClearStringValidations()
+		v.Enum = nil
+	}
 	return sharedValidations{
-		Required:            sg.Required, /* TODO(fred): guard for cases with discriminator field, default and readOnly*/
+		Required:            sg.Required, /* maintainers: guard for cases with discriminator field, default and readOnly*/
 		SchemaValidations:   v,
 		HasSliceValidations: v.HasArrayValidations() || v.HasEnum(),
 		HasValidations:      hasValidations(&model, isRequired),
 	}
 }
 
-//nolint:gocognit,gocyclo,cyclop,maintidx // TODO(fredbi): refactor
+//nolint:gocognit,gocyclo,cyclop,maintidx // maintainers: refactor
 func (sg *schemaGenContext) buildProperties() error {
 	for k, v := range sg.Schema.Properties {
 		vv := v
@@ -869,7 +893,8 @@ func (sg *schemaGenContext) buildProperties() error {
 			// this is the discriminator property:
 			// it is required, but forced as non-nullable,
 			// since we never fill it with a zero-value
-			// TODO: when no other property than discriminator, there is no validation
+			//
+			// maintainers: when no other property than discriminator, there is no validation
 			emprop.GenSchema.IsNullable = false
 		}
 		if emprop.GenSchema.IsBaseType {
@@ -890,7 +915,8 @@ func (sg *schemaGenContext) buildProperties() error {
 			if ok {
 				emprop.GenSchema.CustomTag = tagAsStr
 			} else {
-				log.Printf("warning: expect %s extension to be a string, got: %v. Skipped", extensions.GoCustomTag, customTag)
+				sg.diagnostics.reportf(SeverityWarning, CodeInvalidExtension, "",
+					"%s extension on %q must be a string, got %v: skipped", extensions.GoCustomTag, sg.Name, customTag)
 			}
 		}
 		sg.GenSchema.Properties = append(sg.GenSchema.Properties, emprop.GenSchema)
@@ -900,7 +926,7 @@ func (sg *schemaGenContext) buildProperties() error {
 	return nil
 }
 
-//nolint:gocognit // TODO(fredbi): refactor
+//nolint:gocognit // maintainers: refactor
 func (sg *schemaGenContext) buildAllOf() error {
 	if len(sg.Schema.AllOf) == 0 {
 		return nil
@@ -988,7 +1014,8 @@ func (sg *schemaGenContext) buildAllOf() error {
 	}
 
 	if hasArray > 1 || (hasArray > 0 && hasNonArray > 0) {
-		log.Printf("warning: cannot generate serializable allOf with conflicting array definitions in %s", sg.Container)
+		sg.diagnostics.reportf(SeverityWarning, CodeAllOfConflict, "",
+			"allOf in %q has conflicting array definitions: its JSON serialization is not supported", sg.Container)
 	}
 
 	// AllOf types are always considered nullable, except when an extension says otherwise
@@ -1005,7 +1032,7 @@ func (sg *schemaGenContext) buildAllOf() error {
 	return nil
 }
 
-//nolint:gocognit,gocyclo,cyclop,maintidx // TODO(fredbi): refactor
+//nolint:gocognit,gocyclo,cyclop,maintidx // maintainers: refactor
 func (sg *schemaGenContext) buildAdditionalProperties() error {
 	if sg.Schema.AdditionalProperties == nil {
 		if sg.Schema.MinProperties == nil && sg.Schema.MaxProperties == nil {
@@ -1194,6 +1221,7 @@ func (sg *schemaGenContext) makeNewStruct(name string, schema spec.Schema) *sche
 	}
 	sp.Definitions[name] = schema
 	pg := schemaGenContext{
+		diagnostics:                sg.diagnostics,
 		Path:                       "",
 		Name:                       name,
 		Receiver:                   sg.Receiver,
@@ -1208,6 +1236,7 @@ func (sg *schemaGenContext) makeNewStruct(name string, schema spec.Schema) *sche
 		IncludeValidator:           sg.IncludeValidator,
 		IncludeModel:               sg.IncludeModel,
 		StrictAdditionalProperties: sg.StrictAdditionalProperties,
+		ValidationConstants:        sg.ValidationConstants,
 		StructTags:                 sg.StructTags,
 		mangler:                    sg.mangler,
 		pascalize:                  sg.pascalize,
@@ -1258,7 +1287,13 @@ func (sg *schemaGenContext) buildArray() error {
 	sg.MergeResult(elProp, false)
 
 	sg.GenSchema.IsBaseType = elProp.GenSchema.IsBaseType
+	// ItemsEnum is the enum of the innermost items, through nested arrays: every depth calls the same
+	// validate<Name>ItemsEnum helper.
 	sg.GenSchema.ItemsEnum = elProp.GenSchema.Enum
+	nestedItemsEnum := len(sg.GenSchema.ItemsEnum) == 0 && elProp.GenSchema.IsArray && len(elProp.GenSchema.ItemsEnum) > 0
+	if nestedItemsEnum {
+		sg.GenSchema.ItemsEnum = elProp.GenSchema.ItemsEnum
+	}
 	elProp.GenSchema.Suffix = "Items"
 
 	elProp.GenSchema.IsNullable = tpe.IsNullable && !tpe.HasDiscriminator
@@ -1302,6 +1337,12 @@ func (sg *schemaGenContext) buildArray() error {
 	sg.GenSchema.IsCustomFormatter = false
 
 	sg.GenSchema.Items = &schemaCopy
+	switch {
+	case nestedItemsEnum:
+		sg.GenSchema.ItemsEnumSchema = schemaCopy.ItemsEnumSchema
+	case len(sg.GenSchema.ItemsEnum) > 0:
+		sg.GenSchema.ItemsEnumSchema = &schemaCopy
+	}
 	if sg.Named {
 		sg.GenSchema.AliasedType = sg.GenSchema.GoType
 	}
@@ -1309,7 +1350,6 @@ func (sg *schemaGenContext) buildArray() error {
 	return nil
 }
 
-//nolint:gocognit // TODO(fredbi): refactor
 func (sg *schemaGenContext) buildItems() error {
 	if sg.Schema.Items == nil {
 		// in swagger, arrays MUST have an items schema
@@ -1511,7 +1551,7 @@ func (sg *schemaGenContext) shortCircuitNamedRef() (bool, error) {
 		tpe.GoType = sg.TypeResolver.goTypeName(path.Base(sg.Schema.Ref.String()))
 		tpe.Pkg = sg.TypeResolver.definitionPkg
 
-		tpe.IsNullable = tpx.IsNullable // TODO
+		tpe.IsNullable = tpx.IsNullable
 		tpe.IsNullableSet = tpx.IsNullableSet
 		tpe.IsInterface = tpx.IsInterface
 		tpe.IsStream = tpx.IsStream
@@ -1696,8 +1736,6 @@ func (sg *schemaGenContext) checkNeedsPointer(outer *GenSchema, sch *GenSchema, 
 // NOTE: at the moment, we decide to align the type of the outer element (map) to the type of the inner element
 // The opposite could be done and result in non nullable primitive elements. If we do so, the validation
 // code needs to be adapted by removing IsZero() and Required() calls in codegen.
-//
-//nolint:gocognit // TODO(fredbi): refactor
 func (sg *schemaGenContext) buildMapOfNullable(sch *GenSchema) {
 	outer := &sg.GenSchema
 	if sch == nil {
@@ -1737,7 +1775,7 @@ func (sg *schemaGenContext) buildMapOfNullable(sch *GenSchema) {
 	}
 }
 
-//nolint:gocognit,gocyclo,cyclop,maintidx // TODO(fredbi): refactor
+//nolint:gocognit,gocyclo,cyclop,maintidx // maintainers: refactor
 func (sg *schemaGenContext) makeGenSchema() error {
 	sg.GenSchema.Example = ""
 	if sg.Schema.Example != nil {
@@ -1845,14 +1883,16 @@ func (sg *schemaGenContext) makeGenSchema() error {
 			sg.GenSchema.HasValidations = !tpe.IsInterface && !tpe.IsStream && !tpe.SkipExternalValidation
 			sg.GenSchema.IsAliased = sg.GenSchema.HasValidations
 
-			log.Printf("INFO: type %s is external, with inferred spec type %s, referred to as %s", sg.GenSchema.Name, sg.GenSchema.GoType, extType)
+			sg.diagnostics.reportf(SeverityHint, CodeExternalType, "",
+				"type %s is external, with inferred spec type %s, referred to as %s", sg.GenSchema.Name, sg.GenSchema.GoType, extType)
 			sg.GenSchema.GoType = extType
 			sg.GenSchema.AliasedType = extType
+			sg.assignOwnValidationConstants()
 
 			// short circuit schema building for external types
 			return nil
 		}
-		// TODO: case for embedded types as anonymous definitions
+		// maintainers: handle case for embedded types as anonymous definitions
 		return errors.New("ERROR: inline definitions embedded types are not supported")
 	}
 
@@ -1884,6 +1924,12 @@ func (sg *schemaGenContext) makeGenSchema() error {
 	sg.GenSchema.IsBaseType = sg.GenSchema.HasDiscriminator
 	sg.GenSchema.IsElem = prev.IsElem
 	sg.GenSchema.IsProperty = prev.IsProperty
+	sg.assignOwnValidationConstants()
+	// Children are prefixed with this type so a nested "name" does not collide
+	// with a "name" on the parent schema.
+	if sg.Named && sg.GenSchema.GoName != "" {
+		sg.constParent = sg.GenSchema.GoName
+	}
 
 	if err := sg.buildProperties(); err != nil {
 		return err
@@ -1952,7 +1998,7 @@ func goName(sch *spec.Schema, orig string) string {
 
 func hasContextValidations(model *spec.Schema) bool {
 	// always assume ref needs context validate
-	// TODO: find away to determine ref needs context validate or not
+	// maintainers: find a way to determine ref needs context validate or not
 	if model.ReadOnly || model.Ref.String() != "" {
 		return true
 	}
@@ -1986,7 +2032,7 @@ func hasValidations(model *spec.Schema, isRequired bool) bool {
 }
 
 func hasFormatValidation(tpe resolvedType) bool {
-	if tpe.IsCustomFormatter && !tpe.IsStream && !tpe.IsBase64 {
+	if tpe.IsCustomFormatter && !tpe.IsStream && !tpe.IsBase64 && !tpe.IsBinary {
 		return true
 	}
 	if tpe.IsArray && tpe.ElemType != nil {

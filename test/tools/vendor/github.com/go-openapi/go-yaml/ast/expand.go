@@ -7,23 +7,19 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/go-openapi/go-yaml/internal/limits"
 	"github.com/go-openapi/go-yaml/token"
 )
 
-// ErrAliasBudget is returned by [ExpandAliases], and with [ErrKYAML] by a KYAML render, for a tree whose aliases
-// expand to more nodes than its budget: 1024, and 32 for each node of the tree. A chain of aliases multiplies what it
-// names, so a few hundred bytes of YAML can name hundreds of millions of nodes. The decoder bounds a decode by the
-// same rule, counted in bytes.
+// ErrAliasBudget is returned by [ExpandAliases] and [FoldMerges], and with [ErrKYAML] by a KYAML render, for a tree
+// whose aliases expand to more nodes than its budget, or whose merges read more entries than that: 1024, and 32 for
+// each node of the tree. A chain of aliases multiplies what it names, so a few hundred bytes of YAML can name hundreds
+// of millions of nodes. The decoder bounds a decode by the same rule, counted in bytes.
 var ErrAliasBudget = errors.New("the aliases expand to more nodes than the tree accounts for")
 
 // ErrAliasCycle is returned by [ExpandAliases] for an alias inside the node it names, as in "&x [ *x ]": the
 // expansion has no end.
 var ErrAliasCycle = errors.New("an alias stands inside the node it names")
-
-const (
-	aliasBudgetFloor   = 1024
-	aliasBudgetPerNode = 32
-)
 
 // ExpandAliases replaces every alias under n with a copy of the node it names, and removes every anchor, which no
 // alias names any more. It edits the tree in place; pass a [Clone] of n to keep n as it was.
@@ -40,7 +36,7 @@ const (
 // an error.
 func ExpandAliases(n Node) error {
 	ex := expansion{
-		budget:    aliasBudget(countNodes(n)),
+		budget:    limits.Values(countNodes(n)),
 		expanding: make(map[Node]bool),
 	}
 	_, err := ex.node(n)
@@ -219,11 +215,6 @@ func (ex *expansion) alias(alias *AliasNode) (Node, error) {
 	}
 
 	return ex.node(copied)
-}
-
-// aliasBudget returns the nodes a tree of n nodes may expand to.
-func aliasBudget(n int) int {
-	return aliasBudgetFloor + aliasBudgetPerNode*n
 }
 
 // countNodes counts the nodes under n, n included. It does not follow an alias.

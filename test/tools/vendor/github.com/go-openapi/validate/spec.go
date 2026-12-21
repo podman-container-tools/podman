@@ -6,7 +6,6 @@ package validate
 import (
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -567,6 +566,7 @@ func (s *SpecValidator) validatePathParamPresence(path string, fromPath, fromOpe
 func (s *SpecValidator) validateReferenced() *Result {
 	used := s.localRefTargets()
 	sw := s.spec.Spec()
+	addDiscriminatorSubtypes(sw.Definitions, used)
 
 	var res Result
 	res.MergeAsWarnings(unusedComponents(swaggerParameters, sortedKeys(sw.Parameters), used, unusedParamMsg))
@@ -584,21 +584,54 @@ func (s *SpecValidator) validateReferenced() *Result {
 func (s *SpecValidator) localRefTargets() map[string]struct{} {
 	used := make(map[string]struct{})
 	for _, r := range s.analyzer.AllRefs() {
-		ref := r.String()
-		if !strings.HasPrefix(ref, "#") {
-			continue
+		if target := localRefTarget(r); target != "" {
+			used[target] = struct{}{}
 		}
-
-		if decoded, err := url.PathUnescape(ref); err == nil {
-			ref = decoded
-		}
-		used[ref] = struct{}{}
 	}
 
 	return used
 }
 
-// unusedComponents warns about each component of a section that no local $ref targets.
+// localRefTarget returns the percent-decoded fragment of a fragment-only $ref, or an empty string.
+func localRefTarget(ref spec.Ref) string {
+	target := ref.GetURL()
+	if target == nil || !strings.HasPrefix(target.String(), "#") {
+		return ""
+	}
+
+	return "#" + target.Fragment
+}
+
+// addDiscriminatorSubtypes marks named descendants of discriminator bases as used.
+// Each child's allOf reference already counts as an explicit use of its parent.
+func addDiscriminatorSubtypes(definitions spec.Definitions, used map[string]struct{}) {
+	// parent->[]child.
+	childrenOf := make(map[string][]string)
+	var pending []string
+	for name, schema := range definitions {
+		ref := "#/" + swaggerDefinitions + "/" + jsonpointer.Escape(name)
+		if schema.Discriminator != "" {
+			pending = append(pending, ref)
+		}
+		for i := range schema.AllOf {
+			if parent := localRefTarget(schema.AllOf[i].Ref); parent != "" {
+				childrenOf[parent] = append(childrenOf[parent], ref)
+			}
+		}
+	}
+
+	for i := 0; i < len(pending); i++ {
+		parent := pending[i]
+		for _, child := range childrenOf[parent] {
+			used[child] = struct{}{}
+			pending = append(pending, child)
+		}
+		// Visit each parent's children once, even when allOf references form a cycle.
+		delete(childrenOf, parent)
+	}
+}
+
+// unusedComponents warns about each component that has no explicit or implicit use.
 //
 // A component is known by its local $ref, such as "#/definitions/a~1b" for the definition "a/b".
 func unusedComponents(section string, names []string, used map[string]struct{}, msg func(string) errors.Error) *Result {
@@ -941,13 +974,13 @@ func (s *SpecValidator) firstUnresolvableRef() pathSegments {
 	found := false
 
 	for _, r := range s.analyzer.AllRefs() {
-		value := r.String()
-		if !strings.HasPrefix(value, "#/") {
+		target := localRefTarget(r)
+		if !strings.HasPrefix(target, "#/") {
 			// a remote reference cannot be checked against the document alone
 			continue
 		}
 
-		pointer, err := jsonpointer.New(strings.TrimPrefix(value, "#"))
+		pointer, err := jsonpointer.New(strings.TrimPrefix(target, "#"))
 		if err != nil {
 			continue
 		}
@@ -955,7 +988,7 @@ func (s *SpecValidator) firstUnresolvableRef() pathSegments {
 			continue
 		}
 
-		at := s.refLocations.at(value)
+		at := s.refLocations.at(r.String())
 		if !found || at.pointer() < first.pointer() {
 			first, found = at, true
 		}

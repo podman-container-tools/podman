@@ -1,0 +1,9 @@
+{{- /* The page of a model. */ -}}
+{{ template "markdownSiteFrontmatter" (dict "Title" .Model.Name "Description" .Model.Title "Weight" .Weight "Params" (dict "kind" "model")) }}
+{{- with .Model.Description }}
+
+{{ hugoText . }}
+{{- end }}
+{{- template "markdownSiteExternaldocs" .Model }}
+{{- template "markdownSiteSchema" .Model }}
+{{- template "markdownSiteInlined" .Model.ExtraSchemas }}

@@ -6,7 +6,6 @@ package goident
 import (
 	"fmt"
 	"go/token"
-	"log"
 	"strings"
 
 	"github.com/go-swagger/go-swagger/generator/internal/extensions"
@@ -56,6 +55,24 @@ func IsQualifiedType(s string) bool {
 	return true
 }
 
+// builtinTypes lists the Go types an x-go-type may name without an import: the predeclared basic types, and []byte.
+var builtinTypes = map[string]struct{}{
+	"bool": {}, "string": {}, "byte": {}, "rune": {}, "[]byte": {},
+	"int": {}, "int8": {}, "int16": {}, "int32": {}, "int64": {},
+	"uint": {}, "uint8": {}, "uint16": {}, "uint32": {}, "uint64": {}, "uintptr": {},
+	"float32": {}, "float64": {}, "complex64": {}, "complex128": {},
+}
+
+// IsBuiltinType reports whether s is a Go builtin type that needs no import: a predeclared basic type such as
+// "string" or "int64", or "[]byte".
+//
+// It is an allowlist: "[]byte" is the only accepted type that is not a plain identifier.
+func IsBuiltinType(s string) bool {
+	_, ok := builtinTypes[s]
+
+	return ok
+}
+
 // validateGoIdentifierExtension validates an x-go-name value that is emitted as a
 // Go identifier. It returns a descriptive error when the value is not a plain Go
 // identifier.
@@ -67,19 +84,17 @@ func validateGoIdentifierExtension(value string) error {
 	return fmt.Errorf("%s value %q is not a valid Go identifier: a spec-supplied Go name is emitted verbatim into generated source and must match the Go identifier syntax", extensions.GoName, value)
 }
 
-// SanitizeNameOverride returns an x-go-name override when it is a valid Go
-// identifier (or empty), and "" with a warning otherwise.
+// SanitizeNameOverride returns an x-go-name override and true when it is a valid Go
+// identifier (or empty), and "" and false otherwise.
 //
 // It is used at the call sites that consume x-go-name raw and cannot return an
 // error: returning "" makes the caller fall back to its default, mangled name,
 // so a hostile value can neither break out of an identifier position nor leak
-// into a comment.
-func SanitizeNameOverride(value string) string {
+// into a comment. The caller reports the skipped value.
+func SanitizeNameOverride(value string) (string, bool) {
 	if value == "" || IsIdentifier(value) {
-		return value
+		return value, true
 	}
 
-	log.Printf("warning: %s value %q is not a valid Go identifier. Skipped for security reasons", extensions.GoName, value)
-
-	return ""
+	return "", false
 }

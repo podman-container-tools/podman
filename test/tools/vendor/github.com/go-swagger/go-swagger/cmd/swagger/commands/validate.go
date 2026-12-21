@@ -9,9 +9,10 @@ import (
 	"log"
 	"strings"
 
-	"github.com/go-openapi/loads"
 	"github.com/go-openapi/strfmt"
 	"github.com/go-openapi/validate"
+
+	"github.com/go-swagger/go-swagger/cmd/swagger/internal/yamlflags"
 )
 
 const (
@@ -25,6 +26,8 @@ const (
 // ValidateSpec is a command that validates a swagger document
 // against the swagger specification.
 type ValidateSpec struct {
+	yamlflags.Flags
+
 	// SchemaURL string `long:"schema" description:"The schema url to use" default:"http://swagger.io/v2/schema.json"`
 	SkipWarnings bool `description:"when present will not show up warnings upon validation"                    long:"skip-warnings"`
 	StopOnError  bool `description:"when present will not continue validation after critical errors are found" long:"stop-on-error"`
@@ -43,9 +46,9 @@ func (c *ValidateSpec) Execute(args []string) error {
 		return errors.New(missingArgMsg)
 	}
 
-	swaggerDoc := args[0]
+	swaggerDoc := args[0] // #nosec G602 -- false positive: the length of args is checked above
 
-	specDoc, err := loads.Spec(swaggerDoc)
+	specDoc, err := c.Spec(swaggerDoc)
 	if err != nil {
 		return err
 	}
@@ -53,7 +56,7 @@ func (c *ValidateSpec) Execute(args []string) error {
 	// Attempts to report about all errors
 	validate.SetContinueOnErrors(!c.StopOnError)
 
-	v := validate.NewSpecValidator(specDoc.Schema(), strfmt.Default)
+	v := validate.NewSpecValidator(specDoc.Schema(), strfmt.Default, validate.WithPathLoader(c.DocLoader()))
 	result, _ := v.Validate(specDoc) // returns fully detailed result with errors and warnings
 
 	if result.IsValid() {

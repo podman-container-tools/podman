@@ -114,6 +114,6 @@ func (o *Operation) generate(opts *generator.GenOpts) error {
 	return generator.GenerateServerOperation(append(o.Name, o.Operations.Operations...), opts)
 }
 
-func (o Operation) log(_ string) {
-	noticeImports()
+func (o Operation) log(opts *generator.GenOpts) {
+	noticeImports(opts)
 }

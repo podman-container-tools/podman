@@ -5,6 +5,7 @@ package codec
 
 import (
 	"bytes"
+	"cmp"
 	"encoding"
 	"encoding/base64"
 	"errors"
@@ -28,6 +29,7 @@ import (
 	"github.com/go-openapi/go-yaml/codec/internal/structfields"
 	yamlerrors "github.com/go-openapi/go-yaml/errors"
 	"github.com/go-openapi/go-yaml/internal/format"
+	"github.com/go-openapi/go-yaml/internal/limits"
 	"github.com/go-openapi/go-yaml/internal/nocopy"
 	"github.com/go-openapi/go-yaml/parser"
 	"github.com/go-openapi/go-yaml/token"
@@ -108,11 +110,18 @@ type Decoder struct {
 	// strs holds the text of every string returned by a decode. The text is copied out of
 	// the document, so the values outlive it.
 	strs codecutils.Arena
-	// built counts the nodes this decode has made, and budget bounds it. See
-	// codecutils.AliasBudget. expanding holds the outermost alias being read through,
-	// and expanded the last one. The over-budget error names one of them.
+	// built counts the values this decode has read again for an alias, and budget
+	// bounds them. merged counts the entries read by "<<" keys, and mergeBudget bounds
+	// them. meter measures both. See limits.Values and limits.Merges.
+	// expanding holds the outermost alias being read through, and expanded the last
+	// one. The over-budget error names one of them.
 	built       int
 	budget      int
+	merged      int
+	mergeBudget int
+	meter       *astutils.AliasMeter
+	// text counts the bytes copied for an alias. A decoder made by typedBuilder counts in the builder's.
+	text        *aliasText
 	expanding   *ast.AliasNode
 	expanded    *ast.AliasNode
 	src         []byte
@@ -204,12 +213,17 @@ func (d *Decoder) DecodeFromNode(node ast.Node, v any) error {
 	}
 	// A node has no source of its own, and decodeInit budgeted the source of the reader.
 	// Each call budgets its node and starts its count afresh.
-	d.built, d.budget = 0, codecutils.AliasBudget(astutils.CountNodes(node))
-	d.expanding, d.expanded = nil, nil
+	d.resetBudgets(astutils.CountNodes(node))
+	d.text.tree = node
+	if err := d.countMerges(node); err != nil {
+		return err
+	}
 	// Resolve references to the anchors of the same file.
 	if _, err := d.nodeToValue(node); err != nil {
 		return err
 	}
+	// The decode below reads the same aliases again.
+	d.built, d.text.written = 0, 0
 	if err := d.decodeValue(rv.Elem(), node); err != nil {
 		return err
 	}
@@ -273,7 +287,6 @@ func (d *Decoder) decodeNext(v any) error {
 
 func (d *Decoder) stepIn() {
 	d.decodeDepth++
-	d.built++
 }
 
 func (d *Decoder) stepOut() {
@@ -305,23 +318,69 @@ func (d *Decoder) isExceededMaxDepth() bool {
 	return d.decodeDepth > maxDecodeDepth
 }
 
-// isOverBudget reports whether the decode has built more than the document can account
-// for. Only an alias can do that.
+// resetBudgets sets the budgets for a source of size n, in bytes or in nodes, and starts the counts afresh.
+func (d *Decoder) resetBudgets(n int) {
+	d.built, d.budget = 0, limits.Values(n)
+	d.merged, d.mergeBudget = 0, limits.Merges(n)
+	d.meter = nil
+	d.text = &aliasText{budget: limits.Text(n)}
+	d.strs.Share(false)
+	d.expanding, d.expanded = nil, nil
+}
+
+// aliasMeter returns the meter of the documents being decoded.
+func (d *Decoder) aliasMeter() *astutils.AliasMeter {
+	if d.meter == nil {
+		d.meter = astutils.NewAliasMeter(func(n *ast.AliasNode) ast.Node {
+			target, _ := d.aliasTarget(n)
+
+			return target
+		})
+	}
+
+	return d.meter
+}
+
+// countMerges counts the entries read by the "<<" keys of a document, through its aliases, before the decode reads
+// them. It returns an error past limits.Merges.
+func (d *Decoder) countMerges(body ast.Node) error {
+	if d.mergeBudget == 0 {
+		return nil
+	}
+	d.merged = limits.Add(d.merged, d.aliasMeter().MergeCost(body).Held)
+	if d.merged > d.mergeBudget {
+		return yamlerrors.NewExcessiveMerging(d.merged, d.mergeBudget, d.meter.LastAlias())
+	}
+
+	return nil
+}
+
+// countAlias counts the values under target, which the decode reads again for alias. The values of an alias inside
+// target count when the decode reaches it.
+func (d *Decoder) countAlias(alias *ast.AliasNode, target ast.Node) {
+	if d.budget == 0 {
+		return
+	}
+	if d.expanding == nil {
+		d.expanded = alias
+	}
+	d.text.follow(d.expanded.GetToken())
+	d.strs.Share(true)
+	d.built = limits.Add(d.built, d.aliasMeter().TargetValues(target))
+}
+
+// isOverBudget reports whether the decode has built more for the aliases than the document can account for.
 func (d *Decoder) isOverBudget() bool {
 	return d.budget > 0 && d.built > d.budget
 }
 
 // refuseOverBudget returns the error that stops a decode past its budget.
 //
-// The error names an alias, as the walk does. Only an alias builds more than the
-// document holds. The current node when the count runs out sits somewhere
-// in an anchored tree, which may belong to another document. The named alias is the
-// outermost one being read through, or else the last one read.
-//
-// The walk counts only what it copies for an alias, so it always runs out
-// inside one. refuseOverBudget counts every node, so it can run out on the first node after
-// an alias, and then names that alias. Counting only under an alias would miss the
-// aliases followed by getMapNode and getArrayNode, which do not set expanding.
+// The error names an alias, as the walk does. The current node when the count
+// runs out sits somewhere in an anchored tree, which may belong to another
+// document. The named alias is the outermost one being read through, or else the
+// last one read: getMapNode and getArrayNode follow an alias without setting
+// expanding.
 func (d *Decoder) refuseOverBudget(at ast.Node) error {
 	switch {
 	case d.expanding != nil:
@@ -413,6 +472,9 @@ func (d *Decoder) setToMapValue(node ast.Node, m *codecutils.KeyedMap, merged bo
 		if err != nil {
 			return err
 		}
+		if m.FloatErr == nil {
+			m.FloatErr = d.refuseFloatCollision(&m.Floats, key, n.Key)
+		}
 		if merged && m.Holds(key) {
 			return nil
 		}
@@ -445,7 +507,7 @@ func (d *Decoder) setToMapValue(node ast.Node, m *codecutils.KeyedMap, merged bo
 // "<<: *a" over "x: 9" gives one entry holding 9, at the place where the merge brought x
 // in. Appending gave a MapSlice with x twice. No reader of a MapSlice expects that,
 // and json.Marshal writes it as a repeated member.
-func (d *Decoder) setToOrderedMapValue(node ast.Node, m *MapSlice, merged bool) error {
+func (d *Decoder) setToOrderedMapValue(node ast.Node, m *orderedBuilder, merged bool) error {
 	d.stepIn()
 	defer d.stepOut()
 	if d.isExceededMaxDepth() {
@@ -466,20 +528,23 @@ func (d *Decoder) setToOrderedMapValue(node ast.Node, m *MapSlice, merged bool) 
 		if err != nil {
 			return err
 		}
-		if merged && m.index(key) >= 0 {
+		if m.floatErr == nil {
+			m.floatErr = d.refuseFloatCollision(&m.floats, key, n.Key)
+		}
+		if merged && m.holds(key) {
 			return nil
 		}
 		value, err := d.nodeToValue(n.Value)
 		if err != nil {
 			if errors.Is(err, yamlerrors.ErrDuplicateKey) {
 				// The value stands as decoded up to its own repeat.
-				_ = m.Set(key, value)
+				_ = m.set(key, value)
 			}
 
 			return err
 		}
 
-		return m.Set(key, value)
+		return m.set(key, value)
 	case *ast.MappingNode:
 		return astutils.EachEntryOwnFirst(n, func(value ast.Node, isMerge bool) error {
 			return d.setToOrderedMapValue(value, m, merged || isMerge)
@@ -655,7 +720,8 @@ func (d *Decoder) nodeToValue(node ast.Node) (any, error) {
 			// value and every alias got it. Without one, nothing recorded it,
 			// and each alias decoded the node afresh.
 			//
-			// codecutils.AliasBudget bounds what this costs.
+			// limits.Values bounds what this costs.
+			d.countAlias(n, target)
 			if d.expanding == nil {
 				d.expanding, d.expanded = n, n
 				defer func() { d.expanding = nil }()
@@ -711,7 +777,7 @@ func (d *Decoder) nodeToValue(node ast.Node) (any, error) {
 		// the last value of the key wins, and the mapping is returned beside the error.
 		repeatErr := astutils.RefuseRepeats(n, d.useStringKeys)
 		if d.useOrderedMap {
-			var m MapSlice
+			var m orderedBuilder
 			if len(n.Values) > 0 {
 				m.items = make([]MapItem, 0, len(n.Values))
 			}
@@ -724,12 +790,12 @@ func (d *Decoder) nodeToValue(node ast.Node) (any, error) {
 				return skipUnhashableBeside(repeatErr, d.setToOrderedMapValue(value, &m, isMerge))
 			}); err != nil {
 				if errors.Is(err, yamlerrors.ErrDuplicateKey) {
-					return m, err
+					return m.value(), err
 				}
 
 				return nil, err
 			}
-			return m, repeatErr
+			return m.value(), cmp.Or(repeatErr, m.floatErr)
 		}
 		m := codecutils.NewKeyedMap(len(n.Values))
 		if err := astutils.EachEntryOwnFirst(n, func(value ast.Node, isMerge bool) error {
@@ -746,7 +812,7 @@ func (d *Decoder) nodeToValue(node ast.Node) (any, error) {
 
 			return nil, err
 		}
-		return m.Value(), repeatErr
+		return m.Value(), cmp.Or(repeatErr, m.FloatErr)
 	case *ast.SequenceNode:
 		v := make([]any, 0, len(n.Values))
 		for _, value := range n.Values {
@@ -955,6 +1021,7 @@ func (d *Decoder) mapNodeOf(node ast.Node, isMerge, refuse bool) (ast.MapNode, e
 		if target == nil {
 			return nil, yamlerrors.NewUnknownAnchor(name, n.GetToken())
 		}
+		d.countAlias(n, target)
 		return d.mapNodeOf(target, isMerge, refuse)
 	case *ast.TagNode:
 		return d.mapNodeOf(n.Value, isMerge, refuse)
@@ -1017,6 +1084,7 @@ func (d *Decoder) getArrayNode(node ast.Node) (*ast.SequenceNode, error) {
 		if target == nil {
 			return nil, yamlerrors.NewUnknownAnchor(name, alias.GetToken())
 		}
+		d.countAlias(alias, target)
 		return d.getArrayNode(target)
 	}
 	if tag, ok := node.(*ast.TagNode); ok {
@@ -1070,14 +1138,14 @@ func (d *Decoder) binaryBytes(node ast.Node) ([]byte, bool) {
 // Under UseOrderedMap the value is a MapSlice.
 func (d *Decoder) mergeKeyValue(node ast.Node) (any, error) {
 	if d.useOrderedMap {
-		m := MapSlice{}
+		var m orderedBuilder
 		err := d.eachMergeSource(node, func(value ast.MapNode) error {
 			return astutils.EachMergedEntry(value, func(v ast.Node) error {
 				return d.setToOrderedMapValue(v, &m, true)
 			})
 		})
 
-		return m, err
+		return m.value(), err
 	}
 	m := codecutils.NewKeyedMap(0)
 	err := d.eachMergeSource(node, func(value ast.MapNode) error {
@@ -1196,8 +1264,20 @@ func (d *Decoder) deleteStructKeys(structType reflect.Type, unknownFields map[st
 // A nested Unmarshal then reads the fragment under the same version: "<<" merges
 // and "yes" is true. Without the line the fragment parsed as 1.2, and a merge
 // inside it came back as an ordinary key named "<<".
-func (d *Decoder) unmarshalableDocument(node ast.Node) ([]byte, error) { //nolint:unparam // signature kept stable: callers already handle the error
+//
+// The text holds every alias written out, so unmarshalableDocument counts their
+// values first, and returns an error past limits.Values.
+func (d *Decoder) unmarshalableDocument(node ast.Node) ([]byte, error) {
+	if d.budget > 0 {
+		d.built = limits.Add(d.built, d.aliasMeter().AliasValues(node))
+		if d.isOverBudget() {
+			return nil, yamlerrors.NewExcessiveAliasing(d.built, d.budget, d.meter.LastAlias())
+		}
+	}
 	doc := format.NodeWithResolvedAlias(node, d.anchorNodeMap)
+	if err := d.text.add(len(doc)); err != nil {
+		return nil, err
+	}
 	if d.docSchema == token.Schema11 {
 		return []byte("%YAML 1.1\n---\n" + doc), nil
 	}
@@ -1215,6 +1295,9 @@ func (d *Decoder) unmarshalableDocument(node ast.Node) ([]byte, error) { //nolin
 func (d *Decoder) unmarshalableText(node ast.Node) ([]byte, error) {
 	var v string
 	if err := d.decodeValue(reflect.ValueOf(&v).Elem(), node); err != nil {
+		return nil, err
+	}
+	if err := d.text.add(len(v)); err != nil {
 		return nil, err
 	}
 	return []byte(v), nil
@@ -1700,6 +1783,7 @@ func (d *Decoder) createDecodedNewValue(
 		if target != nil {
 			// Read the node again, so that two aliases of one anchor give two
 			// values. See the AliasNode case of nodeToValue.
+			d.countAlias(alias, target)
 			node = target
 		}
 	}
@@ -1987,9 +2071,9 @@ func (d *Decoder) orderedMapOf(seq *ast.SequenceNode, entries []ast.Node) (MapSl
 		return MapSliceSeq{}, err
 	}
 
-	var m MapSlice
+	var m orderedBuilder
 	for _, entry := range entries {
-		var one MapSlice
+		var one orderedBuilder
 		if err := d.setToOrderedMapValue(entry, &one, false); err != nil {
 			return MapSliceSeq{}, err
 		}
@@ -1998,13 +2082,16 @@ func (d *Decoder) orderedMapOf(seq *ast.SequenceNode, entries []ast.Node) (MapSl
 			return MapSliceSeq{}, astutils.NotAnOrderedMap(seq)
 		}
 		for _, item := range one.items {
-			if err := m.Set(item.Key, item.Value); err != nil {
+			if err := m.refuseFloatCollision(item.Key, d.allowDuplicateMapKey, entry.GetToken()); err != nil {
+				return MapSliceSeq{}, err
+			}
+			if err := m.set(item.Key, item.Value); err != nil {
 				return MapSliceSeq{}, err
 			}
 		}
 	}
 
-	return MapSliceSeq(m), nil
+	return MapSliceSeq(m.value()), nil
 }
 
 // mapEntryFunc receives one entry of a mapping. merged marks an entry that comes
@@ -2182,7 +2269,10 @@ func fieldFor(dst reflect.Value, fields *structfields.Fields, name string) (loca
 // A field written by the mapping itself is set before any merged entry reaches it,
 // and an earlier "<<" is read before a later one, as the YAML 1.1
 // merge spec requires. The caller skips a merged entry whose field is already set.
-func (d *Decoder) rangeMapEntries(src ast.Node, ignoreMergeKey bool, visit mapEntryFunc) error {
+//
+// claims returns true for a name the caller reads, such as a field of a struct. A merged key with the name of a key
+// written before it, under another identity, is then an error. A nil claims checks nothing.
+func (d *Decoder) rangeMapEntries(src ast.Node, ignoreMergeKey bool, claims func(string) bool, visit mapEntryFunc) error {
 	d.stepIn()
 	defer d.stepOut()
 	if d.isExceededMaxDepth() {
@@ -2229,13 +2319,55 @@ func (d *Decoder) rangeMapEntries(src ast.Node, ignoreMergeKey bool, visit mapEn
 		// The walk applies the merges once the mapping closes, after it finds the repeat, so it merges nothing.
 		return repeatErr
 	}
+	if len(merges) == 0 {
+		return nil
+	}
+	var clashErr error
+	if claims != nil && !d.allowDuplicateMapKey {
+		visit = d.refuseNameClash(mapNode, claims, visit, &clashErr)
+	}
 	for _, from := range merges {
 		if err := d.rangeMergedEntries(from, ignoreMergeKey, visit); err != nil {
 			return err
 		}
 	}
 
-	return nil
+	return clashErr
+}
+
+// refuseNameClash wraps visit for the entries a "<<" brings into mapNode. A merged key with the name of a key
+// written before it overrides nothing when the two keys differ, such as 1 and "1": a struct reads them as one
+// field, as it reads a mapping's own 1 and "1". The check skips a name that claims returns false for, because the
+// struct drops both keys. clash keeps the first such error, and visit goes on, so the mapping is decoded whole,
+// as for a repeat.
+func (d *Decoder) refuseNameClash(
+	mapNode ast.MapNode, claims func(string) bool, visit mapEntryFunc, clash *error,
+) mapEntryFunc {
+	ids := map[string]codecutils.KeyID{}
+	for _, entry := range astutils.EntriesOf(mapNode) {
+		if entry.Key.IsMergeKey() {
+			continue
+		}
+		if name, named, err := d.entryName(entry.Key); err == nil && named {
+			if id, ok := codecutils.IDOf(entry.Key); ok {
+				ids[name] = id
+			}
+		}
+	}
+
+	return func(name string, keyNode, valueNode, entry ast.Node, merged bool) error {
+		if id, ok := codecutils.IDOf(keyNode); ok {
+			held, written := ids[name]
+			switch {
+			case !written:
+				ids[name] = id
+			case *clash == nil && (held.Kind != id.Kind || held.Name != id.Name) && claims(name):
+				*clash = yamlerrors.NewDuplicateKey(codecutils.NameClash(name, held), keyNode.GetToken())
+			}
+		}
+
+		return visit(name, keyNode, valueNode, entry, merged)
+	}
 }
 
 // rangeMergedEntries calls visit on the entries of the node named by a "<<". That node is a
@@ -2490,7 +2622,7 @@ func recordFieldError(foundErr *error, err error, fieldName func(*yamlerrors.Err
 // findEntry walks the mapping instead of reading a map built up front. Only a
 // document that fails validation calls it, and only for the field that failed.
 func (d *Decoder) findEntry(src ast.Node, ignoreMergeKey bool, name string) (value, key ast.Node) {
-	_ = d.rangeMapEntries(src, ignoreMergeKey,
+	_ = d.rangeMapEntries(src, ignoreMergeKey, nil,
 		func(entryName string, keyNode, valueNode, _ ast.Node, _ bool) error {
 			if value == nil && entryName == name {
 				value, key = valueNode, keyNode
@@ -2610,7 +2742,12 @@ func (d *Decoder) decodeStruct(dst reflect.Value, src ast.Node) error {
 		return nil
 	}
 
-	if err := d.rangeMapEntries(src, ignoreMergeKey, setField); err != nil {
+	claims := func(name string) bool {
+		_, known := fields.Lookup(name)
+
+		return known
+	}
+	if err := d.rangeMapEntries(src, ignoreMergeKey, claims, setField); err != nil {
 		return err
 	}
 
@@ -2786,6 +2923,10 @@ func (d *Decoder) decodeArray(dst reflect.Value, src ast.Node) error {
 		// Read "!!binary" into a byte array, as decodeSlice reads one into a byte
 		// slice. The text is a scalar, so the array reader below rejected it
 		// with "string was used where sequence is expected".
+		if err := d.text.add(len(b)); err != nil {
+			return err
+		}
+
 		return codecutils.CopyIntoByteArray(dst, b, src)
 	}
 
@@ -2844,6 +2985,9 @@ func (d *Decoder) decodeSlice(dst reflect.Value, src ast.Node) error {
 	}
 
 	if b, ok := d.binaryBytes(src); ok && codecutils.ByteSlice(dst.Type()) {
+		if err := d.text.add(len(b)); err != nil {
+			return err
+		}
 		dst.Set(reflect.ValueOf(b).Convert(dst.Type()))
 
 		return nil
@@ -2981,6 +3125,27 @@ func (d *Decoder) admitRepeatedMapKey(
 	return false, nil
 }
 
+// refuseFloatCollision returns an error for a key of an any or a MapSlice that decodes to the float64 of an earlier
+// key written under another name, such as "1.0" and "1.00000000000000000001". The parse records no repeat for them.
+// The tree reads a mapping's own keys before the keys a "<<" brings in. A merged key under the name of an own key is
+// the override a merge means; one under another name is a second key on the same float64.
+// The caller keeps writing the mapping and returns the error once it is complete, as for a repeat the parse records.
+// Under AllowDuplicateMapKey the last value wins.
+func (d *Decoder) refuseFloatCollision(names *codecutils.FloatNames, key any, keyNode ast.Node) error {
+	if d.allowDuplicateMapKey || d.useStringKeys {
+		return nil
+	}
+	name, _, named := ast.ComparedKeyName(keyNode, nil)
+	if !named {
+		return nil
+	}
+	held, collides := names.Collision(key, name)
+	if !collides {
+		return nil
+	}
+	return yamlerrors.NewDuplicateKey(codecutils.FloatCollision(held, name), keyNode.GetToken())
+}
+
 // validateDuplicateKey rejects two entries that land on one key of the Go
 // destination. The parse does not see them: "1: a" and "\"1\": b" are two YAML
 // keys and one key of a map[string]T, and "1: a" and "1.0: b" are two YAML keys
@@ -3036,7 +3201,7 @@ func (d *Decoder) decodeMapSlice(dst *MapSlice, src ast.Node) error {
 		return err
 	}
 
-	var m MapSlice
+	var m orderedBuilder
 	switch n := mapNode.(type) {
 	case *ast.MappingNode:
 		if len(n.Values) > 0 {
@@ -3050,9 +3215,9 @@ func (d *Decoder) decodeMapSlice(dst *MapSlice, src ast.Node) error {
 			return err
 		}
 	}
-	*dst = m
+	*dst = m.value()
 
-	return nil
+	return m.floatErr
 }
 
 // decodeOrderedMapSeq reads a mapping or an "!!omap" into dst.
@@ -3092,15 +3257,23 @@ func (d *Decoder) orderedEntriesOf(src ast.Node) (MapSlice, error) {
 // over the default of a struct field. Only a key written by the mapping or by an earlier "<<"
 // stops it.
 func (d *Decoder) decodeMap(dst reflect.Value, src ast.Node) error {
+	_, err := d.decodeMapKeys(dst, src, false)
+
+	return err
+}
+
+// decodeMapKeys is decodeMap. When idsWanted is true, or when the mapping holds a "<<", it also returns the YAML
+// identity of each key it wrote, by Go key: mergeIntoMap compares them with the keys a merge brings in.
+func (d *Decoder) decodeMapKeys(dst reflect.Value, src ast.Node, idsWanted bool) (codecutils.KeyIDs, error) {
 	d.stepIn()
 	defer d.stepOut()
 	if d.isExceededMaxDepth() {
-		return yamlerrors.ErrExceededMaxDepth
+		return nil, yamlerrors.ErrExceededMaxDepth
 	}
 
 	mapNode, err := d.mapNodeOf(src, d.merging, d.merging)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	mapType := dst.Type()
 	// A repeat stops the document after this mapping, as on the walk: the entries are decoded first,
@@ -3120,8 +3293,13 @@ func (d *Decoder) decodeMap(dst reflect.Value, src ast.Node) error {
 	// Two equal keys in it come from the sequence, where the earlier
 	// mapping wins. They are not the repeated key rejected by 3.2.1.1.
 	folded := d.merging
-	var foundErr error
-	for _, entry := range astutils.MapEntriesOwnFirst(mapNode) {
+	var foundErr, clashErr error
+	entries := astutils.MapEntriesOwnFirst(mapNode)
+	var ids codecutils.KeyIDs
+	if idsWanted || slices.ContainsFunc(entries, func(e astutils.MapEntry) bool { return e.Merged }) {
+		ids = codecutils.KeyIDs{}
+	}
+	for _, entry := range entries {
 		key := entry.Key
 		value := entry.Value
 		if entry.Merged && repeatErr != nil {
@@ -3139,8 +3317,8 @@ func (d *Decoder) decodeMap(dst reflect.Value, src ast.Node) error {
 			// lets two of its mappings define one key, and a
 			// merged key equal to an own key is the override defined by the type.
 			// Neither is the repeated key rejected by 3.2.1.1.
-			if err := d.mergeIntoMap(mapValue, keyMap, value); err != nil {
-				return err
+			if err := d.mergeIntoMap(mapValue, keyMap, ids, value, &clashErr); err != nil {
+				return nil, err
 			}
 
 			continue
@@ -3148,11 +3326,12 @@ func (d *Decoder) decodeMap(dst reflect.Value, src ast.Node) error {
 
 		k, decodeKeyAs, skip, err := d.mapEntryKey(mapValue, keyMap, key, folded, repeatErr)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if skip {
 			continue
 		}
+		ids.Record(k, key)
 		if valueType.Kind() == reflect.Pointer && ast.IsNull(value) {
 			// Set the pointer to nil.
 			mapValue.SetMapIndex(k, reflect.Zero(valueType))
@@ -3164,7 +3343,7 @@ func (d *Decoder) decodeMap(dst reflect.Value, src ast.Node) error {
 		if stopsTheDocument(err) {
 			keepBeforeRepeat(err, dst, mapValue, k, dstValue, decodeKeyAs)
 
-			return err
+			return nil, err
 		}
 		if err != nil && foundErr == nil {
 			foundErr = err
@@ -3182,7 +3361,7 @@ func (d *Decoder) decodeMap(dst reflect.Value, src ast.Node) error {
 			continue
 		}
 		if decodeKeyAs.Kind() != k.Kind() {
-			return yamlerrors.NewSyntax(
+			return nil, yamlerrors.NewSyntax(
 				fmt.Sprintf("cannot convert %q type to %q type", k.Kind(), keyType.Kind()),
 				key.GetToken(),
 			)
@@ -3192,10 +3371,13 @@ func (d *Decoder) decodeMap(dst reflect.Value, src ast.Node) error {
 	dst.Set(mapValue)
 	if repeatErr != nil {
 		// The repeat stops the document, so it goes up even after a field error.
-		return repeatErr
+		return ids, repeatErr
+	}
+	if clashErr != nil {
+		return ids, clashErr
 	}
 
-	return foundErr
+	return ids, foundErr
 }
 
 // mapRepeat returns the error for a key the parse recorded as repeated in mapNode, read into a map of mapType.
@@ -3240,7 +3422,14 @@ func keepBeforeRepeat(err error, dst, mapValue, k, value reflect.Value, decodeKe
 //
 // Each mapping of a merge sequence is decoded whole before the next, so an
 // earlier one wins with the entries of its own "<<". See eachMergeSource.
-func (d *Decoder) mergeIntoMap(mapValue reflect.Value, written map[any]struct{}, value ast.Node) error {
+//
+// ids holds the YAML identity of each key written so far, and is nil when nothing compares them. A merged key that
+// lands on a written Go key under another identity, such as 1 over "1" in a map[string]T or 1 over 1.0 in a
+// map[float64]T, is a second key and not the override a merge allows: clash keeps the first such error, and the
+// map is written on as for a repeat. Under AllowDuplicateMapKey the earlier key stays, as before.
+func (d *Decoder) mergeIntoMap(
+	mapValue reflect.Value, written map[any]struct{}, ids codecutils.KeyIDs, value ast.Node, clash *error,
+) error {
 	return d.eachMergeNode(value, func(source ast.Node, inSequence bool) error {
 		merged := reflect.New(mapValue.Type()).Elem()
 		leave := func() {}
@@ -3249,7 +3438,7 @@ func (d *Decoder) mergeIntoMap(mapValue reflect.Value, written map[any]struct{},
 			// only under a merge.
 			leave = d.enterMerge()
 		}
-		err := d.decodeMap(merged, source)
+		sourceIDs, err := d.decodeMapKeys(merged, source, ids != nil)
 		leave()
 		if err != nil {
 			return err
@@ -3258,9 +3447,14 @@ func (d *Decoder) mergeIntoMap(mapValue reflect.Value, written map[any]struct{},
 		for iter.Next() {
 			key := iter.Key().Interface()
 			if _, wrote := written[key]; wrote {
+				if *clash == nil && !d.allowDuplicateMapKey {
+					*clash = ids.Clash(key, sourceIDs[key], mapValue.Type())
+				}
+
 				continue
 			}
 			written[key] = struct{}{}
+			ids.Set(key, sourceIDs[key])
 			mapValue.SetMapIndex(iter.Key(), iter.Value())
 		}
 
@@ -3530,6 +3724,11 @@ func (d *Decoder) parse(bytes []byte) (*ast.File, error) {
 // It reads the document as the decode does, because a comment is recorded
 // against the path of the node carrying it, and the map is keyed by those paths.
 func (d *Decoder) collectComments(body ast.Node) error {
+	// The decode after this one counts the merges and the aliases again, from 0.
+	defer func() { d.merged, d.built, d.text.written = 0, 0, 0 }()
+	if err := d.countMerges(body); err != nil {
+		return err
+	}
 	_, err := d.nodeToValue(body)
 
 	return err
@@ -3598,8 +3797,7 @@ func (d *Decoder) decodeInit(v reflect.Value) error {
 	// the tree was built from instead of copying them again.
 	d.source = yamlerrors.Source{Text: nocopy.String(src), FirstLine: 1}
 	d.src = src
-	d.built, d.budget = 0, codecutils.AliasBudget(len(src))
-	d.expanding, d.expanded = nil, nil
+	d.resetBudgets(len(src))
 
 	if d.canWalk(v) {
 		if !d.firstOnly {
@@ -3740,7 +3938,10 @@ func (d *Decoder) decode(v reflect.Value) error {
 			return nil
 		}
 	}
-	err := d.decodeValue(v.Elem(), body)
+	err := d.countMerges(body)
+	if err == nil {
+		err = d.decodeValue(v.Elem(), body)
+	}
 	d.streamIndex++
 
 	return err

@@ -9,9 +9,9 @@ import (
 	flags "github.com/jessevdk/go-flags"
 
 	"github.com/go-openapi/analysis"
-	"github.com/go-openapi/loads"
 
 	"github.com/go-swagger/go-swagger/cmd/swagger/commands/generate"
+	"github.com/go-swagger/go-swagger/cmd/swagger/internal/yamlflags"
 )
 
 // FlattenSpec is a command that flattens a swagger document
@@ -19,6 +19,7 @@ import (
 // after flattening there are no complex inlined anymore.
 type FlattenSpec struct {
 	generate.FlattenCmdOptions
+	yamlflags.Flags
 
 	Compact bool           `description:"applies to JSON formatted specs. When present, doesn't prettify the json" long:"compact"`
 	Output  flags.Filename `description:"the file to write to"                                                     long:"output"  short:"o"`
@@ -39,7 +40,7 @@ func (c *FlattenSpec) Execute(args []string) error {
 	}
 
 	swaggerDoc := args[0]
-	specDoc, err := loads.Spec(swaggerDoc)
+	specDoc, err := c.Spec(swaggerDoc)
 	if err != nil {
 		return err
 	}
@@ -53,6 +54,7 @@ func (c *FlattenSpec) Execute(args []string) error {
 	})
 	flattenOpts.BasePath = specDoc.SpecFilePath()
 	flattenOpts.Spec = analysis.New(specDoc.Spec())
+	flattenOpts.PathLoaderWithOptions = c.DocLoader()
 	if err := analysis.Flatten(*flattenOpts); err != nil {
 		return err
 	}

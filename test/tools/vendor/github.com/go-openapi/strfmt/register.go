@@ -39,6 +39,7 @@ func init() { //nolint:gochecknoinits // registers all default string formats in
 	//   - duration, duration-human, duration-iso8601
 	//   - objectid
 	//   - currency, country
+	//   - binary
 	Default = NewSeededFormats(nil, nil)
 
 	u := URI("")
@@ -100,6 +101,9 @@ func init() { //nolint:gochecknoinits // registers all default string formats in
 
 	b64 := Base64([]byte(nil))
 	Default.Add("byte", &b64, isBase64)
+
+	bin := Binary(nil)
+	Default.Add("binary", &bin, func(_ string) bool { return true }) // any sequence of octets
 
 	pw := Password("")
 	Default.Add("password", &pw, func(_ string) bool { return true })

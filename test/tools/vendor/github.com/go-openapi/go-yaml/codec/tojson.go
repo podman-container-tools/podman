@@ -29,6 +29,7 @@ func toJSON(src []byte, opts ...parser.Option) ([]byte, error) {
 	out := make([]byte, 0, len(src))
 
 	tokens := ToJSONTokens(src, opts...)
+	tokens.bounded = true
 	comma := false
 	for tok := range tokens.Tokens() {
 		out, comma = appendJSONToken(out, tok, comma)

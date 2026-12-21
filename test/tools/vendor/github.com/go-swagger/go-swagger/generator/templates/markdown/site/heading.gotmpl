@@ -1,0 +1,7 @@
+{{- /* A heading that links point at, from a dict: Level (such as "##"), Text, Title (see mdTitle) and Anchor (see
+      mdAnchor). With --markdown-anchors=github, the text must give the id. */ -}}
+{{- if eq mdAnchors "github" -}}
+{{ .Level }} {{ .Title }}
+{{- else -}}
+{{ .Level }} {{ hugoCell .Text }} {#{{ .Anchor }}}
+{{- end -}}

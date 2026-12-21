@@ -5,7 +5,6 @@ package generate
 
 import (
 	"errors"
-	"log"
 
 	"github.com/go-swagger/go-swagger/generator"
 )
@@ -35,6 +34,7 @@ type modelCodegenOptions struct {
 	RootedErrorPath            bool     `description:"extends validation errors with the type name instead of an empty path, in the case of arrays and maps"        long:"rooted-error-path"`
 	WithStringer               bool     `description:"generate a fmt.Stringer String() method on models, rendering field values as JSON (see issue #872)"           long:"with-stringer"`
 	GenerateGetters            bool     `description:"generate a Get<Field> method for each field on models and each parameter on operations"                       long:"generate-getters"`
+	ValidationConstants        bool     `description:"generate exported constants for validation parameters such as minLength and maximum"                          long:"validation-constants"`
 	NoDefaultOmitEmpty         bool     `description:"do not default to omitempty struct tags unless x-omitempty is explicitly set on a property (see issue #2386)" long:"no-default-omit-empty"`
 	WithModelEnumCI            bool     `description:"allow case-insensitive enumerations"                                                                          long:"with-model-enum-ci"`
 }
@@ -47,6 +47,7 @@ func (mo modelCodegenOptions) apply(opts *generator.GenOpts) {
 	opts.WantsRootedErrorPath = mo.RootedErrorPath
 	opts.WantsStringer = mo.WithStringer
 	opts.WantsGetters = mo.GenerateGetters
+	opts.ValidationConstants = mo.ValidationConstants
 	opts.NoDefaultOmitEmpty = mo.NoDefaultOmitEmpty
 	// --with-model-enum-ci and --with-enum-ci set the same option: either one enables it.
 	opts.AllowEnumCI = opts.AllowEnumCI || mo.WithModelEnumCI
@@ -92,9 +93,6 @@ func (m *Model) Execute(args []string) error {
 		return errors.New("only 1 model at a time is supported for dumping data")
 	}
 
-	if m.Models.ExistingModels != "" {
-		log.Println("warning: Ignoring existing-models flag when generating models.")
-	}
 	return createSwagger(m, args)
 }
 
@@ -106,6 +104,9 @@ func (m *Model) initOptions(opts ...generator.Option) *generator.GenOpts {
 
 // apply options.
 func (m *Model) apply(opts *generator.GenOpts) {
+	if m.Models.ExistingModels != "" {
+		reportf(opts, generator.SeverityWarning, codeIgnoredOption, "option --existing-models is ignored when generating models")
+	}
 	m.Shared.apply(opts)
 	m.Models.apply(opts)
 
@@ -118,6 +119,6 @@ func (m *Model) generate(opts *generator.GenOpts) error {
 	return generator.GenerateModels(append(m.Name, m.Models.Models...), opts)
 }
 
-func (m Model) log(_ string) {
-	noticeImports()
+func (m Model) log(opts *generator.GenOpts) {
+	noticeImports(opts)
 }

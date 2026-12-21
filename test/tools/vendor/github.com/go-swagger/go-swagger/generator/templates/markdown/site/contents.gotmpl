@@ -1,0 +1,21 @@
+{{- /* Links from the page of the API to the other index pages, for readers without the menu of a site. It skips the pages
+      that the layout does not have. */ -}}
+{{- $operations := pageRef "page" "operations" -}}
+{{- $models := pageRef "page" "models" -}}
+{{- $indent := "" -}}
+{{- if or .OperationGroups .Models }}
+
+## Contents
+{{ if and $operations .OperationGroups }}
+* {{ template "markdownSiteLink" (dict "Ref" $operations.Ref "Text" "Operations") }}
+    {{- $indent = "  " }}
+  {{- end }}
+  {{- range .OperationGroups }}
+    {{- with pageRef "tag" .Name }}
+{{ $indent }}* {{ template "markdownSiteLink" (dict "Ref" .Ref "Text" .Name) }}
+    {{- end }}
+  {{- end }}
+  {{- if and $models .Models }}
+* {{ template "markdownSiteLink" (dict "Ref" $models.Ref "Text" "Models") }}
+  {{- end }}
+{{- end -}}

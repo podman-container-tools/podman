@@ -1,0 +1,10 @@
+{{- /* The external documentation of an object, after a blank line. */ -}}
+{{- with .ExternalDocs }}
+  {{- if .URL }}
+
+> [{{ if .Description }}{{ hugoCell .Description }}{{ else }}Read more{{ end }}]({{ .URL }})
+  {{- else if .Description }}
+
+> {{ hugoCell .Description }}
+  {{- end }}
+{{- end -}}

@@ -12,6 +12,7 @@ import (
 	"github.com/go-openapi/go-yaml/codec/internal/codecutils"
 
 	"github.com/go-openapi/go-yaml/ast"
+	"github.com/go-openapi/go-yaml/internal/limits"
 	"github.com/go-openapi/go-yaml/internal/parserpool"
 	"github.com/go-openapi/go-yaml/parser"
 )
@@ -58,16 +59,25 @@ type walkState struct {
 	values  *valueBuilder
 	anyInto reflect.Value
 	// declared holds the anchors passed by parser.WithAnchors. budget bounds the
-	// values copied for an alias over the whole stream. See codecutils.AliasBudget.
+	// values copied for an alias over the whole stream, and mergeBudget the entries
+	// read by "<<" keys. See limits.Values and limits.Merges.
 	declared map[string]ast.Node
 	share    bool
 	budget   int
+
+	mergeBudget int
+	// built and merged hold what the earlier documents read into a bare "any" have used of them.
+	built, merged int
 	// stringKeys names every key of an "any" mapping by its text. See codec.UseStringKeys.
 	stringKeys bool
 	// ordered builds every "any" mapping as a MapSlice. See codec.UseOrderedMap.
 	ordered bool
+	// allowRepeats passes codec.AllowDuplicateMapKey to the "any" builder.
+	allowRepeats bool
 	// strs holds the text of the strings built by typedBuilder.
 	strs codecutils.Arena
+	// text counts the text copied for an alias over the whole stream.
+	text aliasText
 	// yield pauses the walk at the end of a document, and is nil for a walk
 	// that reads the stream through without pausing.
 	yield func(struct{}) bool
@@ -119,24 +129,32 @@ func walkOptions(d *Decoder) []parser.Option {
 }
 
 func newWalkState(d *Decoder, src []byte, p *parser.Parser) *walkState {
-	budget := codecutils.AliasBudget(len(src))
+	budget, mergeBudget := limits.Values(len(src)), limits.Merges(len(src))
 	st := &walkState{
+		mergeBudget: mergeBudget,
+		text:        aliasText{budget: limits.Text(len(src))},
+
 		p:          p,
 		declared:   p.DeclaredAnchors(),
 		share:      d.shareAliases,
 		budget:     budget,
 		stringKeys: d.useStringKeys,
 		ordered:    d.useOrderedMap,
+
+		allowRepeats: d.allowDuplicateMapKey,
 	}
 	st.b = typedBuilder{
 		mode:            d.tagMode(),
 		strict:          d.disallowUnknownField,
 		allowedPrefixes: d.allowedFieldPrefixes,
 		strs:            &st.strs,
+		text:            &st.text,
 		share:           d.shareAliases,
 		budget:          budget,
+		mergeBudget:     mergeBudget,
 		stringKeys:      d.useStringKeys,
 		ordered:         d.useOrderedMap,
+		allowRepeats:    d.allowDuplicateMapKey,
 		validator:       d.validator,
 		declared:        st.declared,
 		opts:            d.opts,
@@ -266,9 +284,8 @@ func (st *walkState) idle() bool { return st.rest || st.broken != nil }
 // chosen by its destination.
 func (st *walkState) reset(v reflect.Value) {
 	if st.values != nil {
-		// The budget covers the stream, so the next document gets only what
-		// this one left.
-		st.budget -= st.values.built
+		// The budgets cover the stream, so the next document counts from where this one stopped.
+		st.built, st.merged = st.values.built, st.values.merged
 	}
 	st.values, st.anyInto = nil, reflect.Value{}
 	st.broken = nil
@@ -276,7 +293,11 @@ func (st *walkState) reset(v reflect.Value) {
 	dst := v.Elem()
 	if codecutils.HoldsAnything(dst) {
 		st.anyInto = dst
-		st.values = &valueBuilder{share: st.share, budget: st.budget, declared: st.declared, stringKeys: st.stringKeys, ordered: st.ordered}
+		st.values = &valueBuilder{
+			text: &st.text, share: st.share, declared: st.declared, stringKeys: st.stringKeys, ordered: st.ordered,
+			allowRepeats: st.allowRepeats,
+			built:        st.built, budget: st.budget, merged: st.merged, mergeBudget: st.mergeBudget,
+		}
 
 		return
 	}

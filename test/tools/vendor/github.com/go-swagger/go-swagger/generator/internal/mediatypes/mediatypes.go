@@ -68,6 +68,31 @@ var knownConsumers = map[string]string{
 	multipartForm: "runtime.ByteStreamConsumer()",
 }
 
+// textOnly lists the serializers whose runtime consumers fill only a string, a byte stream or an
+// [encoding.TextUnmarshaler]. CSV is not one of them: [runtime.CSVConsumer] fills a [][]string.
+var textOnly = map[string]bool{
+	"txt":         true,
+	"html":        true,
+	"markdown":    true,
+	"js":          true,
+	"css":         true,
+	"bin":         true,
+	"tar":         true,
+	"gzip":        true,
+	"urlform":     true,
+	multipartForm: true,
+}
+
+// IsTextOnly reports whether mediaType is a well-known media type whose runtime consumer cannot decode an
+// object, an array or a map, such as text/plain or application/octet-stream.
+//
+// It returns false for an unknown media type, which may have a custom consumer.
+func IsTextOnly(mediaType string) bool {
+	name, ok := Name(mediaType)
+
+	return ok && textOnly[name]
+}
+
 // Name returns the serializer name of a well-known media type, such as "json" or "yaml".
 //
 // It returns false when mediaType matches no known serializer.

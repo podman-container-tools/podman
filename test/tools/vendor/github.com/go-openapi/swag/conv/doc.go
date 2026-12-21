@@ -9,6 +9,7 @@
 // Features:
 //
 //   - from string representation to value ("Convert*") and reciprocally ("Format*")
+//   - from the decimal representation of a number to the go type that can hold it ([ConvertToNumber])
 //   - from pointer to value ([Value]) and reciprocally ([Pointer])
 //   - from slice of values to slice of pointers ([PointerSlice]) and reciprocally ([ValueSlice])
 //   - from map of values to map of pointers ([PointerMap]) and reciprocally ([ValueMap])

@@ -9,6 +9,7 @@ package {{ .APIPackage }}
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"net/http"
 	"log"
@@ -23,6 +24,8 @@ import (
   {{ imports .Imports }}
 )
 {{ $package := .Package }}
+{{- $hasClientCert := false }}
+{{- range .SecurityDefinitions }}{{ if .IsClientCert }}{{ $hasClientCert = true }}{{ end }}{{ end }}
 
 type contextKey string
 
@@ -68,11 +71,22 @@ type Config struct {
 	// Auth{{ pascalize .ID }} Applies when the "{{ escapeDoubleQuoted .Name }}" {{ escapeDoubleQuoted .Source }} is set
   Auth{{ pascalize .ID }} func(token string) ({{ if .PrincipalIsNullable }}*{{ end }}{{ .Principal }}, error)
 	{{- end }}
+	{{- if .IsClientCert }}
+
+	// Auth{{ pascalize .ID }} applies when the client has a TLS certificate. See ClientCertOptions.
+  Auth{{ pascalize .ID }} func(cert *x509.Certificate) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error)
+	{{- end }}
 	{{- if .IsOAuth2 }}
 
 	// Auth{{ pascalize .ID }} for OAuth2 authentication
   Auth{{ pascalize .ID }} func(token string, scopes []string) ({{ if .PrincipalIsNullable }}*{{ end }}{{ .Principal }}, error)
 	{{- end }}
+	{{- end }}
+
+	{{- if $hasClientCert }}
+
+	// ClientCertOptions configures how the API gets and verifies the certificate of the client
+	ClientCertOptions []security.ClientCertOption
 	{{- end }}
 
 	// Authenticator to use for all APIKey authentication
@@ -108,6 +122,10 @@ func HandlerAPI(c Config) (http.Handler, *{{.Package}}.{{ pascalize .Name }}API,
 	api := {{.Package}}.New{{ pascalize .Name }}API(spec)
 	api.ServeError = errors.ServeError
 	api.Logger = c.Logger
+
+	{{- if $hasClientCert }}
+	api.ClientCertOptions = c.ClientCertOptions
+	{{- end }}
 
 	if c.APIKeyAuthenticator != nil {
 		api.APIKeyAuthenticator = c.APIKeyAuthenticator
@@ -174,6 +192,20 @@ func HandlerAPI(c Config) (http.Handler, *{{.Package}}.{{ pascalize .Name }}API,
 	  }
 
 		return c.Auth{{ pascalize .ID }}(token)
+	}
+	  {{- end }}
+	  {{- if .IsClientCert }}
+
+	api.{{ pascalize .ID }}Auth = func(cert *x509.Certificate) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+	  if c.Auth{{ pascalize .ID }} == nil {
+      {{- if eq .Principal "any" }}
+	      return cert, nil
+      {{- else }}
+        panic("you specified a custom principal type, but did not provide the authenticator to resolve a principal")
+      {{- end }}
+	  }
+
+		return c.Auth{{ pascalize .ID }}(cert)
 	}
 	  {{- end }}
 	  {{- if .IsOAuth2 }}

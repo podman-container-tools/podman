@@ -358,12 +358,27 @@ const (
 	// CodeIneffectiveAnnotation fires when an annotation is well-formed and recognised, but the position it was written in
 	// does not consult it — so it is accepted, validated, and discarded.
 	//
-	// Currently: `swagger:strfmt` / `swagger:type` in the doc comment of an EMBEDDED field.
+	// Currently: `swagger:strfmt` / `swagger:type` in the doc comment of an EMBEDDED field, and `required:` on an
+	// embedded field composed as a $ref allOf member, whose properties belong to the shared definition.
 	// On a regular field both are honoured, which makes the silence misleading; an embed contributes its type's
 	// shape, and the embedded type's own declaration fixes that shape, never the embedding site.
 	//
 	// Warning.
 	CodeIneffectiveAnnotation Code = "scan.ineffective-annotation"
+
+	// CodeInvalidValidationTag fires when a struct tag named in Options.ValidationTags (`binding:`,
+	// `validate:`) is one go-playground/validator would refuse to parse: an empty entry or rule name,
+	// `keys` not right after `dive`, `endkeys` without `keys`. The tag is skipped.
+	//
+	// Warning.
+	CodeInvalidValidationTag Code = "scan.invalid-validation-tag"
+
+	// CodeUnappliedValidationTag fires when a validation-tag rule has a Swagger equivalent but cannot be
+	// placed: the field's Go kind and its emitted Swagger type disagree (a `[16]byte` UUID emitted as a
+	// string, a TextMarshaler), or the field is emitted as a $ref. The rule is skipped.
+	//
+	// Hint.
+	CodeUnappliedValidationTag Code = "scan.unapplied-validation-tag"
 )
 
 // Diagnostic is one observation about a comment block.

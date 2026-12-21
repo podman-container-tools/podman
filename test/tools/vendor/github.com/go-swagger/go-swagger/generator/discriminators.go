@@ -38,7 +38,7 @@ func discriminatorInfo(doc *analysis.Spec, opts *GenOpts) *discInfo {
 	for _, sch := range doc.AllDefinitions() {
 		if sch.Schema.Discriminator != "" {
 			tpe, _ := sch.Schema.Extensions.GetString(extensions.GoName)
-			tpe = goident.SanitizeNameOverride(tpe) // x-go-name must be a valid identifier or be mangled
+			tpe, _ = goident.SanitizeNameOverride(tpe) // x-go-name must be a valid identifier or be mangled: the type resolver reports it
 			if tpe == "" {
 				tpe = mangle(sch.Name)
 			}
@@ -63,7 +63,7 @@ func discriminatorInfo(doc *analysis.Spec, opts *GenOpts) *discInfo {
 						name = sch.Name
 					}
 					tpe, _ := sch.Schema.Extensions.GetString(extensions.GoName)
-					tpe = goident.SanitizeNameOverride(tpe) // x-go-name must be a valid identifier or be mangled
+					tpe, _ = goident.SanitizeNameOverride(tpe) // x-go-name must be a valid identifier or be mangled: the type resolver reports it
 					if tpe == "" {
 						tpe = mangle(sch.Name)
 					}

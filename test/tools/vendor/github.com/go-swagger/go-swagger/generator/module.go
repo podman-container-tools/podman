@@ -5,7 +5,6 @@ package generator
 
 import (
 	"fmt"
-	"log"
 	"path"
 	"path/filepath"
 	"strings"
@@ -56,9 +55,9 @@ func DefaultModulePath(target string) (string, error) {
 // It returns an error instead if [GenOpts.ModulePath] was set, since the caller asked for a module
 // of that name and would not get one.
 //
-// It writes nothing when the options are only seeded or when dumping template data.
+// It writes nothing when the options are only seeded, when dumping template data, or when verifying generated files.
 func (g *GenOpts) initModule() error {
-	if !g.InitModule || g.novalidate || g.DumpData {
+	if !g.InitModule || g.novalidate || g.DumpData || g.VerifyFile != nil {
 		return nil
 	}
 
@@ -72,7 +71,7 @@ func (g *GenOpts) initModule() error {
 			g.ModulePath, g.Target, modulePath, filepath.Join(moduleDir, "go.mod"),
 		)
 	case modulePath != "":
-		log.Printf("target %q is already in module %q, declared in %q: no go.mod written",
+		g.diagnostics.reportf(SeverityInfo, CodeModule, "", "target %q is already in module %q, declared in %q: no go.mod written",
 			g.Target, modulePath, filepath.Join(moduleDir, "go.mod"),
 		)
 
@@ -90,7 +89,7 @@ func (g *GenOpts) initModule() error {
 		return fmt.Errorf("cannot initialize module %q in %q: %w", declared, g.Target, err)
 	}
 
-	log.Printf("initialized module %q in %q", declared, g.Target)
+	g.diagnostics.reportf(SeverityInfo, CodeModule, "", "initialized module %q in %q", declared, g.Target)
 
 	return nil
 }

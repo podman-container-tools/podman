@@ -274,14 +274,34 @@ func (g GenSchemaList) Less(i, j int) bool {
 
 type sharedValidations struct {
 	spec.SchemaValidations
+	validationConstantRefs
 
 	HasValidations        bool
 	HasContextValidations bool
 	Required              bool
 	HasSliceValidations   bool
 	ItemsEnum             []any
+	// ItemsEnumSchema is the items schema that carries ItemsEnum: the innermost items of nested arrays.
+	ItemsEnumSchema *GenSchema
 
 	// NOTE: "patternProperties" and "dependencies" not supported by Swagger 2.0
+}
+
+// validationConstantRefs names the constants that replace inlined validation
+// literals when --validation-constants is set. An empty name means the template
+// prints the literal.
+type validationConstantRefs struct {
+	MinLengthConst      string
+	MaxLengthConst      string
+	MinimumConst        string
+	MaximumConst        string
+	MultipleOfConst     string
+	MinItemsConst       string
+	MaxItemsConst       string
+	MinPropertiesConst  string
+	MaxPropertiesConst  string
+	PatternConst        string
+	ValidationConstants []ValidationConstant
 }
 
 // GenResponse represents a response object for code generation.
@@ -796,16 +816,13 @@ type GenApp struct {
 	Models                     []GenDefinition
 	Operations                 GenOperations
 	OperationGroups            GenOperationGroups
-	SwaggerJSON                string
-	// Embedded specs: this is important for when the generated server adds routes.
-	// NOTE: there is a distinct advantage to having this in runtime rather than generated code.
-	// We are not ever going to generate the router.
-	// If embedding spec is an issue (e.g. memory usage), this can be excluded with the --exclude-spec
-	// generation option. Alternative methods to serve spec (e.g. from disk, ...) may be implemented by
-	// adding a middleware to the generated API.
-	FlatSwaggerJSON string
-	ExcludeSpec     bool
-	GenOpts         *GenOpts
+	// SwaggerJSON is the flattened spec as indented JSON, written to swagger.json in the server package.
+	//
+	// The generated server embeds it: the runtime routes on it and serves it. With --exclude-spec, the server
+	// loads its spec at startup instead.
+	SwaggerJSON string
+	ExcludeSpec bool
+	GenOpts     *GenOpts
 }
 
 // UseGoStructFlags returns true when no strategy is specified or it is set to "go-flags".
@@ -894,6 +911,7 @@ type GenSecurityScheme struct {
 	IsBasicAuth         bool
 	IsAPIKeyAuth        bool
 	IsOAuth2            bool
+	IsClientCert        bool // TLS certificate of the client: IsAPIKeyAuth is false
 	Scopes              []string
 	Source              string
 	Principal           string

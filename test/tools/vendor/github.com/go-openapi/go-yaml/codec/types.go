@@ -140,24 +140,23 @@ type MapSlice struct {
 // It returns an error for a key Go cannot hash, and for a key given twice: two items with one key are a mistake here,
 // while [MapSlice.Set] replaces the value on purpose.
 func NewMapSlice(items ...MapItem) (MapSlice, error) {
-	var m MapSlice
 	if len(items) == 0 {
 		// Return the zero value, so that an empty MapSlice built here compares
 		// equal to the one built by a decode for an empty mapping.
-		return m, nil
+		return MapSlice{}, nil
 	}
-	m.items = make([]MapItem, 0, len(items))
+	m := orderedBuilder{items: make([]MapItem, 0, len(items))}
 	for _, item := range items {
 		if !codecutils.HashableKey(item.Key) {
 			return MapSlice{}, codecutils.UnusableKey(item.Key)
 		}
-		if i := m.index(item.Key); i >= 0 {
+		if m.holds(item.Key) {
 			return MapSlice{}, fmt.Errorf("key %v is given twice: %w", item.Key, yamlerrors.ErrDuplicateKey)
 		}
 		m.items = append(m.items, item)
 	}
 
-	return m, nil
+	return m.value(), nil
 }
 
 // Len returns the number of entries.
@@ -184,6 +183,9 @@ func (s MapSlice) Get(key any) (any, bool) {
 //
 // Where the map already holds the key, the entry keeps its position and takes the new value. Otherwise the entry goes
 // at the end. Set returns an error for a key Go cannot hash.
+//
+// Set scans the entries, so filling a map of n entries with it takes n²/2 comparisons. Use [NewMapSlice] to build a
+// large one.
 func (s *MapSlice) Set(key, value any) error {
 	if !codecutils.HashableKey(key) {
 		return codecutils.UnusableKey(key)
@@ -307,9 +309,8 @@ func (s *MapSlice) UnmarshalJSON(b []byte) error {
 
 // index returns the position of key, or -1.
 //
-// It scans the entries: a MapSlice carries no lookup table, so building a mapping
-// of n entries costs n²/2 comparisons. Documents hold small mappings, and the
-// table would have to be kept through every Set and Delete.
+// It scans the entries: a MapSlice carries no lookup table, which every Set and Delete would have to keep.
+// A decode builds its mappings with an orderedBuilder, which has one.
 func (s MapSlice) index(key any) int {
 	for i := range s.items {
 		if codecutils.SameMapKey(s.items[i].Key, key) {
@@ -398,7 +399,7 @@ func (s *MapSliceSeq) UnmarshalJSON(b []byte) error {
 
 		return nil
 	case []any:
-		var out MapSlice
+		var out orderedBuilder
 		for _, element := range t {
 			one, isOne := element.(MapSlice)
 			if !isOne || one.Len() != 1 {
@@ -406,12 +407,12 @@ func (s *MapSliceSeq) UnmarshalJSON(b []byte) error {
 					jsonKindOf(element), yamlerrors.ErrNotAJSONObject)
 			}
 			item := one.items[0]
-			if out.index(item.Key) >= 0 {
+			if out.holds(item.Key) {
 				return fmt.Errorf("the key %q is written twice: %w", item.Key, yamlerrors.ErrDuplicateKey)
 			}
 			out.items = append(out.items, item)
 		}
-		*s = MapSliceSeq(out)
+		*s = MapSliceSeq(out.value())
 
 		return nil
 	default:
@@ -433,7 +434,7 @@ func jsonOrdered(dec *json.Decoder) (any, error) {
 
 	switch delim {
 	case '{':
-		var m MapSlice
+		var m orderedBuilder
 		for dec.More() {
 			key, err := dec.Token()
 			if err != nil {
@@ -449,13 +450,13 @@ func jsonOrdered(dec *json.Decoder) (any, error) {
 			}
 			// A member written twice keeps the last value, in the place of the
 			// first, as Set does everywhere else.
-			if err := m.Set(name, value); err != nil {
+			if err := m.set(name, value); err != nil {
 				return nil, err
 			}
 		}
 		_, err := dec.Token() // the closing brace
 
-		return m, err
+		return m.value(), err
 	case '[':
 		list := []any{}
 		for dec.More() {

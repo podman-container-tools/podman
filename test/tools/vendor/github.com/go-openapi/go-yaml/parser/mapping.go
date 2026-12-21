@@ -132,7 +132,7 @@ func (p *Parser) parseExplicitMergeKey(ctx context, g *group.TokenGroup, key *as
 		return nil, yamlerrors.NewSyntax("an explicit key names one node, and this stands past it", left.RawToken())
 	}
 	// As parseMapKey does: the comment closing the line of the '?' goes to the key's own node.
-	if cm := key.GetComment(); cm != nil && value.GetComment() == nil {
+	if cm := key.GetComment(); cm != nil && !holdsHeadComment(value) {
 		ast.TakeComment(key)
 		if err := value.SetComment(cm); err != nil {
 			return nil, err
@@ -625,7 +625,7 @@ func (p *Parser) parseExplicitMapKey(ctx context, g *group.TokenGroup) (ast.MapK
 	if cm := key.GetComment(); cm != nil && value.GetComment() == cm {
 		// A walk moved it already, before the node's Leave.
 		ast.TakeComment(key)
-	} else if cm != nil && value.GetComment() == nil {
+	} else if cm != nil && !holdsHeadComment(value) {
 		// ast.TakeComment and not SetComment(nil):
 		// the tree is being built, and the document's text is not changing.
 		// SetComment rejects dropping a comment the document wrote,

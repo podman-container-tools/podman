@@ -350,6 +350,15 @@ func attachComment(cm *ast.CommentGroupNode, value ast.Node, above bool) error {
 	case *ast.MappingValueNode:
 		cm.SetPathNode(n.GetPathNode())
 		return n.SetComment(cm)
+	case *ast.SequenceNode:
+		if takesFirstHeadComment(n) {
+			// As for a mapping, the first entry takes it: SequenceNode.Remove(0) takes it along, as it takes the head
+			// comment of any later entry.
+			cm.SetPathNode(n.Values[0].GetPathNode())
+			setFirstHeadComment(n, cm)
+
+			return nil
+		}
 	}
 
 	cm.SetPathNode(value.GetPathNode())
@@ -363,6 +372,43 @@ func attachComment(cm *ast.CommentGroupNode, value ast.Node, above bool) error {
 	}
 
 	return value.SetComment(cm)
+}
+
+// takesFirstHeadComment reports whether the comment above a block sequence goes to its first entry: the sequence has
+// one, and neither the sequence nor that entry holds a comment yet. A flow sequence keeps it, since "[" opens the line
+// under the comment, not an entry.
+func takesFirstHeadComment(n *ast.SequenceNode) bool {
+	if n.IsFlowStyle || len(n.Values) == 0 || n.GetComment() != nil {
+		return false
+	}
+	if len(n.ValueHeadComments) != 0 && n.ValueHeadComments[0] != nil {
+		return false
+	}
+
+	return len(n.Entries) == 0 || n.Entries[0] == nil || n.Entries[0].HeadComment == nil
+}
+
+// holdsHeadComment reports whether n holds the comment written above it: in its Comment, or, for a block sequence,
+// at its first entry, where attachComment moves it. A comment that comes later, such as the one closing the line of a
+// "?" over the sequence, then stays where it went before the move.
+func holdsHeadComment(n ast.Node) bool {
+	if n.GetComment() != nil {
+		return true
+	}
+	seq, isSeq := n.(*ast.SequenceNode)
+
+	return isSeq && !seq.IsFlowStyle && len(seq.ValueHeadComments) != 0 && seq.ValueHeadComments[0] != nil
+}
+
+// setFirstHeadComment gives cm to the first entry of n, in ValueHeadComments and in the entry node.
+func setFirstHeadComment(n *ast.SequenceNode, cm *ast.CommentGroupNode) {
+	if len(n.ValueHeadComments) == 0 {
+		n.ValueHeadComments = make([]*ast.CommentGroupNode, len(n.Values))
+	}
+	n.ValueHeadComments[0] = cm
+	if len(n.Entries) != 0 && n.Entries[0] != nil {
+		n.Entries[0].HeadComment = cm
+	}
 }
 
 // meansBeside reports whether the node's Comment field holds the comment written beside the node, not above it.

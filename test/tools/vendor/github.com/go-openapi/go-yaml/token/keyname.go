@@ -124,22 +124,158 @@ func integerKeyName(text string, typ Type) string {
 	return text
 }
 
-// floatKeyName writes a float key by its value, as [KeyNameOfFloat] names one,
-// and as [KeyNameOfBigFloat] names one too wide for a float64. Named by its text, "1e400" and "10e399" would
-// pass the duplicate check as two keys.
+// floatKeyName names a float key by the digits the document wrote, through [KeyNameOfDecimal]. Named by its
+// text, "1e400" and "10e399" would pass the duplicate check as two keys. Named through a float64,
+// "1.0" and "1.00000000000000000001" would be one key, and "1e2000" would be ".inf".
+//
+// A float the core schema does not write in decimal, such as "!!float .inf", is named through a float64.
 func floatKeyName(text string, typ Type) string {
+	if name, ok := decimalFloatKeyName(text, typ); ok {
+		return name
+	}
 	if f, ok := ParseFloat(text, typ); ok {
 		return KeyNameOfFloat(f, 64)
 	}
-	if f, ok := FloatPastRange(text, typ); ok {
-		// ".inf", "-.inf" or "0.0", so "1e2000" and ".inf" are one key.
-		return KeyNameOfFloat(f, 64)
-	}
-	if b, ok := ParseBigFloat(text, typ); ok {
-		return KeyNameOfBigFloat(b)
-	}
 
 	return text
+}
+
+// decimalFloatKeyName names a float of type typ by its decimal digits. A YAML 1.1 base-60 float, such as
+// "1:30.5", is written in decimal first.
+func decimalFloatKeyName(text string, typ Type) (string, bool) {
+	shape, ok := shapeOfTypedNumber(text, typ)
+	if !ok || shape.typ != kindFloat {
+		return "", false
+	}
+	digits, ok := floatDigits(shape)
+	if !ok {
+		return "", false
+	}
+	if shape.negative {
+		digits = "-" + digits
+	}
+
+	return KeyNameOfDecimal(digits)
+}
+
+// KeyNameOfDecimal returns the name of a float key written in decimal, such as "-1.5e3", by its exact value.
+// It reports false if text is not a decimal number. An underscore between digits, which YAML 1.1 allows, is
+// skipped.
+//
+// The name follows the layout of [KeyNameOfFloat], so a float key that fits a float64 exactly keeps the name it
+// had: "1e3" is "1000.0", "1e30" is "1e+30", "0.50" is "0.5". The digits are those of the text, all of them:
+// "1.00000000000000000001" is a key of its own, where a float64 rounds it to 1.0, and "1e2000" stays
+// "1e+2000", where a float64 overflows to an infinity. The cost grows with the length of the text, whatever
+// the exponent.
+func KeyNameOfDecimal(text string) (string, bool) {
+	negative := false
+	if text != "" && (text[0] == '-' || text[0] == '+') {
+		negative, text = text[0] == '-', text[1:]
+	}
+
+	mantissa, exponent, hasExponent := text, "", false
+	if i := strings.IndexAny(text, "eE"); i >= 0 {
+		mantissa, exponent, hasExponent = text[:i], text[i+1:], true
+	}
+	if hasExponent && exponent == "" {
+		return "", false
+	}
+	whole, fraction, _ := strings.Cut(mantissa, ".")
+	whole, fraction = strings.ReplaceAll(whole, "_", ""), strings.ReplaceAll(fraction, "_", "")
+	digits := whole + fraction
+	if digits == "" || !allDecimal(digits) {
+		return "", false
+	}
+
+	// The value is 0.digits x 10^point once the leading zeros are gone.
+	first := strings.IndexFunc(digits, func(r rune) bool { return r != '0' })
+	if first < 0 {
+		return "0.0", true // a zero of either sign
+	}
+	digits = strings.TrimRight(digits[first:], "0")
+	point, ok := decimalPoint(len(whole)-first, exponent)
+	if !ok {
+		return "", false
+	}
+
+	name := formatDecimal(digits, point)
+	if negative {
+		name = "-" + name
+	}
+
+	return name, true
+}
+
+// decimalPoint returns where the decimal point stands in the significant digits once the written exponent
+// moves it: point + exponent, as decimal text. The exponent may be too long for an int64.
+func decimalPoint(point int, exponent string) (*big.Int, bool) {
+	exponent = strings.ReplaceAll(exponent, "_", "")
+	e := new(big.Int)
+	if exponent != "" {
+		sign, body := "", exponent
+		if body[0] == '-' || body[0] == '+' {
+			sign, body = body[:1], body[1:]
+		}
+		if body == "" || !allDecimal(body) {
+			return nil, false
+		}
+		e.SetString(sign+body, 10)
+	}
+
+	return e.Add(e, big.NewInt(int64(point))), true
+}
+
+// formatDecimal writes 0.digits x 10^point the way strconv.FormatFloat with 'g' and -1 writes the same digits,
+// then adds ".0" as [KeyNameOfFloat] does: an exponent below -4 or from 6 up takes the "e" form.
+func formatDecimal(digits string, point *big.Int) string {
+	const (
+		lowest  = -4 // the smallest exponent written without "e"
+		highest = 6  // the smallest exponent written with "e" from above
+	)
+
+	exp := new(big.Int).Sub(point, big.NewInt(1))
+	if !exp.IsInt64() || exp.Int64() < lowest || exp.Int64() >= highest {
+		var b strings.Builder
+		b.WriteString(digits[:1])
+		if len(digits) > 1 {
+			b.WriteByte('.')
+			b.WriteString(digits[1:])
+		}
+		b.WriteByte('e')
+		if exp.Sign() < 0 {
+			b.WriteByte('-')
+		} else {
+			b.WriteByte('+')
+		}
+		abs := new(big.Int).Abs(exp).String()
+		if len(abs) < 2 {
+			b.WriteByte('0')
+		}
+		b.WriteString(abs)
+
+		return b.String()
+	}
+
+	p := int(point.Int64())
+	switch {
+	case p <= 0:
+		return "0." + strings.Repeat("0", -p) + digits
+	case p >= len(digits):
+		return digits + strings.Repeat("0", p-len(digits)) + ".0"
+	default:
+		return digits[:p] + "." + digits[p:]
+	}
+}
+
+// allDecimal reports whether every byte of text is a decimal digit.
+func allDecimal(text string) bool {
+	for i := range len(text) {
+		if text[i] < '0' || text[i] > '9' {
+			return false
+		}
+	}
+
+	return true
 }
 
 // KeyNameOfFloat returns the name a float key takes, so that it can never spell

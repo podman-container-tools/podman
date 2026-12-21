@@ -12,7 +12,13 @@ enable-default-rules = true
 
 [rule.exported]
 disabled = true
+# The revive version CodeFactor runs reports a missing package comment on packages that have one.
+# golangci-lint drops this rule's reports through the "comments" exclusion preset in .golangci.yml.
+[rule.package-comments]
+disabled = true
 [rule.cyclomatic]
 arguments = [30]
 [rule.cognitive-complexity]
-arguments = [30]
+arguments = [36]
+[rule.unused-parameter]
+exclude = ["testdata/**/*.go","goparsing/**/*.go"]

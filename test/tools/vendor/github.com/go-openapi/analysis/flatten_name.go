@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/go-openapi/analysis/internal/flatten/normalize"
 	"github.com/go-openapi/analysis/internal/flatten/operations"
 	"github.com/go-openapi/analysis/internal/flatten/replace"
 	"github.com/go-openapi/analysis/internal/flatten/schutils"
@@ -23,12 +24,16 @@ type InlineSchemaNamer struct {
 	Operations     map[string]operations.OpRef
 	flattenContext *context
 	opts           *FlattenOpts
+	moved          []movedSchema // schemas moved to definitions, in order
+}
+
+// movedSchema tells where an inline schema went.
+type movedSchema struct {
+	from, to string // JSON pointers
 }
 
 // Name yields a new name for the inline schema.
 func (isn *InlineSchemaNamer) Name(key string, schema *spec.Schema, aschema *AnalyzedSchema) error {
-	debugLog("naming inlined schema at %s", key)
-
 	parts := sortref.KeyParts(key)
 	for _, name := range namesFromKey(parts, aschema, isn.Operations) {
 		if name == "" {
@@ -37,23 +42,42 @@ func (isn *InlineSchemaNamer) Name(key string, schema *spec.Schema, aschema *Ana
 
 		// create unique name
 		mangle := mangler(isn.opts)
-		newName, isOAIGen := uniqifyName(isn.Spec.Definitions, mangle(name))
+		wanted := normalize.UnescapePointer(mangle(name)) // key may come from a $ref: with KeepNames, the name is still URL-escaped
+		newName, isOAIGen := uniqifyName(isn.Spec.Definitions, wanted)
 
 		// clone schema
 		sch := schutils.Clone(schema)
 
 		// replace values on schema
-		debugLog("rewriting schema to ref: key=%s with new name: %s", key, newName)
 		if err := replace.RewriteSchemaToRef(isn.Spec, key,
-			spec.MustCreateRef(path.Join(definitionsPath, newName))); err != nil {
+			normalize.PointerRef(path.Join(definitionsPath, newName))); err != nil {
 			return ErrInlineDefinition(newName, err)
 		}
+
+		// NOTE: this extension is currently not used by go-swagger (provided for information only)
+		sch.AddExtension("x-go-gen-location", GenLocation(parts))
+
+		isn.flattenContext.moveConflicts(key, path.Join(definitionsPath, newName))
+		if isOAIGen {
+			isn.flattenContext.addConflict(isn.Spec.Definitions, wanted, newName, "")
+		}
+
+		// save cloned schema to definitions
+		schutils.Save(isn.Spec, newName, sch)
+
+		an := New(isn.Spec)
+
+		// rewrite any $ref pointing to this schema or inside it: inner pointers don't resolve through the new $ref
+		newPath := path.Join(definitionsPath, newName)
+		if _, err := moveRefs(isn.Spec, an.references.allRefs, key, newPath); err != nil {
+			return err
+		}
+		isn.moved = append(isn.moved, movedSchema{from: key, to: newPath})
 
 		// rewrite any dependent $ref pointing to this place,
 		// when not already pointing to a top-level definition.
 		//
 		// NOTE: this is important if such referers use arbitrary JSON pointers.
-		an := New(isn.Spec)
 		for k, v := range an.references.allRefs {
 			r, erd := replace.DeepestRef(isn.opts.Swagger(), isn.opts.ExpandOpts(false), v)
 			if erd != nil {
@@ -68,27 +92,18 @@ func (isn *InlineSchemaNamer) Name(key string, schema *spec.Schema, aschema *Ana
 				continue
 			}
 
-			debugLog("found a $ref to a rewritten schema: %s points to %s", k, v.String())
-
 			// rewrite $ref to the new target
 			if err := replace.UpdateRef(isn.Spec, k,
-				spec.MustCreateRef(path.Join(definitionsPath, newName))); err != nil {
+				normalize.PointerRef(path.Join(definitionsPath, newName))); err != nil {
 				return err
 			}
 		}
-
-		// NOTE: this extension is currently not used by go-swagger (provided for information only)
-		sch.AddExtension("x-go-gen-location", GenLocation(parts))
-
-		// save cloned schema to definitions
-		schutils.Save(isn.Spec, newName, sch)
 
 		// keep track of created refs
 		if isn.flattenContext == nil {
 			continue
 		}
 
-		debugLog("track created ref: key=%s, newName=%s, isOAIGen=%t", key, newName, isOAIGen)
 		resolved := false
 
 		if _, ok := isn.flattenContext.newRefs[key]; ok {
@@ -106,6 +121,17 @@ func (isn *InlineSchemaNamer) Name(key string, schema *spec.Schema, aschema *Ana
 	}
 
 	return nil
+}
+
+// relocate returns the pointer to use in place of pointer, when it goes through a schema that has moved to a definition.
+func (isn *InlineSchemaNamer) relocate(pointer string) string {
+	for _, m := range isn.moved {
+		if inner, isInner := strings.CutPrefix(normalize.UnescapePointer(pointer), normalize.UnescapePointer(m.from)+"/"); isInner {
+			pointer = m.to + "/" + inner
+		}
+	}
+
+	return pointer
 }
 
 // uniqifyName yields a unique name for a definition.
@@ -176,7 +202,6 @@ func namesFromKey(parts sortref.SplitKey, aschema *AnalyzedSchema, operations ma
 	}
 	sort.Strings(result)
 
-	debugLog("names from parts: %v => %v", parts, result)
 	return result
 }
 

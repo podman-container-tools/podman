@@ -13,7 +13,7 @@
 //
 //  1. the Swagger 2.0 JSON schema, which enforces most of the structure;
 //  2. references: every $ref must resolve;
-//  3. rules the JSON schema cannot express: paths and path parameters, parameters,
+//  3. rules the JSON schema cannot express: paths and path params, parameters,
 //     unique operation ids, security requirements, discriminators, required properties,
 //     allOf ancestry and regular expressions;
 //  4. default values, which must validate against their schema;

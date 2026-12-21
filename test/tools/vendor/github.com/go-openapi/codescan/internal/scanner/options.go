@@ -330,7 +330,7 @@ type Options struct {
 	//     back to `json:` (go-swagger#2912, go-swagger#1391).
 	//
 	// Only the NAME is sourced this way.
-	// The encoding/json directives `-` (exclude), `,omitempty` (→ not required) and `,string` are
+	// The encoding/json directives `-` (exclude), `,omitempty`, `,omitzero` and `,string` are
 	// always read from the `json` tag regardless of this setting.
 	//
 	// Targeted renames — the `name:` keyword (parameters / response headers) and `swagger:name` /
@@ -432,6 +432,50 @@ type Options struct {
 	// regardless.
 	// See go-swagger/go-swagger#2924.
 	EmitXGoType bool
+
+	// InferRequired puts a struct field's property in the enclosing schema's `required` list when
+	// nothing about the field allows it to be missing. The property stays optional when:
+	//
+	//   - the field is a pointer;
+	//   - its json tag has `,omitempty` or `,omitzero`;
+	//   - its comment sets `x-nullable: true` or `x-isnullable: true`;
+	//   - its comment sets `readOnly: true` or a `default:`;
+	//   - its comment has a `required:` line, which always wins, true or false.
+	//
+	// Slices, maps and interfaces without `,omitempty` are required: encoding/json writes their key
+	// even when the value is nil (as null).
+	//
+	// Only schema properties built from struct fields are inferred: not interface-method properties,
+	// not `swagger:parameters` fields other than a body schema, not response headers.
+	//
+	// false (default) keeps `required` to the explicit `required: true` annotations.
+	// See go-swagger/go-swagger#3275.
+	InferRequired bool
+
+	// ValidationTags lists the struct-tag keys read as go-playground/validator rules: "binding" for
+	// gin, "validate" for go-playground/validator, or both. nil or empty (default) reads none.
+	//
+	// Rules with a Swagger 2.0 equivalent become validations on schema properties,
+	// `swagger:parameters` fields and response headers:
+	//
+	//   - `required`: the property joins the enclosing `required` list, the parameter is required;
+	//   - `min`, `max`, `gt`, `gte`, `lt`, `lte`, `len`: lengths, bounds, item counts or map sizes,
+	//     chosen by the field's Go kind as the validator does;
+	//   - `oneof` → `enum`, `unique` → `uniqueItems`, format rules (`email`, `uuid`, `url`, …) →
+	//     `format`;
+	//   - `dive`: the rules after it apply to `items`, or to a map's `additionalProperties`.
+	//
+	// An annotation in the field's comment always wins over a tag, and a `swagger:strfmt` or
+	// `swagger:type` on the field type's declaration wins over a tag format. A tag wins over
+	// InferRequired and over a format codescan inferred. A tag never makes a field optional. Keys
+	// apply in the order listed: a later key overwrites an earlier one.
+	//
+	// The validator's `required` also rejects a zero value (0, "", false); Swagger `required` checks
+	// only that the key is present. Rules with no Swagger equivalent are skipped. A rule that cannot
+	// be placed (the emitted type differs from the Go kind, or the field is a $ref) raises a
+	// scan.unapplied-validation-tag Hint. A bad rule parameter (`min=abc`), or a tag the validator
+	// would refuse to parse, raises a scan.invalid-validation-tag Warning.
+	ValidationTags []string
 
 	// SingleLineCommentAsDescription routes a single-line doc comment to the object's `description`
 	// regardless of trailing punctuation, never to `title` / `summary`.

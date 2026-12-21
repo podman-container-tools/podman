@@ -313,8 +313,8 @@ func (sd *SpecAnalyser) analysePathItemOperation(urlMethodFrom2 URLMethod, op2 *
 	}
 
 	// compare responses for url and method
-	op1Responses := op1.Operation.Responses.StatusCodeResponses
-	op2Responses := op2.Operation.Responses.StatusCodeResponses
+	op1Responses := responsesFor(op1)
+	op2Responses := responsesFor(op2)
 
 	// deleted responses
 	for code1 := range op1Responses {
@@ -461,9 +461,10 @@ func (sd *SpecAnalyser) analyseExtensions(spec1, spec2 *spec.Swagger) {
 }
 
 func (sd *SpecAnalyser) analyzeResponsesExtensions(urlMethod URLMethod, op1, op2 *PathItemOp) {
-	for code, resp := range op1.Operation.Responses.StatusCodeResponses {
+	op2Responses := responsesFor(op2)
+	for code, resp := range responsesFor(op1) {
 		for hdr, h := range resp.Headers {
-			op2StatusCode, ok := op2.Operation.Responses.StatusCodeResponses[code]
+			op2StatusCode, ok := op2Responses[code]
 			if !ok {
 				continue
 			}
@@ -496,7 +497,7 @@ func (sd *SpecAnalyser) analyzeResponsesExtensions(urlMethod URLMethod, op1, op2
 			)
 		}
 
-		resp2 := op2.Operation.Responses.StatusCodeResponses[code]
+		resp2 := op2Responses[code]
 		sd.analyzeSchemaExtensions(resp.Schema, resp2.Schema, code, urlMethod)
 	}
 }
@@ -541,9 +542,10 @@ func (sd *SpecAnalyser) analyzeOperationExtensions() {
 
 		sd.checkDeletedExtensions(op1.Operation.Responses.Extensions, op2.Operation.Responses.Extensions, pathAndMethodLoc, "Responses")
 		sd.checkDeletedExtensions(op1.Operation.Extensions, op2.Operation.Extensions, pathAndMethodLoc, "")
-		for code, resp := range op1.Operation.Responses.StatusCodeResponses {
+		op2Responses := responsesFor(op2)
+		for code, resp := range responsesFor(op1) {
 			for hdr, h := range resp.Headers {
-				op2StatusCode, ok := op2.Operation.Responses.StatusCodeResponses[code]
+				op2StatusCode, ok := op2Responses[code]
 				if !ok {
 					continue
 				}
@@ -924,7 +926,7 @@ func (sd *SpecAnalyser) findDeletedEndpoints() {
 	for eachURLMethod, operation1 := range sd.urlMethods1 {
 		code := DeletedEndpoint
 		if (operation1.ParentPathItem.Options != nil && operation1.ParentPathItem.Options.Deprecated) ||
-			(operation1.Operation.Deprecated) {
+			operation1.Operation.Deprecated {
 			code = DeletedDeprecatedEndpoint
 		}
 		if _, ok := sd.urlMethods2[eachURLMethod]; !ok {

@@ -6,22 +6,11 @@
 
 package {{ .APIPackage }}
 
-import (
-  "encoding/json"
+import _ "embed"
 
-  {{ imports .DefaultImports }}
-  {{ imports .Imports }}
-)
-
-
-var (
-  // SwaggerJSON embedded version of the swagger document used at generation time
-  SwaggerJSON json.RawMessage
-  // FlatSwaggerJSON embedded flattened version of the swagger document used at generation time
-  FlatSwaggerJSON json.RawMessage
-)
-
-func init() {
-   SwaggerJSON = json.RawMessage([]byte(`{{ .SwaggerJSON }}`))
-   FlatSwaggerJSON = json.RawMessage([]byte(`{{ .FlatSwaggerJSON }}`))
-}
+// SwaggerJSON is the flattened swagger spec used at generation time, embedded from swagger.json.
+//
+// The server routes on this spec and serves it at /swagger.json.
+//
+//go:embed swagger.json
+var SwaggerJSON []byte

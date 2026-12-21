@@ -56,8 +56,20 @@ type AnchorIdentity func(name string) (string, bool)
 // then an alias contributes nothing and the key goes unnamed, which a caller
 // reads with [Unnamed].
 func KeyIdentityWithAnchors(n Node, anchors AnchorIdentity) string {
+	if anchors == nil {
+		return keyIdentity(n, nil)
+	}
+
+	return keyIdentity(n, func(alias *AliasNode) (string, bool) { return anchors(anchorName(alias)) })
+}
+
+// aliasIdentity returns the identity of the node an alias stands for, and false when the alias goes unnamed.
+type aliasIdentity func(*AliasNode) (string, bool)
+
+// keyIdentity returns the identity of n, or the empty string when n or an alias under it goes unnamed.
+func keyIdentity(n Node, aliases aliasIdentity) string {
 	var b strings.Builder
-	if !writeKeyIdentity(&b, n, 0, anchors) {
+	if !writeKeyIdentity(&b, n, 0, aliases) {
 		return ""
 	}
 
@@ -71,41 +83,46 @@ func Unnamed(identity string) bool { return identity == "" }
 //
 // depth bounds the descent: an alias may name a collection that holds the
 // alias, and "&a [ *a ]" is a document the parser reads.
-func writeKeyIdentity(b *strings.Builder, n Node, depth int, anchors AnchorIdentity) bool {
+func writeKeyIdentity(b *strings.Builder, n Node, depth int, aliases aliasIdentity) bool {
 	if n == nil || depth > maxIdentityDepth || b.Len() > maxIdentityBytes {
 		return false
 	}
 
 	switch nn := n.(type) {
 	case *MappingKeyNode:
-		return writeKeyIdentity(b, nn.Value, depth, anchors)
+		return writeKeyIdentity(b, nn.Value, depth, aliases)
 	case *AnchorNode:
 		// The anchor names the node; it does not change what the node is.
-		return writeKeyIdentity(b, nn.Value, depth, anchors)
+		return writeKeyIdentity(b, nn.Value, depth, aliases)
 	case *AliasNode:
 		// The anchor's own identity, taken when the anchor closed. Reading
 		// Target instead walks the anchored subtree again, once per alias
 		// naming it, which is the amplification KeyIdentityWithAnchors
 		// describes.
-		if anchors == nil {
+		if aliases == nil {
 			return false
 		}
-		identity, known := anchors(anchorName(nn))
+		identity, known := aliases(nn)
 		if !known {
+			return false
+		}
+		// Inside a collection, the identity counts towards the cap before it is copied. Otherwise each key naming one
+		// long anchor would hold a copy of it. An alias that is the whole key is named whatever its length.
+		if depth > 0 && b.Len()+len(identity) > maxIdentityBytes {
 			return false
 		}
 		b.WriteString(identity)
 
 		return true
 	case *TagNode:
-		return writeTaggedIdentity(b, nn, depth, anchors)
+		return writeTaggedIdentity(b, nn, depth, aliases)
 	case *SequenceNode:
 		b.WriteString("seq(")
 		for i, v := range nn.Values {
 			if i > 0 {
 				b.WriteByte(',')
 			}
-			if !writeKeyIdentity(b, v, depth+1, anchors) {
+			if !writeKeyIdentity(b, v, depth+1, aliases) {
 				return false
 			}
 		}
@@ -113,11 +130,11 @@ func writeKeyIdentity(b *strings.Builder, n Node, depth int, anchors AnchorIdent
 
 		return true
 	case *MappingNode:
-		return writeEntriesIdentity(b, nn.Values, depth, anchors)
+		return writeEntriesIdentity(b, nn.Values, depth, aliases)
 	case *MappingValueNode:
 		// A mapping written as one entry, which is how "{a: 1}" arrives where
 		// the braces hold a single pair.
-		return writeEntriesIdentity(b, []*MappingValueNode{nn}, depth, anchors)
+		return writeEntriesIdentity(b, []*MappingValueNode{nn}, depth, aliases)
 	}
 
 	// A scalar, named by the walk every reader of a key shares. Reading the
@@ -133,17 +150,17 @@ func writeKeyIdentity(b *strings.Builder, n Node, depth int, anchors AnchorIdent
 }
 
 // writeEntriesIdentity writes a mapping's identity from its entries.
-func writeEntriesIdentity(b *strings.Builder, entries []*MappingValueNode, depth int, anchors AnchorIdentity) bool {
+func writeEntriesIdentity(b *strings.Builder, entries []*MappingValueNode, depth int, aliases aliasIdentity) bool {
 	b.WriteString("map(")
 	for i, e := range entries {
 		if i > 0 {
 			b.WriteByte(',')
 		}
-		if e == nil || !writeKeyIdentity(b, e.Key, depth+1, anchors) {
+		if e == nil || !writeKeyIdentity(b, e.Key, depth+1, aliases) {
 			return false
 		}
 		b.WriteByte(':')
-		if !writeKeyIdentity(b, e.Value, depth+1, anchors) {
+		if !writeKeyIdentity(b, e.Value, depth+1, aliases) {
 			return false
 		}
 	}
@@ -157,12 +174,12 @@ func writeEntriesIdentity(b *strings.Builder, entries []*MappingValueNode, depth
 // A tag names the type, so it names the identity: "!!str 1" is the string and
 // "1" is the integer, and the two are two keys. A tag the schema does not
 // resolve leaves the node to be named by its own value.
-func writeTaggedIdentity(b *strings.Builder, n *TagNode, depth int, anchors AnchorIdentity) bool {
+func writeTaggedIdentity(b *strings.Builder, n *TagNode, depth int, aliases aliasIdentity) bool {
 	name, kind, tagged := TaggedKeyName(n)
 	if !tagged {
 		// A tag the schema does not resolve, or one naming a kind -- !!seq,
 		// !!map. The identity is the tagged node's own.
-		return writeKeyIdentity(b, n.Value, depth, anchors)
+		return writeKeyIdentity(b, n.Value, depth, aliases)
 	}
 	writeScalarIdentity(b, CanonicalKeyName(name, kind), kind)
 

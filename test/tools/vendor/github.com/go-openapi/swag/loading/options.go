@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"time"
+
+	"github.com/go-openapi/swag/yamlutils"
 )
 
 type (
@@ -33,6 +35,8 @@ type (
 	options struct {
 		httpOptions
 		fileOptions
+
+		yamlOptions []yamlutils.Option
 	}
 )
 
@@ -216,6 +220,15 @@ type readFileFS struct {
 
 func (r readFileFS) ReadFile(name string) ([]byte, error) {
 	return fs.ReadFile(r.FS, name)
+}
+
+// WithYAMLOptions sets how [YAMLDoc] reads a YAML document, for example with [yamlutils.WithStrict].
+//
+// The options add to the ones of an earlier WithYAMLOptions. Other loaders ignore them.
+func WithYAMLOptions(opts ...yamlutils.Option) Option {
+	return func(o *options) {
+		o.yamlOptions = append(o.yamlOptions, opts...)
+	}
 }
 
 func optionsWithDefaults(opts []Option) options {

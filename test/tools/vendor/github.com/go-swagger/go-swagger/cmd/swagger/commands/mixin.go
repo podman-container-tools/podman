@@ -15,6 +15,7 @@ import (
 	"github.com/go-openapi/loads"
 	"github.com/go-openapi/spec"
 
+	"github.com/go-swagger/go-swagger/cmd/swagger/internal/yamlflags"
 	"github.com/go-swagger/go-swagger/generator"
 )
 
@@ -31,6 +32,8 @@ const (
 // command. The flags are defined using struct field tags with the
 // "github.com/jessevdk/go-flags" format.
 type MixinSpec struct {
+	yamlflags.Flags
+
 	ExpectedCollisionCount uint           `description:"expected # of rejected mixin paths, defs, etc due to existing key. Non-zero exit if does not match actual." short:"c"`
 	Compact                bool           `description:"applies to JSON formatted specs. When present, doesn't prettify the json"                                   long:"compact"`
 	Output                 flags.Filename `description:"the file to write to"                                                                                       long:"output"           short:"o"`
@@ -113,20 +116,20 @@ func (c *MixinSpec) Execute(args []string) error {
 // Returns the warning messages for collisions that occurred during the mixin
 // process and any error.
 func (c *MixinSpec) MixinFiles(primaryFile string, mixinFiles []string, _ io.Writer) ([]string, error) {
-	primaryDoc, err := loads.Spec(primaryFile)
+	primaryDoc, err := c.Spec(primaryFile)
 	if err != nil {
 		return nil, err
 	}
 	primary := primaryDoc.Spec()
 
 	mixins := make([]*spec.Swagger, 0, len(mixinFiles))
-	var loadOpts []loads.LoaderOption
+	ldr := c.DocLoader()
 	if c.KeepSpecOrder {
-		loadOpts = append(loadOpts, loads.WithDocLoader(generator.XOrderLoader()))
+		ldr = generator.XOrderLoader(c.YAMLOptions()...)
 	}
 
 	for _, mixinFile := range mixinFiles {
-		mixin, lerr := loads.Spec(mixinFile, loadOpts...)
+		mixin, lerr := loads.Spec(mixinFile, c.LoaderOptions(ldr)...)
 		if lerr != nil {
 			return nil, lerr
 		}

@@ -61,7 +61,7 @@ func newMapStack(context *schemaGenContext) (first, last *mapStack, err error) {
 
 // Build rewinds the stack of additional properties, building schemas from bottom to top.
 //
-//nolint:gocognit,gocyclo,cyclop // TODO(fredbi): refactor
+//nolint:gocognit // maintainers: should be refactored.
 func (mt *mapStack) Build() error {
 	if mt.NewObj == nil && mt.ValueRef == nil && mt.Next == nil && mt.Previous == nil {
 		csch := mt.Type.AdditionalProperties.Schema

@@ -37,7 +37,7 @@ linters:
     gocyclo:
       min-complexity: 30
     gocognit:
-      min-complexity: 35
+      min-complexity: 36
     exhaustive:
       default-signifies-exhaustive: true
       default-case-required: true
@@ -45,6 +45,10 @@ linters:
       line-length: 180
     maintidx:
       under: 15
+    staticcheck:
+      checks:
+        - all
+        - '-SA1019' # anticipated deprecation warning in go1.28
   exclusions:
     generated: lax
     presets:

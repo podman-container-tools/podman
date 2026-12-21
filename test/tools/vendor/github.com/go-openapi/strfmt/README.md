@@ -60,7 +60,7 @@ It also provides convenient extensions to go-openapi users.
   - ipv6
   - uri
 - [x] swagger 2.0 format extensions
-  - binary
+  - binary (any sequence of octets, kept as the transport delivers them; never base64-decoded)
   - byte (e.g. base64 encoded string)
   - date (e.g. "1970-01-01")
   - password

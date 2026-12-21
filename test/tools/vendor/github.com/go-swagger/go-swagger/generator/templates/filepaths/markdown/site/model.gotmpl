@@ -1,0 +1,6 @@
+{{ define "target" }}{{/* The folder of the page of a model. */}}
+{{ joinFilePath .Target "models" }}
+{{ end -}}
+{{ define "fileName" }}{{/* The written file name. */}}
+{{ dasherize .Name }}.md
+{{ end -}}

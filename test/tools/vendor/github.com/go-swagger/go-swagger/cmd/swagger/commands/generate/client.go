@@ -28,6 +28,8 @@ type Client struct {
 	SkipModels     bool `description:"no models will be generated when this flag is specified"     long:"skip-models"`
 	SkipOperations bool `description:"no operations will be generated when this flag is specified" long:"skip-operations"`
 
+	WithAuth bool `description:"generate {name}_auth.go: each operation sends the credentials it requires" long:"with-auth"`
+
 	Name string `description:"the name of the application, defaults to a mangled value of info.title" long:"name" short:"A"`
 }
 
@@ -62,6 +64,7 @@ func (c *Client) apply(opts *generator.GenOpts) {
 	opts.IncludeParameters = !c.SkipOperations
 	opts.IncludeResponses = !c.SkipOperations
 	opts.Name = c.Name
+	opts.WithAuth = c.WithAuth
 
 	opts.IncludeSupport = true
 }
@@ -70,6 +73,6 @@ func (c *Client) generate(opts *generator.GenOpts) error {
 	return generator.GenerateClient(c.Name, c.Models.Models, c.Operations.Operations, opts)
 }
 
-func (c *Client) log(_ string) {
-	noticeImports()
+func (c *Client) log(opts *generator.GenOpts) {
+	noticeImports(opts)
 }

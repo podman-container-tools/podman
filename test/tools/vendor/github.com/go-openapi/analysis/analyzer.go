@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/go-openapi/analysis/internal/flatten/normalize"
 	"github.com/go-openapi/jsonpointer"
 	"github.com/go-openapi/spec"
 	"github.com/go-openapi/swag/mangling"
@@ -398,12 +399,22 @@ func (s *Spec) ParamsFor(method, path string) map[string]spec.Parameter {
 //
 // Upon error, invoke a [ErrorOnParamFunc] callback with the erroneous
 // parameters. If the callback is set to nil, panics upon errors.
+//
+// It returns an empty map when the spec has no operation for this method and path.
 func (s *Spec) SafeParamsFor(method, path string, callmeOnError ErrorOnParamFunc) map[string]spec.Parameter {
 	res := make(map[string]spec.Parameter)
-	if pi, ok := s.spec.Paths.Paths[path]; ok {
-		s.paramsAsMap(pi.Parameters, res, callmeOnError)
-		s.paramsAsMap(s.operations[strings.ToUpper(method)][path].Parameters, res, callmeOnError)
+	pi, ok := s.spec.Paths.Paths[path]
+	if !ok {
+		return res
 	}
+
+	op, ok := s.OperationFor(method, path)
+	if !ok || op == nil {
+		return res
+	}
+
+	s.paramsAsMap(pi.Parameters, res, callmeOnError)
+	s.paramsAsMap(op.Parameters, res, callmeOnError)
 
 	return res
 }
@@ -1028,7 +1039,7 @@ func (s *Spec) analyzeSchema(name string, schema *spec.Schema, prefix string) {
 	schRef := SchemaRef{
 		Name:     name,
 		Schema:   schema,
-		Ref:      spec.MustCreateRef("#" + refURI),
+		Ref:      normalize.PointerRef("#" + refURI),
 		TopLevel: prefix == "/definitions",
 	}
 

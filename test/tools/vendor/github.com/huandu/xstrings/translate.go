@@ -4,6 +4,7 @@
 package xstrings
 
 import (
+	"strings"
 	"unicode"
 	"unicode/utf8"
 )
@@ -283,6 +284,14 @@ func nextRuneRange(str string, last rune) (remaining string, start, end rune, ra
 			end = r
 
 			if isRange {
+				// The next range starts without a pending rune. Skip leading
+				// dashes and a lone escape now so an ignored suffix cannot
+				// trigger the empty-pattern fallback on the next call.
+				remaining = strings.TrimLeft(remaining, "-")
+				if remaining == "\\" {
+					remaining = ""
+				}
+
 				if start < end {
 					rangeStep = 1
 				} else {

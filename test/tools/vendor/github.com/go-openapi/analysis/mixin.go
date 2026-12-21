@@ -5,8 +5,10 @@ package analysis
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 
 	"github.com/go-openapi/spec"
 )
@@ -52,7 +54,8 @@ import (
 //
 // Operation id collisions are auto-resolved by appending "Mixin<N>" to the
 // mixin operation id (N is the mixin index), so the merged spec keeps
-// unique operation ids.
+// unique operation ids. When the resulting id is already taken, a counter is
+// added, e.g. "getPetMixin0_1". Operations without an id are left unchanged.
 //
 // # Notes and limitations
 //
@@ -72,33 +75,51 @@ import (
 // sorted keys. Source-file order is not preserved. See
 // https://goswagger.io/go-swagger/faq/faq_swagger/#can-i-control-the-path-or-operation-order-in-swagger-mixin-output
 func Mixin(primary *spec.Swagger, mixins ...*spec.Swagger) []string {
+	return MixinWithOptions(primary, mixins)
+}
+
+// MixinWithOptions is like [Mixin], with options.
+//
+// Use [WithMixinDiagnostics] to receive a [Diagnostic] for each value dropped or renamed. Diagnostics cover more than the
+// returned warnings: they include the conflicts on scalar fields such as host, and the renamed operations.
+func MixinWithOptions(primary *spec.Swagger, mixins []*spec.Swagger, opts ...MixinOption) []string {
 	skipped := make([]string, 0, len(mixins))
 	opIDs := getOpIDs(primary)
 	initPrimary(primary)
 
+	var o mixinOptions
+	for _, apply := range opts {
+		apply(&o)
+	}
+
+	mx := &mixer{mixinOptions: o, primary: primary, opIDs: opIDs, owners: make(map[string]string)}
+
 	for i, m := range mixins {
-		skipped = append(skipped, mergeSwaggerProps(primary, m)...)
+		mx.index, mx.source = i, o.nameOf(i)
 
-		skipped = append(skipped, mergeConsumes(primary, m)...)
+		skipped = append(skipped, mx.mergeSwaggerProps(m)...)
 
-		skipped = append(skipped, mergeProduces(primary, m)...)
+		// no warning for duplicates here: we just skip them
+		primary.Consumes = mergeDistinct(primary.Consumes, m.Consumes)
+		primary.Produces = mergeDistinct(primary.Produces, m.Produces)
 
-		skipped = append(skipped, mergeTags(primary, m)...)
+		skipped = append(skipped, mx.mergeTags(m)...)
 
-		skipped = append(skipped, mergeSchemes(primary, m)...)
+		primary.Schemes = mergeDistinct(primary.Schemes, m.Schemes)
 
-		skipped = append(skipped, mergeSecurityDefinitions(primary, m)...)
+		skipped = append(skipped, mergeEntries(mx, primary.SecurityDefinitions, m.SecurityDefinitions,
+			"SecurityDefinitions", "securityDefinitions")...)
 
-		skipped = append(skipped, mergeSecurityRequirements(primary, m)...)
+		skipped = append(skipped, mx.mergeSecurityRequirements(m)...)
 
-		skipped = append(skipped, mergeDefinitions(primary, m)...)
+		// assume name collisions represent IDENTICAL type. careful.
+		skipped = append(skipped, mergeEntries(mx, primary.Definitions, m.Definitions, "definitions", "definitions")...)
 
-		// merging paths requires a map of operationIDs to work with
-		skipped = append(skipped, mergePaths(primary, m, opIDs, i)...)
+		skipped = append(skipped, mx.mergePaths(m)...)
 
-		skipped = append(skipped, mergeParameters(primary, m)...)
-
-		skipped = append(skipped, mergeResponses(primary, m)...)
+		// could try to rename on conflict but would have to fix $refs in the mixin. Complain for now
+		skipped = append(skipped, mergeEntries(mx, primary.Parameters, m.Parameters, "top level parameters", "parameters")...)
+		skipped = append(skipped, mergeEntries(mx, primary.Responses, m.Responses, "top level responses", "responses")...)
 	}
 
 	return skipped
@@ -116,356 +137,269 @@ func getOpIDs(s *spec.Swagger) map[string]bool {
 		piops := pathItemOps(v)
 
 		for _, op := range piops {
-			rv[op.ID] = true
+			if op.ID != "" {
+				rv[op.ID] = true
+			}
 		}
 	}
 
 	return rv
 }
 
-func pathItemOps(p spec.PathItem) []*spec.Operation {
-	var rv []*spec.Operation
-	rv = appendOp(rv, p.Get)
-	rv = appendOp(rv, p.Put)
-	rv = appendOp(rv, p.Post)
-	rv = appendOp(rv, p.Delete)
-	rv = appendOp(rv, p.Head)
-	rv = appendOp(rv, p.Options)
-	rv = appendOp(rv, p.Patch)
+// methodOperation is an operation with its key in a path item, e.g. "get".
+type methodOperation struct {
+	*spec.Operation
 
-	return rv
+	method string
 }
 
-func appendOp(ops []*spec.Operation, op *spec.Operation) []*spec.Operation {
-	if op == nil {
-		return ops
+func pathItemOps(p spec.PathItem) []methodOperation {
+	ops := []methodOperation{
+		{p.Get, "get"},
+		{p.Put, "put"},
+		{p.Post, "post"},
+		{p.Delete, "delete"},
+		{p.Head, "head"},
+		{p.Options, "options"},
+		{p.Patch, "patch"},
 	}
 
-	return append(ops, op)
+	return slices.DeleteFunc(ops, func(op methodOperation) bool { return op.Operation == nil })
 }
 
-func mergeSecurityDefinitions(primary *spec.Swagger, m *spec.Swagger) (skipped []string) {
-	for k, v := range m.SecurityDefinitions {
-		if _, exists := primary.SecurityDefinitions[k]; exists {
-			warn := fmt.Sprintf(
-				"SecurityDefinitions entry '%v' already exists in primary or higher priority mixin, skipping\n", k)
-			skipped = append(skipped, warn)
-
-			continue
-		}
-
-		primary.SecurityDefinitions[k] = v
-	}
-
-	return
-}
-
-func mergeSecurityRequirements(primary *spec.Swagger, m *spec.Swagger) (skipped []string) {
+func (mx *mixer) mergeSecurityRequirements(m *spec.Swagger) (skipped []string) {
 	for _, v := range m.Security {
-		found := false
-		for _, vv := range primary.Security {
-			if reflect.DeepEqual(v, vv) {
-				found = true
-
-				break
-			}
-		}
-
-		if found {
-			warn := fmt.Sprintf(
-				"Security requirement: '%v' already exists in primary or higher priority mixin, skipping\n", v)
-			skipped = append(skipped, warn)
+		i := slices.IndexFunc(mx.primary.Security, func(vv map[string][]string) bool { return reflect.DeepEqual(v, vv) })
+		if i >= 0 {
+			skipped = append(skipped, fmt.Sprintf(
+				"Security requirement: '%v' already exists in primary or higher priority mixin, skipping\n", v))
+			mx.reportDropped(SeverityWarning, pointerTo("security", strconv.Itoa(i)), mx.primary.Security[i], v)
 
 			continue
 		}
-		primary.Security = append(primary.Security, v)
-	}
 
-	return
-}
-
-func mergeDefinitions(primary *spec.Swagger, m *spec.Swagger) (skipped []string) {
-	for k, v := range m.Definitions {
-		// assume name collisions represent IDENTICAL type. careful.
-		if _, exists := primary.Definitions[k]; exists {
-			warn := fmt.Sprintf(
-				"definitions entry '%v' already exists in primary or higher priority mixin, skipping\n", k)
-			skipped = append(skipped, warn)
-
-			continue
-		}
-		primary.Definitions[k] = v
-	}
-
-	return
-}
-
-func mergePaths(primary *spec.Swagger, m *spec.Swagger, opIDs map[string]bool, mixIndex int) (skipped []string) {
-	if m.Paths != nil {
-		for k, v := range m.Paths.Paths {
-			if _, exists := primary.Paths.Paths[k]; exists {
-				warn := fmt.Sprintf(
-					"paths entry '%v' already exists in primary or higher priority mixin, skipping\n", k)
-				skipped = append(skipped, warn)
-
-				continue
-			}
-
-			// Swagger requires that operationIds be
-			// unique within a spec. If we find a
-			// collision we append "Mixin0" to the
-			// operationId we are adding, where 0 is mixin
-			// index.  We assume that operationIds with
-			// all the provided specs are already unique.
-			piops := pathItemOps(v)
-			for _, piop := range piops {
-				if opIDs[piop.ID] {
-					piop.ID = fmt.Sprintf("%v%v%v", piop.ID, "Mixin", mixIndex)
-				}
-				opIDs[piop.ID] = true
-			}
-			primary.Paths.Paths[k] = v
-		}
-	}
-
-	return
-}
-
-func mergeParameters(primary *spec.Swagger, m *spec.Swagger) (skipped []string) {
-	for k, v := range m.Parameters {
-		// could try to rename on conflict but would
-		// have to fix $refs in the mixin. Complain
-		// for now
-		if _, exists := primary.Parameters[k]; exists {
-			warn := fmt.Sprintf(
-				"top level parameters entry '%v' already exists in primary or higher priority mixin, skipping\n", k)
-			skipped = append(skipped, warn)
-
-			continue
-		}
-		primary.Parameters[k] = v
-	}
-
-	return
-}
-
-func mergeResponses(primary *spec.Swagger, m *spec.Swagger) (skipped []string) {
-	for k, v := range m.Responses {
-		// could try to rename on conflict but would
-		// have to fix $refs in the mixin. Complain
-		// for now
-		if _, exists := primary.Responses[k]; exists {
-			warn := fmt.Sprintf(
-				"top level responses entry '%v' already exists in primary or higher priority mixin, skipping\n", k)
-			skipped = append(skipped, warn)
-
-			continue
-		}
-		primary.Responses[k] = v
+		mx.own(pointerTo("security", strconv.Itoa(len(mx.primary.Security))))
+		mx.primary.Security = append(mx.primary.Security, v)
 	}
 
 	return skipped
 }
 
-func mergeConsumes(primary *spec.Swagger, m *spec.Swagger) []string {
-	for _, v := range m.Consumes {
-		found := slices.Contains(primary.Consumes, v)
-
-		if found {
-			// no warning here: we just skip it
-			continue
-		}
-		primary.Consumes = append(primary.Consumes, v)
+func (mx *mixer) mergePaths(m *spec.Swagger) (skipped []string) {
+	if m.Paths == nil {
+		return nil
 	}
 
-	return []string{}
-}
+	mixinOpIDs := getOpIDs(m)
 
-func mergeProduces(primary *spec.Swagger, m *spec.Swagger) []string {
-	for _, v := range m.Produces {
-		found := slices.Contains(primary.Produces, v)
+	// sort paths to ensure deterministic operation ids
+	for _, k := range slices.Sorted(maps.Keys(m.Paths.Paths)) {
+		v := m.Paths.Paths[k]
+		location := pointerTo("paths", k)
+		if existing, exists := mx.primary.Paths.Paths[k]; exists {
+			skipped = append(skipped, fmt.Sprintf(
+				"paths entry '%v' already exists in primary or higher priority mixin, skipping\n", k))
+			mx.reportDroppedPath(location, existing, v)
 
-		if found {
-			// no warning here: we just skip it
 			continue
 		}
-		primary.Produces = append(primary.Produces, v)
-	}
 
-	return []string{}
-}
-
-func mergeTags(primary *spec.Swagger, m *spec.Swagger) (skipped []string) {
-	for _, v := range m.Tags {
-		found := false
-		for _, vv := range primary.Tags {
-			if v.Name == vv.Name {
-				found = true
-
-				break
+		// Swagger requires that operationIds be
+		// unique within a spec. If we find a
+		// collision we append "Mixin0" to the
+		// operationId we are adding, where 0 is mixin
+		// index.  We assume that operationIds with
+		// all the provided specs are already unique.
+		for _, piop := range pathItemOps(v) {
+			if piop.ID == "" {
+				// operationId is optional
+				continue
 			}
+
+			if mx.opIDs[piop.ID] {
+				id := uniqueOpID(fmt.Sprintf("%vMixin%v", piop.ID, mx.index), mx.opIDs, mixinOpIDs)
+				mx.reportRenamed(location+"/"+piop.method, piop.ID, id)
+				piop.ID = id
+			}
+			mx.opIDs[piop.ID] = true
+		}
+		mx.primary.Paths.Paths[k] = v
+		mx.own(location)
+	}
+
+	return skipped
+}
+
+// uniqueOpID returns id, or id followed by a counter when the merged spec or the mixin already uses it.
+func uniqueOpID(id string, merged, mixin map[string]bool) string {
+	unique := id
+	for i := 1; merged[unique] || mixin[unique]; i++ {
+		unique = fmt.Sprintf("%s_%d", id, i)
+	}
+
+	return unique
+}
+
+// mergeDistinct appends to primary the values it does not have yet.
+func mergeDistinct(primary, m []string) []string {
+	for _, v := range m {
+		if !slices.Contains(primary, v) {
+			primary = append(primary, v)
+		}
+	}
+
+	return primary
+}
+
+// mergeEntries adds the entries of a section of the mixin to the primary spec, and skips the keys that already exist.
+//
+// Label is the name of this section in the returned warnings, and section its key in the spec.
+func mergeEntries[T any](mx *mixer, primary, m map[string]T, label, section string) (skipped []string) {
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		location := pointerTo(section, k)
+		existing, exists := primary[k]
+		if !exists {
+			primary[k] = m[k]
+			mx.own(location)
+
+			continue
 		}
 
-		if found {
-			warn := fmt.Sprintf(
+		skipped = append(skipped, fmt.Sprintf(
+			"%s entry '%v' already exists in primary or higher priority mixin, skipping\n", label, k))
+		mx.reportDropped(SeverityWarning, location, existing, m[k])
+	}
+
+	return skipped
+}
+
+func (mx *mixer) mergeTags(m *spec.Swagger) (skipped []string) {
+	for _, v := range m.Tags {
+		i := slices.IndexFunc(mx.primary.Tags, func(vv spec.Tag) bool { return v.Name == vv.Name })
+		if i >= 0 {
+			skipped = append(skipped, fmt.Sprintf(
 				"top level tags entry with name '%v' already exists in primary or higher priority mixin, skipping\n",
 				v.Name,
-			)
-			skipped = append(skipped, warn)
+			))
+			mx.reportDropped(SeverityWarning, pointerTo("tags", strconv.Itoa(i)), mx.primary.Tags[i], v)
 
 			continue
 		}
 
-		primary.Tags = append(primary.Tags, v)
+		mx.own(pointerTo("tags", strconv.Itoa(len(mx.primary.Tags))))
+		mx.primary.Tags = append(mx.primary.Tags, v)
 	}
 
-	return
+	return skipped
 }
 
-func mergeSchemes(primary *spec.Swagger, m *spec.Swagger) []string {
-	for _, v := range m.Schemes {
-		found := slices.Contains(primary.Schemes, v)
-
-		if found {
-			// no warning here: we just skip it
-			continue
-		}
-		primary.Schemes = append(primary.Schemes, v)
-	}
-
-	return []string{}
-}
-
-func mergeSwaggerProps(primary *spec.Swagger, m *spec.Swagger) []string {
-	var skipped, skippedInfo, skippedDocs []string
-
-	primary.Extensions, skipped = mergeExtensions(primary.Extensions, m.Extensions)
+func (mx *mixer) mergeSwaggerProps(m *spec.Swagger) (skipped []string) {
+	primary := mx.primary
+	primary.Extensions, skipped = mx.mergeExtensions(primary.Extensions, m.Extensions, "", SeverityWarning)
 
 	// merging details in swagger top properties
-	if primary.Host == "" {
-		primary.Host = m.Host
-	}
-
-	if primary.BasePath == "" {
-		primary.BasePath = m.BasePath
-	}
+	mx.mergeString(&primary.Host, m.Host, "/host", SeverityWarning)
+	mx.mergeString(&primary.BasePath, m.BasePath, "/basePath", SeverityWarning)
 
 	if primary.Info == nil {
 		primary.Info = m.Info
+		mx.own("/info")
 	} else if m.Info != nil {
-		skippedInfo = mergeInfo(primary.Info, m.Info)
-		skipped = append(skipped, skippedInfo...)
+		skipped = append(skipped, mx.mergeInfo(primary.Info, m.Info)...)
 	}
 
 	if primary.ExternalDocs == nil {
 		primary.ExternalDocs = m.ExternalDocs
+		mx.own("/externalDocs")
 	} else if m.ExternalDocs != nil {
-		skippedDocs = mergeExternalDocs(primary.ExternalDocs, m.ExternalDocs)
-		skipped = append(skipped, skippedDocs...)
+		mx.mergeString(&primary.ExternalDocs.Description, m.ExternalDocs.Description, "/externalDocs/description", SeverityWarning)
+		mx.mergeString(&primary.ExternalDocs.URL, m.ExternalDocs.URL, "/externalDocs/url", SeverityWarning)
 	}
 
 	return skipped
 }
 
-//nolint:unparam
-func mergeExternalDocs(primary *spec.ExternalDocumentation, m *spec.ExternalDocumentation) []string {
-	if primary.Description == "" {
-		primary.Description = m.Description
-	}
+// mergeInfo merges the info section. Conflicts are hints: most specs have their own title and version.
+func (mx *mixer) mergeInfo(primary *spec.Info, m *spec.Info) (skipped []string) {
+	const severity = SeverityHint
 
-	if primary.URL == "" {
-		primary.URL = m.URL
-	}
+	primary.Extensions, skipped = mx.mergeExtensions(primary.Extensions, m.Extensions, "/info", severity)
 
-	return nil
-}
-
-func mergeInfo(primary *spec.Info, m *spec.Info) []string {
-	var sk, skipped []string
-
-	primary.Extensions, sk = mergeExtensions(primary.Extensions, m.Extensions)
-	skipped = append(skipped, sk...)
-
-	if primary.Description == "" {
-		primary.Description = m.Description
-	}
-
-	if primary.Title == "" {
-		primary.Title = m.Title
-	}
-
-	if primary.TermsOfService == "" {
-		primary.TermsOfService = m.TermsOfService
-	}
-
-	if primary.Version == "" {
-		primary.Version = m.Version
-	}
+	mx.mergeString(&primary.Description, m.Description, "/info/description", severity)
+	mx.mergeString(&primary.Title, m.Title, "/info/title", severity)
+	mx.mergeString(&primary.TermsOfService, m.TermsOfService, "/info/termsOfService", severity)
+	mx.mergeString(&primary.Version, m.Version, "/info/version", severity)
 
 	if primary.Contact == nil {
 		primary.Contact = m.Contact
+		mx.own("/info/contact")
 	} else if m.Contact != nil {
-		var csk []string
-		primary.Contact.Extensions, csk = mergeExtensions(primary.Contact.Extensions, m.Contact.Extensions)
-		skipped = append(skipped, csk...)
+		var sk []string
+		primary.Contact.Extensions, sk = mx.mergeExtensions(primary.Contact.Extensions, m.Contact.Extensions, "/info/contact", severity)
+		skipped = append(skipped, sk...)
 
-		if primary.Contact.Name == "" {
-			primary.Contact.Name = m.Contact.Name
-		}
-
-		if primary.Contact.URL == "" {
-			primary.Contact.URL = m.Contact.URL
-		}
-
-		if primary.Contact.Email == "" {
-			primary.Contact.Email = m.Contact.Email
-		}
+		mx.mergeString(&primary.Contact.Name, m.Contact.Name, "/info/contact/name", severity)
+		mx.mergeString(&primary.Contact.URL, m.Contact.URL, "/info/contact/url", severity)
+		mx.mergeString(&primary.Contact.Email, m.Contact.Email, "/info/contact/email", severity)
 	}
 
 	if primary.License == nil {
 		primary.License = m.License
+		mx.own("/info/license")
 	} else if m.License != nil {
-		var lsk []string
-		primary.License.Extensions, lsk = mergeExtensions(primary.License.Extensions, m.License.Extensions)
-		skipped = append(skipped, lsk...)
+		var sk []string
+		primary.License.Extensions, sk = mx.mergeExtensions(primary.License.Extensions, m.License.Extensions, "/info/license", severity)
+		skipped = append(skipped, sk...)
 
-		if primary.License.Name == "" {
-			primary.License.Name = m.License.Name
-		}
-
-		if primary.License.URL == "" {
-			primary.License.URL = m.License.URL
-		}
+		mx.mergeString(&primary.License.Name, m.License.Name, "/info/license/name", severity)
+		mx.mergeString(&primary.License.URL, m.License.URL, "/info/license/url", severity)
 	}
 
 	return skipped
 }
 
-func mergeExtensions(primary spec.Extensions, m spec.Extensions) (result spec.Extensions, skipped []string) {
-	if primary == nil {
-		result = m
-
+// mergeString fills an empty field of the primary spec. Conflicts are only reported as diagnostics.
+func (mx *mixer) mergeString(primary *string, m, location string, severity Severity) {
+	switch {
+	case m == "" || m == *primary:
 		return
+	case *primary == "":
+		*primary = m
+		mx.own(location)
+	default:
+		mx.reportConflict(severity, location, fmt.Sprintf("value %q", m), fmt.Sprintf("value %q", *primary))
 	}
+}
 
+// mergeExtensions merges the extensions of the object at the parent location.
+func (mx *mixer) mergeExtensions(primary, m spec.Extensions, parent string, severity Severity) (result spec.Extensions, skipped []string) {
 	if m == nil {
-		result = primary
-
-		return
+		return primary, nil
 	}
 
-	result = primary
-	for k, v := range m {
-		if _, found := primary[k]; found {
-			skipped = append(skipped, k)
+	if primary == nil {
+		for k := range m {
+			mx.own(parent + pointerTo(k))
+		}
+
+		return m, nil
+	}
+
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		location := parent + pointerTo(k)
+		existing, found := primary[k]
+		if !found {
+			primary[k] = m[k]
+			mx.own(location)
 
 			continue
 		}
 
-		primary[k] = v
+		skipped = append(skipped, k)
+		mx.reportDropped(severity, location, existing, m[k])
 	}
 
-	return
+	return primary, skipped
 }
 
 func initPrimary(primary *spec.Swagger) {

@@ -12,7 +12,8 @@ import (
 	"os"
 
 	"github.com/go-openapi/analysis/diff"
-	"github.com/go-openapi/loads"
+
+	"github.com/go-swagger/go-swagger/cmd/swagger/internal/yamlflags"
 )
 
 // JSONFormat for json.
@@ -22,6 +23,8 @@ const JSONFormat = "json"
 //
 // There are no specific options for this expansion.
 type DiffCommand struct {
+	yamlflags.Flags
+
 	OnlyBreakingChanges bool   `description:"When present, only shows incompatible changes" long:"break"                                                                        short:"b"`
 	Format              string `choice:"txt"                                                choice:"json"                                                                       default:"txt" description:"When present, writes output as json" long:"format" short:"f"`
 	IgnoreFile          string `default:"none specified"                                    description:"Exception file of diffs to ignore (copy output from json diff format)" long:"ignore" short:"i"`
@@ -122,13 +125,13 @@ func (c *DiffCommand) readIgnores() (diff.SpecDifferences, error) {
 func (c *DiffCommand) getDiffs() (diff.SpecDifferences, error) {
 	oldSpecPath, newSpecPath := c.Args.OldSpec, c.Args.NewSpec
 	swaggerDoc1 := oldSpecPath
-	specDoc1, err := loads.Spec(swaggerDoc1)
+	specDoc1, err := c.Spec(swaggerDoc1)
 	if err != nil {
 		return nil, err
 	}
 
 	swaggerDoc2 := newSpecPath
-	specDoc2, err := loads.Spec(swaggerDoc2)
+	specDoc2, err := c.Spec(swaggerDoc2)
 	if err != nil {
 		return nil, err
 	}

@@ -54,3 +54,7 @@ func ErrInlineDefinition(key string, err error) error {
 		ErrAnalysis,
 	)
 }
+
+func ErrTooManyPasses(passes int) error {
+	return fmt.Errorf("could not resolve all pointers and name conflicts after %d passes: %w", passes, ErrAnalysis)
+}

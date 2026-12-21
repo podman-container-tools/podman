@@ -16,6 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/go-openapi/go-yaml/internal/limits"
 	"github.com/go-openapi/go-yaml/token"
 )
 
@@ -77,11 +78,17 @@ type kyamlWriter struct {
 	// budget counts down the nodes left to write. An alias or a merge writes its target again, so a chain of them
 	// multiplies the output; the budget follows the ExpandAliases rule.
 	budget int
+	// merges reads the entries of a mapping holding a "<<". A chain of merges multiplies what it reads, and not the
+	// output.
+	merges *mergeReader
 }
 
 // renderKYAML writes n to w. It builds the text first, so a tree KYAML cannot write leaves w untouched.
 func (r *Renderer) renderKYAML(w io.Writer, n Node) error {
-	kw := kyamlWriter{compact: r.layout == LayoutKYAMLCompact, budget: aliasBudget(countNodes(n))}
+	nodes := countNodes(n)
+	kw := kyamlWriter{
+		compact: r.layout == LayoutKYAMLCompact, budget: limits.Values(nodes), merges: newMergeReader(nodes, kyamlKeyName),
+	}
 	if err := kw.node(n, 0, kw.compact); err != nil {
 		return err
 	}
@@ -98,7 +105,8 @@ func (r *Renderer) fileKYAML(w io.Writer, f *File) error {
 		if doc.Body == nil {
 			continue
 		}
-		kw.budget = aliasBudget(countNodes(doc))
+		nodes := countNodes(doc)
+		kw.budget, kw.merges = limits.Values(nodes), newMergeReader(nodes, kyamlKeyName)
 		kw.buf.WriteString("---\n")
 		if err := kw.document(doc); err != nil {
 			return err
@@ -275,9 +283,9 @@ func (kw *kyamlWriter) node(n Node, level int, compact bool) error {
 	case *TagNode:
 		return kw.tagged(node, level, compact)
 	case *MappingNode:
-		return kw.mapping(node.Values, node.FootComment, level, compact)
+		return kw.mapping(node, node.FootComment, level, compact)
 	case *MappingValueNode:
-		return kw.mapping([]*MappingValueNode{node}, nil, level, compact)
+		return kw.mapping(node, nil, level, compact)
 	case *SequenceNode:
 		return kw.sequence(node, level, compact)
 	case *StringNode:
@@ -365,8 +373,16 @@ func scalarText(n Node) (string, error) {
 	}
 }
 
-func (kw *kyamlWriter) mapping(entries []*MappingValueNode, foot *CommentGroupNode, level int, compact bool) error {
-	entries, merged, err := mergedEntries(entries)
+// kyamlKeyName compares two keys by the text they are written with, so a merge never writes the same text twice: 1 and
+// "1" are one key.
+func kyamlKeyName(key Node) (string, bool, error) {
+	name, err := scalarText(key)
+
+	return name, err == nil, err
+}
+
+func (kw *kyamlWriter) mapping(n MapNode, foot *CommentGroupNode, level int, compact bool) error {
+	entries, merged, err := kw.merges.mergedEntries(n)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrKYAML, err)
 	}

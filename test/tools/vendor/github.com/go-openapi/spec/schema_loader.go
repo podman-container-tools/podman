@@ -186,13 +186,11 @@ func (r *schemaLoader) resolveRef(ref *Ref, target any, basePath string) error {
 }
 
 func (r *schemaLoader) load(refURL *url.URL) (any, error) {
-	debugLog("loading schema from url: %s", refURL)
 	toFetch := *refURL
 	toFetch.Fragment = ""
 
 	pth := toFetch.String()
 	normalized := normalizeBase(pth)
-	debugLog("loading doc from: %s", normalized)
 
 	data, fromCache := r.cache.Get(normalized)
 	if fromCache {
@@ -291,8 +289,6 @@ func (r *schemaLoader) shouldStopOnError(err error) bool {
 }
 
 func (r *schemaLoader) setSchemaID(target any, id, basePath string) (string, string) {
-	debugLog("schema has ID: %s", id)
-
 	// handling the case when id is a folder
 	// remember that basePath has to point to a file
 	var refPath string
@@ -314,7 +310,6 @@ func (r *schemaLoader) setSchemaID(target any, id, basePath string) (string, str
 	// the root document has an ID: all $ref relative to that ID may
 	// be rebased relative to the root document
 	if basePath == r.context.basePath {
-		debugLog("root document is a schema with ID: %s (normalized as:%s)", id, newBasePath)
 		r.context.rootID = newBasePath
 	}
 
@@ -339,7 +334,6 @@ func defaultSchemaLoader(
 		// may be resolved from the current working directory.
 		expandOptions.RelativeBase = baseForRoot(root, cache)
 	}
-	debugLog("effective expander options: %#v", expandOptions)
 
 	if context == nil {
 		context = newResolverContext(expandOptions)

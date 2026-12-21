@@ -3,6 +3,8 @@
 
 // Package mangling provides name mangling capabilities.
 //
+// This module is now frozen and superseded by [github.com/go-openapi/codegen/mangling].
+//
 // Name mangling is an important stage when generating code:
 // it helps construct safe program identifiers that abide by the language rules
 // and play along with linters.

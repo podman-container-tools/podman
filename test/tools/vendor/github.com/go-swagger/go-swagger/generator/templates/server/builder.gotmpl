@@ -6,9 +6,12 @@
 
 package {{.Package}}
 {{ $package := .Package }}
+{{- $hasClientCert := false }}
+{{- range .SecurityDefinitions }}{{ if .IsClientCert }}{{ $hasClientCert = true }}{{ end }}{{ end }}
 
 import (
   "context"
+  "crypto/x509"
   "fmt"
   "io"
   "net/http"
@@ -111,6 +114,14 @@ func New{{ pascalize .Name }}API(spec *loads.Document) *{{ pascalize .Name }}API
       return nil, errors.NotImplemented("api key auth ({{ escapeDoubleQuoted .ID }}) {{ escapeDoubleQuoted .Name }} from {{ escapeDoubleQuoted .Source }} param [{{ escapeDoubleQuoted .Name }}] has not yet been implemented")
     },
       {{- end }}
+      {{- if .IsClientCert }}
+      // Applies when the client has a TLS certificate
+    {{ pascalize .ID }}Auth: func(cert *x509.Certificate) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+      _ = cert
+
+      return nil, errors.NotImplemented("client certificate auth ({{ escapeDoubleQuoted .ID }}) has not yet been implemented")
+    },
+      {{- end }}
       {{- if .IsOAuth2 }}
     {{ pascalize .ID }}Auth: func(token string, scopes []string) ({{if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
       _ = token
@@ -153,6 +164,14 @@ type {{ pascalize .Name }}API struct {
   // BearerAuthenticator generates a runtime.Authenticator from the supplied bearer token auth function.
   // It has a default implementation in the security package, however you can replace it for your particular usage.
   BearerAuthenticator func(string, security.ScopedTokenAuthentication) runtime.Authenticator
+  {{- if $hasClientCert }}
+
+  // ClientCertOptions configures how the API gets and verifies the certificate of the client. It is empty by default: the
+  // certificate comes from the TLS connection, and the TLS configuration of the server must verify it.
+  //
+  // Use security.WithClientCAs to verify it here, and security.WithClientCertHeader when a proxy terminates TLS.
+  ClientCertOptions []security.ClientCertOption
+  {{- end }}
   {{ range .Consumes }}
   // {{ pascalize .Name }}Consumer registers a consumer for the following mime types:
     {{- range .AllSerializers }}
@@ -173,18 +192,79 @@ type {{ pascalize .Name }}API struct {
   // {{ pascalize .ID }}Auth registers a function that takes username and password and returns a principal
   // it performs authentication with basic auth
   {{ pascalize .ID }}Auth func(string, string) ({{ if .PrincipalIsNullable }}*{{ end }}{{ .Principal }}, error)
+
+  // {{ pascalize .ID }}AuthCtx is the variant of {{ pascalize .ID }}Auth that gets the request context and returns the context
+  // passed on to the operation handler. It is nil by default. When set, it takes precedence over {{ pascalize .ID }}Auth
+  // and BasicAuthenticator is not used for this scheme.
+  {{ pascalize .ID }}AuthCtx func(context.Context, string, string) (context.Context, {{ if .PrincipalIsNullable }}*{{ end }}{{ .Principal }}, error)
+    {{- if $.GenOpts.WithAuthRequest }}
+
+  // {{ pascalize .ID }}AuthRequest is the variant of {{ pascalize .ID }}Auth that gets the request and returns the context passed on to the
+  // operation handler, or nil to keep the context of the request. The parameters of the operation are not bound yet. If
+  // the function reads the body, it must replace r.Body, so that the body can be read again.
+  //
+  // It is nil by default. When set, it takes precedence over {{ pascalize .ID }}AuthCtx and {{ pascalize .ID }}Auth, and BasicAuthenticator is not used for this scheme.
+  {{ pascalize .ID }}AuthRequest func(*http.Request, string, string) (context.Context, {{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error)
+    {{- end }}
     {{- end }}
     {{- if .IsAPIKeyAuth}}
 
   // {{ pascalize .ID }}Auth registers a function that takes a token and returns a principal
   // it performs authentication based on an api key {{ escapeDoubleQuoted .Name }} provided in the {{ escapeDoubleQuoted .Source }}
   {{ pascalize .ID }}Auth func(string) ({{ if .PrincipalIsNullable }}*{{ end }}{{ .Principal }}, error)
+
+  // {{ pascalize .ID }}AuthCtx is the variant of {{ pascalize .ID }}Auth that gets the request context and returns the context
+  // passed on to the operation handler. It is nil by default. When set, it takes precedence over {{ pascalize .ID }}Auth
+  // and APIKeyAuthenticator is not used for this scheme.
+  {{ pascalize .ID }}AuthCtx func(context.Context, string) (context.Context, {{ if .PrincipalIsNullable }}*{{ end }}{{ .Principal }}, error)
+    {{- if $.GenOpts.WithAuthRequest }}
+
+  // {{ pascalize .ID }}AuthRequest is the variant of {{ pascalize .ID }}Auth that gets the request and returns the context passed on to the
+  // operation handler, or nil to keep the context of the request. The parameters of the operation are not bound yet. If
+  // the function reads the body, it must replace r.Body, so that the body can be read again.
+  //
+  // It is nil by default. When set, it takes precedence over {{ pascalize .ID }}AuthCtx and {{ pascalize .ID }}Auth, and APIKeyAuthenticator is not used for this scheme.
+  {{ pascalize .ID }}AuthRequest func(*http.Request, string) (context.Context, {{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error)
+    {{- end }}
+    {{- end }}
+    {{- if .IsClientCert }}
+
+  // {{ pascalize .ID }}Auth registers a function that takes the verified TLS certificate of the client and returns a principal.
+  // See ClientCertOptions.
+  {{ pascalize .ID }}Auth func(*x509.Certificate) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error)
+
+  // {{ pascalize .ID }}AuthCtx is the variant of {{ pascalize .ID }}Auth that gets the request context and returns the context
+  // passed on to the operation handler. It is nil by default. When set, it takes precedence over {{ pascalize .ID }}Auth.
+  {{ pascalize .ID }}AuthCtx func(context.Context, *x509.Certificate) (context.Context, {{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error)
+    {{- if $.GenOpts.WithAuthRequest }}
+
+  // {{ pascalize .ID }}AuthRequest is the variant of {{ pascalize .ID }}Auth that gets the request and returns the context passed on to the
+  // operation handler, or nil to keep the context of the request. The parameters of the operation are not bound yet. If
+  // the function reads the body, it must replace r.Body, so that the body can be read again.
+  //
+  // It is nil by default. When set, it takes precedence over {{ pascalize .ID }}AuthCtx and {{ pascalize .ID }}Auth.
+  {{ pascalize .ID }}AuthRequest func(*http.Request, *x509.Certificate) (context.Context, {{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error)
+    {{- end }}
     {{- end }}
     {{- if .IsOAuth2 }}
 
   // {{ pascalize .ID }}Auth registers a function that takes an access token and a collection of required scopes and returns a principal
   // it performs authentication based on an oauth2 bearer token provided in the request
   {{ pascalize .ID }}Auth func(string, []string) ({{ if .PrincipalIsNullable }}*{{ end }}{{ .Principal }}, error)
+
+  // {{ pascalize .ID }}AuthCtx is the variant of {{ pascalize .ID }}Auth that gets the request context and returns the context
+  // passed on to the operation handler. It is nil by default. When set, it takes precedence over {{ pascalize .ID }}Auth
+  // and BearerAuthenticator is not used for this scheme.
+  {{ pascalize .ID }}AuthCtx func(context.Context, string, []string) (context.Context, {{ if .PrincipalIsNullable }}*{{ end }}{{ .Principal }}, error)
+    {{- if $.GenOpts.WithAuthRequest }}
+
+  // {{ pascalize .ID }}AuthRequest is the variant of {{ pascalize .ID }}Auth that gets the request and returns the context passed on to the
+  // operation handler, or nil to keep the context of the request. The parameters of the operation are not bound yet. If
+  // the function reads the body, it must replace r.Body, so that the body can be read again.
+  //
+  // It is nil by default. When set, it takes precedence over {{ pascalize .ID }}AuthCtx and {{ pascalize .ID }}Auth, and BearerAuthenticator is not used for this scheme.
+  {{ pascalize .ID }}AuthRequest func(*http.Request, string, []string) (context.Context, {{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error)
+    {{- end }}
     {{- end }}
   {{- end }}
   {{- if .SecurityDefinitions }}
@@ -276,7 +356,7 @@ func ({{.ReceiverName}} *{{ pascalize .Name }}API) Validate() error {
   }
   {{- end }}
   {{ range .SecurityDefinitions }}
-  if {{.ReceiverName}}.{{ pascalize .ID }}Auth == nil {
+  if {{.ReceiverName}}.{{ pascalize .ID }}Auth == nil && {{.ReceiverName}}.{{ pascalize .ID }}AuthCtx == nil {{- if $.GenOpts.WithAuthRequest }} && {{.ReceiverName}}.{{ pascalize .ID }}AuthRequest == nil{{ end }} {
     unregistered = append(unregistered, "{{ pascalize .ID }}Auth")
   }
   {{- end }}
@@ -297,17 +377,86 @@ func ({{.ReceiverName}} *{{ pascalize .Name }}API) Validate() error {
 func ({{.ReceiverName}} *{{ pascalize .Name }}API) ServeErrorFor(operationID string) func(http.ResponseWriter, *http.Request, error) {
   return {{.ReceiverName}}.ServeError
 }
+{{- define "requestForScheme" }}
+        if {{.ReceiverName}}.{{ pascalize .ID }}AuthRequest != nil {
+  {{- if .IsBasicAuth }}
+          result[name] = security.HTTPAuthenticator(func(r *http.Request) (bool, any, error) {
+            return security.BasicAuthCtx(func(_ context.Context, username, password string) (context.Context, any, error) {
+              return {{.ReceiverName}}.{{ pascalize .ID }}AuthRequest(r, username, password)
+            }).Authenticate(r)
+          })
+  {{- else if .IsAPIKeyAuth }}
+          result[name] = security.HTTPAuthenticator(func(r *http.Request) (bool, any, error) {
+            return security.APIKeyAuthCtx({{ printf "%q" .Name }}, {{ printf "%q" .In }}, func(_ context.Context, token string) (context.Context, any, error) {
+              return {{.ReceiverName}}.{{ pascalize .ID }}AuthRequest(r, token)
+            }).Authenticate(r)
+          })
+  {{- else if .IsClientCert }}
+          result[name] = security.HTTPAuthenticator(func(r *http.Request) (bool, any, error) {
+            return security.ClientCertAuthCtx(func(_ context.Context, cert *x509.Certificate) (context.Context, any, error) {
+              return {{.ReceiverName}}.{{ pascalize .ID }}AuthRequest(r, cert)
+            }, {{.ReceiverName}}.ClientCertOptions...).Authenticate(r)
+          })
+  {{- else if .IsOAuth2 }}
+          result[name] = security.ScopedAuthenticator(func(sr *security.ScopedAuthRequest) (bool, any, error) {
+            return security.BearerAuthCtx(name, func(ctx context.Context, token string, scopes []string) (context.Context, any, error) {
+              *sr.Request = *sr.Request.WithContext(ctx) // this context has the name of the scheme
+
+              return {{.ReceiverName}}.{{ pascalize .ID }}AuthRequest(sr.Request, token, scopes)
+            }).Authenticate(sr)
+          })
+  {{- end }}
+
+          continue
+        }
+{{ end }}
+
 {{- define "defForScheme" }}
   {{- if .IsBasicAuth }}
+        if {{.ReceiverName}}.{{ pascalize .ID }}AuthCtx != nil {
+          result[name] = security.BasicAuthCtx({{ if not ( eq .Principal "any" ) }}func(ctx context.Context, username, password string) (context.Context, any, error) {
+            return {{ end }}{{.ReceiverName}}.{{ pascalize .ID }}AuthCtx{{ if not ( eq .Principal "any" ) }}(ctx, username, password)
+          }{{ end }})
+
+          continue
+        }
+
         result[name] = {{.ReceiverName}}.BasicAuthenticator({{ if not ( eq .Principal "any" ) }}func(username, password string) (any, error) {
           return {{ end }}{{.ReceiverName}}.{{ pascalize .ID }}Auth{{ if not ( eq .Principal "any" ) }}(username, password)
         }{{ end }})
   {{- else if .IsAPIKeyAuth }}
-        scheme := schemes[name]
-          result[name] = {{.ReceiverName}}.APIKeyAuthenticator(scheme.Name, scheme.In, {{ if not ( eq .Principal "any" ) }}func(token string) (any, error) {
+        if {{.ReceiverName}}.{{ pascalize .ID }}AuthCtx != nil {
+          result[name] = security.APIKeyAuthCtx({{ printf "%q" .Name }}, {{ printf "%q" .In }}, {{ if not ( eq .Principal "any" ) }}func(ctx context.Context, token string) (context.Context, any, error) {
+            return {{ end }}{{.ReceiverName}}.{{ pascalize .ID }}AuthCtx{{ if not ( eq .Principal "any" ) }}(ctx, token)
+          }{{ end }})
+
+          continue
+        }
+
+          result[name] = {{.ReceiverName}}.APIKeyAuthenticator({{ printf "%q" .Name }}, {{ printf "%q" .In }}, {{ if not ( eq .Principal "any" ) }}func(token string) (any, error) {
           return {{ end }}{{.ReceiverName}}.{{ pascalize .ID }}Auth{{ if not ( eq .Principal "any" ) }}(token)
         }{{ end }})
+  {{- else if .IsClientCert }}
+        if {{.ReceiverName}}.{{ pascalize .ID }}AuthCtx != nil {
+          result[name] = security.ClientCertAuthCtx({{ if not ( eq .Principal "any" ) }}func(ctx context.Context, cert *x509.Certificate) (context.Context, any, error) {
+            return {{ end }}{{.ReceiverName}}.{{ pascalize .ID }}AuthCtx{{ if not ( eq .Principal "any" ) }}(ctx, cert)
+          }{{ end }}, {{.ReceiverName}}.ClientCertOptions...)
+
+          continue
+        }
+
+        result[name] = security.ClientCertAuth({{ if not ( eq .Principal "any" ) }}func(cert *x509.Certificate) (any, error) {
+          return {{ end }}{{.ReceiverName}}.{{ pascalize .ID }}Auth{{ if not ( eq .Principal "any" ) }}(cert)
+        }{{ end }}, {{.ReceiverName}}.ClientCertOptions...)
   {{- else if .IsOAuth2 }}
+        if {{.ReceiverName}}.{{ pascalize .ID }}AuthCtx != nil {
+          result[name] = security.BearerAuthCtx(name, {{ if not ( eq .Principal "any" ) }}func(ctx context.Context, token string, scopes []string) (context.Context, any, error) {
+            return {{ end }}{{.ReceiverName}}.{{ pascalize .ID }}AuthCtx{{ if not ( eq .Principal "any" ) }}(ctx, token, scopes)
+          }{{ end }})
+
+          continue
+        }
+
         result[name] = {{.ReceiverName}}.BearerAuthenticator(name, {{ if not ( eq .Principal "any" ) }}func(token string, scopes []string) (any, error) {
           return {{ end }}{{.ReceiverName}}.{{ pascalize .ID }}Auth{{ if not ( eq .Principal "any" ) }}(token, scopes)
         }{{ end }})
@@ -323,6 +472,7 @@ func ({{.ReceiverName}} *{{ pascalize .Name }}API) AuthenticatorsFor(schemes map
     switch name {
       {{- range .SecurityDefinitions }}
       case {{ printf "%q" .ID }}:
+        {{- if $.GenOpts.WithAuthRequest }}{{ template "requestForScheme" . }}{{ end }}
         {{- template "defForScheme" . }}
       {{ end }}
     }
@@ -331,6 +481,7 @@ func ({{.ReceiverName}} *{{ pascalize .Name }}API) AuthenticatorsFor(schemes map
     {{- $definition := (index .SecurityDefinitions 0) }}
     {{- with $definition }}
     if name == {{ printf "%q" .ID }} {
+      {{- if $.GenOpts.WithAuthRequest }}{{ template "requestForScheme" . }}{{ end }}
       {{- template "defForScheme" . }}
     }
     {{- end }}
@@ -482,7 +633,10 @@ func ({{.ReceiverName}} *{{ pascalize .Name }}API) Serve(builder middleware.Buil
   return {{.ReceiverName}}.context.APIHandler(builder)
 }
 
-// Init allows you to just initialize the handler cache, you can then recompose the middleware as you see fit
+// Init builds the handler cache, so you can recompose the middleware as you see fit.
+//
+// The cache holds the handlers assigned at that point, and Init builds it once: assign every handler before you call
+// Init. A handler assigned later is ignored.
 func ({{.ReceiverName}} *{{ pascalize .Name }}API) Init() {
   if len({{.ReceiverName}}.handlers) == 0 {
     {{.ReceiverName}}.initHandlerCache()
@@ -499,7 +653,11 @@ func ({{.ReceiverName}} *{{ pascalize .Name }}API) RegisterProducer(mediaType st
   {{.ReceiverName}}.customProducers[mediaType] = producer
 }
 
-// AddMiddlewareFor adds a http middleware to existing handler
+// AddMiddlewareFor wraps the handler of one operation, given by its method and path, with the middleware from builder.
+//
+// The path is the path of the spec, without basePath. AddMiddlewareFor calls Init, which builds the handler cache from
+// the handlers assigned at that point: assign every handler before you call AddMiddlewareFor. A handler assigned later
+// is ignored.
 func ({{.ReceiverName}} *{{ pascalize .Name }}API) AddMiddlewareFor(method, path string, builder middleware.Builder) {
   um := strings.ToUpper(method)
   if path == "/" {

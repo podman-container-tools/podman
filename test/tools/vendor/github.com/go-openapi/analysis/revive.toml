@@ -9,10 +9,15 @@ confidence = 0.8
 error-code = 0
 warning-code = 0
 enable-default-rules = true
+exclude = ["testdata/"]
 
 [rule.exported]
 disabled = true
+# The revive version CodeFactor runs reports a missing package comment on packages that have one.
+# golangci-lint drops this rule's reports through the "comments" exclusion preset in .golangci.yml.
+[rule.package-comments]
+disabled = true
 [rule.cyclomatic]
-arguments = [25]
+arguments = [30]
 [rule.cognitive-complexity]
-arguments = [25]
+arguments = [36]

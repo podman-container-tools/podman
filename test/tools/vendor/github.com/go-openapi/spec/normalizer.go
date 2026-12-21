@@ -31,7 +31,6 @@ const fileScheme = "file"
 func normalizeURI(refPath, base string) string {
 	refURL, err := parseURL(refPath)
 	if err != nil {
-		specLogger.Printf("warning: invalid URI in $ref  %q: %v", refPath, err)
 		refURL, refPath = repairURI(refPath)
 	}
 
@@ -83,8 +82,6 @@ func normalizeURI(refPath, base string) string {
 // in that case, the rebasing is performed // against the id only if this is an anchor for the initial root document.
 // All other intermediate "id"'s found along the way are ignored for the purpose of rebasing.
 func denormalizeRef(ref *Ref, originalRelativeBase, id string) Ref {
-	debugLog("denormalizeRef called:\n$ref: %q\noriginal: %s\nroot ID:%s", ref.String(), originalRelativeBase, id)
-
 	if ref.String() == "" || ref.IsRoot() || ref.HasFragmentOnly {
 		// short circuit: $ref to current doc
 		return *ref
@@ -241,7 +238,6 @@ func normalizeRef(ref *Ref, relativeBase string) *Ref {
 func normalizeBase(in string) string {
 	u, err := parseURL(in)
 	if err != nil {
-		specLogger.Printf("warning: invalid URI in RelativeBase  %q: %v", in, err)
 		u, in = repairURI(in)
 	}
 
@@ -302,8 +298,6 @@ func canonicalString(u *url.URL) string {
 
 	r, err := NewRef(rendered)
 	if err != nil {
-		specLogger.Printf("warning: the normalizer produced an unparseable URI %q: %v", rendered, err)
-
 		return rendered
 	}
 

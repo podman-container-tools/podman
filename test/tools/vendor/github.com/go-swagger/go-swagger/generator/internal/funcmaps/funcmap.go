@@ -34,7 +34,7 @@ import (
 // With withSprig, the sprig functions come underneath: a function of the same name above always wins.
 func DefaultFuncMap(lang *language.Options, withSprig bool) template.FuncMap {
 	base := codegenfuncs.FuncMap(naming.GoMangler(lang.Mangler))
-	f := funcmaps.Merge(base, namingFuncMap(lang), goswaggerFuncMap(), debugFuncMap())
+	f := funcmaps.Merge(base, namingFuncMap(lang), goswaggerFuncMap(), MarkdownFuncMap(lang, MarkdownAnchorsGitHub), debugFuncMap())
 	f["imports"] = base["import"]
 
 	if withSprig {

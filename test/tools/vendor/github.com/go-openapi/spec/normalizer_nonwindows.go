@@ -16,15 +16,13 @@ import (
 func absPath(in string) string {
 	anchored, err := filepath.Abs(in)
 	if err != nil {
-		specLogger.Printf("warning: could not resolve current working directory: %v", err)
 		return in
 	}
 	return anchored
 }
 
-func repairURI(in string) (*url.URL, string) {
+func repairURI(_ string) (*url.URL, string) {
 	u, _ := parseURL("")
-	debugLog("repaired URI: original: %q, repaired: %q", in, "")
 	return u, ""
 }
 

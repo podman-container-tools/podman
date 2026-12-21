@@ -93,7 +93,8 @@ var (
 	// the document could hold written out. An alias names a node and the value
 	// it stands for is built again wherever the alias appears, so a chain of
 	// them multiplies: 259 bytes of YAML can name 100,000 values and 423 bytes
-	// 387 million.
+	// 387 million. A chain of "<<" merges multiplies the entries read in the
+	// same way, and returns the same error.
 	ErrExcessiveAliasing = stderrors.New("excessive aliasing")
 	// ErrExceededMaxDepth reports a document holding more collections, anchors,
 	// tags and "?" keys inside one another than the parser reads: 10,000.
@@ -226,6 +227,32 @@ func NewExcessiveAliasing(built, budget int, tk *token.Token) *Error {
 		msg: fmt.Sprintf(
 			"the document's aliases build more than it can account for: %d values against a budget of %d",
 			built, budget,
+		),
+		token: tk,
+	}
+}
+
+// NewExcessiveMerging reports "<<" keys reading more entries than the
+// document can account for, at tk.
+func NewExcessiveMerging(read, budget int, tk *token.Token) *Error {
+	return &Error{
+		kind: ErrExcessiveAliasing,
+		msg: fmt.Sprintf(
+			"the document's merges read more than it can account for: %d entries against a budget of %d",
+			read, budget,
+		),
+		token: tk,
+	}
+}
+
+// NewExcessiveAliasText reports aliases writing more bytes of text than the
+// document can account for, at tk.
+func NewExcessiveAliasText(written, budget int, tk *token.Token) *Error {
+	return &Error{
+		kind: ErrExcessiveAliasing,
+		msg: fmt.Sprintf(
+			"the document's aliases write more than it can account for: %d bytes against a budget of %d",
+			written, budget,
 		),
 		token: tk,
 	}

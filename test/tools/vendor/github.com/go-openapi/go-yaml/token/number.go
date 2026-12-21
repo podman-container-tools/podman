@@ -664,12 +664,11 @@ const (
 // a number: past it, [FloatPastRange] reads the float as an infinity of its
 // sign, or zero.
 //
-// A big.Float holds 1e10000000 at no cost, but writing it as decimal -- which
-// naming it as a mapping key does, through [KeyNameOfBigFloat] -- takes time
-// that grows about with the square of the exponent: over a minute for the
-// 13-byte document "1e10000000: a". 1000 covers any float a document holds for
-// its value, with room past float64's 308, and keeps naming a key at 1e1000 to
-// about 80 µs.
+// A big.Float holds 1e10000000 at no cost, but writing it as decimal, which
+// [KeyNameOfBigFloat] does, takes time that grows about with the square of the
+// exponent: over a minute for 1e10000000. 1000 covers any float a document holds
+// for its value, with room past float64's 308. A mapping key is named from its
+// text by [KeyNameOfDecimal], and does not go through a big.Float.
 const maxFloatExponent = 1000
 
 // FloatPastRange returns the float64 a float scalar reads as where the decimal

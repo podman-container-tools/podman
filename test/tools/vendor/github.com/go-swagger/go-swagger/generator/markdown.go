@@ -4,6 +4,7 @@
 package generator
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -40,7 +41,7 @@ func GenerateMarkdown(modelNames, operationIDs []string, opts *GenOpts) error {
 		return err
 	}
 
-	return generator.GenerateMarkdown()
+	return opts.summarize(generator.GenerateMarkdown())
 }
 
 func (a *appGenerator) GenerateMarkdown() error {
@@ -71,6 +72,12 @@ func markdownFuncMap() template.FuncMap {
 		},
 		"docCollectionFormat": func(cf string, child *GenItems) string {
 			return child.DocCollectionFormat(cf)
+		},
+		// for generate markdown site
+		"hugoText": hugoText,
+		"hugoCell": hugoCell,
+		"pageRef": func(string, string) (*PageTarget, error) {
+			return nil, errors.New("pageRef works only with generate markdown site")
 		},
 	}
 }

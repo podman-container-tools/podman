@@ -132,7 +132,8 @@ func LastPartition(str, sep string) (head, match, tail string) {
 //
 // If index is out of range of dst, panic with out of range.
 func Insert(dst, src string, index int) string {
-	return Slice(dst, 0, index) + src + Slice(dst, index, -1)
+	suffix := Slice(dst, index, -1)
+	return dst[:len(dst)-len(suffix)] + src + suffix
 }
 
 // Scrub replaces invalid UTF-8 bytes and valid U+FFFD replacement characters in str with repl.

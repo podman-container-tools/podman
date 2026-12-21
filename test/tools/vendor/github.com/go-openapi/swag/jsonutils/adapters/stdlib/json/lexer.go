@@ -10,8 +10,6 @@ import (
 	"io"
 	"math"
 	"strconv"
-
-	"github.com/go-openapi/swag/conv"
 )
 
 type token struct {
@@ -37,8 +35,6 @@ func (t token) Kind() tokenKind {
 		return tokenDelim
 	case bool:
 		return tokenBool
-	case float64:
-		return tokenFloat
 	case stdjson.Number:
 		return tokenNumber
 	case string:
@@ -63,7 +59,6 @@ const (
 	tokenUndef tokenKind = iota
 	tokenString
 	tokenNumber
-	tokenFloat
 	tokenBool
 	tokenNull
 	tokenDelim
@@ -144,6 +139,7 @@ func newLexer(data []byte) *jlexer {
 		buf: data,
 	}
 	l.dec = stdjson.NewDecoder(l.buf) // unfortunately, cannot pool this
+	l.dec.UseNumber()                 // keep the literal: a float64 loses digits above 2^53
 
 	return l
 }
@@ -278,21 +274,14 @@ func (l *jlexer) Number() any {
 
 	switch tok.Kind() { //nolint:exhaustive
 	case tokenNumber:
-		n := tok.Token.(stdjson.Number).String()
-		f, _ := strconv.ParseFloat(n, 64)
-		if conv.IsFloat64AJSONInteger(f) {
-			return int64(math.Trunc(f))
+		n, err := parseNumber(tok.Token.(stdjson.Number).String())
+		if err != nil {
+			l.err = fmt.Errorf("invalid number: %w: %w", err, ErrStdlib)
+
+			return 0
 		}
 
-		return f
-
-	case tokenFloat:
-		f := tok.Token.(float64)
-		if conv.IsFloat64AJSONInteger(f) {
-			return int64(math.Trunc(f))
-		}
-
-		return f
+		return n
 
 	default:
 		l.err = fmt.Errorf("expected a number token but got '%v': %w", tok, ErrStdlib)
@@ -351,6 +340,36 @@ func (l *jlexer) setBuf(data []byte) func() {
 	l.buf = rdr
 	l.buf.buf = data
 	l.dec = stdjson.NewDecoder(l.buf) // cannot pool, not exposed by the encoding/json API
+	l.dec.UseNumber()                 // keep the literal: a float64 loses digits above 2^53
 
 	return redeemBuf
+}
+
+// parseNumber converts a JSON number literal to an int64 or a float64.
+//
+// A literal which denotes an integer, such as 12, 1.0 or 1e3, yields an int64.
+// Any other number yields a float64.
+//
+// The int64 is exact when the literal is made of digits only.
+// With a decimal point or an exponent, the literal goes through a float64,
+// so it yields an int64 only up to 2^53-1 in absolute value.
+//
+// A number that overflows a float64 is an error.
+func parseNumber(literal string) (any, error) {
+	const maxSafeInteger = 1<<53 - 1
+
+	if i, err := strconv.ParseInt(literal, 10, 64); err == nil {
+		return i, nil
+	}
+
+	f, err := strconv.ParseFloat(literal, 64)
+	if err != nil {
+		return nil, err
+	}
+
+	if f == math.Trunc(f) && math.Abs(f) <= maxSafeInteger {
+		return int64(f), nil
+	}
+
+	return f, nil
 }

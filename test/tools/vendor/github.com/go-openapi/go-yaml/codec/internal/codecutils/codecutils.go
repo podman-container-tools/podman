@@ -18,28 +18,6 @@ import (
 	"github.com/go-openapi/go-yaml/token"
 )
 
-// aliasBudgetFloor sets the budget of an empty document. AliasBudget adds 32 to it for each byte.
-const aliasBudgetFloor = 1024
-
-// AliasBudget bounds what a decode may build from a document of n bytes.
-//
-// A decode builds the value of an alias again wherever the alias appears.
-// A chain of aliases therefore multiplies the values built:
-// 259 bytes of YAML name 100,000 values, and 423 bytes name 387 million.
-// maxDecodeDepth does not catch this: nine levels of aliases are nine deep, however wide they grow.
-//
-// A document with no alias costs well under one step a byte, and the widest measured workload costs 0.19.
-// A budget of 32 a byte never stops a document a person wrote,
-// and it stops a document written to exhaust memory early.
-//
-// The budget counts every value built by a decode, not only the values of aliases.
-// Only an alias can make a decode build more than the document holds, so the total is enough.
-// A decode into an interface gives every alias of one anchor the same value and builds nothing extra.
-// That path never exhausts the budget, and it reads the 423-byte document instantly.
-func AliasBudget(n int) int {
-	return aliasBudgetFloor + 32*n
-}
-
 // CastToFloatValue converts the value a "!!float" node decoded to a float64.
 //
 // A *big.Float or a string that float64 cannot hold keeps its width. A value of any other type converts to 0.

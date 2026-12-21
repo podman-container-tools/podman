@@ -117,6 +117,20 @@ func getURLMethodsFor(spec *spec.Swagger) URLMethods {
 	return returnURLMethods
 }
 
+// responsesFor returns the responses of an operation by status code, with the default response at [DefaultResponse].
+func responsesFor(op *PathItemOp) map[int]spec.Response {
+	responses := op.Operation.Responses
+	if responses.Default == nil {
+		return responses.StatusCodeResponses
+	}
+
+	all := make(map[int]spec.Response, len(responses.StatusCodeResponses)+1)
+	maps.Copy(all, responses.StatusCodeResponses)
+	all[DefaultResponse] = *responses.Default
+
+	return all
+}
+
 func isStringType(typeName string) bool {
 	return typeName == "string" || typeName == "password"
 }

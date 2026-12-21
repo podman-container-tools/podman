@@ -14,9 +14,11 @@ import (
 
 	flags "github.com/jessevdk/go-flags"
 
-	"github.com/go-openapi/loads"
+	"github.com/go-openapi/go-yaml/ast"
+	"github.com/go-openapi/go-yaml/codec"
 	"github.com/go-openapi/spec"
-	"github.com/go-openapi/swag/yamlutils"
+
+	"github.com/go-swagger/go-swagger/cmd/swagger/internal/yamlflags"
 )
 
 const readableMode fs.FileMode = 0o644 & fs.ModePerm
@@ -25,6 +27,8 @@ const readableMode fs.FileMode = 0o644 & fs.ModePerm
 //
 // There are no specific options for this expansion.
 type ExpandSpec struct {
+	yamlflags.Flags
+
 	Compact bool           `description:"applies to JSON formatted specs. When present, doesn't prettify the json" long:"compact"`
 	Output  flags.Filename `description:"the file to write to"                                                     long:"output"  short:"o"`
 	Format  string         `choice:"yaml"                                                                          choice:"json"  default:"json" description:"the format for the spec document" long:"format"`
@@ -44,7 +48,7 @@ func (c *ExpandSpec) Execute(args []string) error {
 	}
 
 	swaggerDoc := args[0]
-	specDoc, err := loads.Spec(swaggerDoc)
+	specDoc, err := c.Spec(swaggerDoc)
 	if err != nil {
 		return err
 	}
@@ -85,33 +89,18 @@ func writeToFile(swspec *spec.Swagger, pretty bool, format string, output string
 		_, e := fmt.Fprintf(defaultWriter, "%s\n", b)
 		return e
 	default:
-		return os.WriteFile(output, b, readableMode)
+		return os.WriteFile(output, b, readableMode) // #nosec G306 -- a spec is meant to be readable by all
 	}
 }
 
+// marshalAsYAML converts the spec to YAML, with the keys in the order of its JSON and numbers as JSON writes them.
 func marshalAsYAML(swspec *spec.Swagger) ([]byte, error) {
+	const indent = 4
+
 	b, err := json.Marshal(swspec)
 	if err != nil {
 		return nil, err
 	}
 
-	var data yamlutils.YAMLMapSlice
-	err = json.Unmarshal(b, &data)
-	if err != nil {
-		return nil, err
-	}
-
-	var bb any
-	bb, err = data.MarshalYAML()
-	if err != nil {
-		return nil, err
-	}
-
-	var ok bool
-	b, ok = bb.([]byte)
-	if !ok {
-		return nil, fmt.Errorf("expected MarshalYAML to return bytes, but got: %T", bb)
-	}
-
-	return b, err
+	return codec.FromJSON(b, ast.WithIndent(indent), ast.WithIndentSequence(true))
 }

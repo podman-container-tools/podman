@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/go-openapi/analysis/internal/flatten/normalize"
 	"github.com/go-openapi/jsonpointer"
 	"github.com/go-openapi/spec"
 )
@@ -172,7 +173,7 @@ func (s SplitKey) PathItemRef() spec.Ref {
 		return spec.Ref{}
 	}
 
-	return spec.MustCreateRef("#" + path.Join("/", paths, jsonpointer.Escape(pth), strings.ToUpper(method)))
+	return normalize.PointerRef("#" + path.Join("/", paths, jsonpointer.Escape(pth), strings.ToUpper(method)))
 }
 
 // PathRef constructs a $ref object from a split key of the form /paths/{reference}.
@@ -181,7 +182,7 @@ func (s SplitKey) PathRef() spec.Ref {
 		return spec.Ref{}
 	}
 
-	return spec.MustCreateRef("#" + path.Join("/", paths, jsonpointer.Escape(s[1])))
+	return normalize.PointerRef("#" + path.Join("/", paths, jsonpointer.Escape(s[1])))
 }
 
 func (s SplitKey) isKeyName(i int) bool {

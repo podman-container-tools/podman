@@ -8,6 +8,7 @@ package {{ .APIPackage }}
 import (
   "context"
   "crypto/tls"
+  "crypto/x509"
   "io"
   "log"
   "net/http"
@@ -31,6 +32,9 @@ import (
 {{- range .Operations }} --operation {{ . }}{{ end }}
 {{- range .Tags }} --tags {{ . }}{{ end }}
 {{- if .Principal }} --principal {{ .Principal }}{{ end }}
+{{- if .WithAuthContext }} --with-auth-context{{ end }}
+{{- if .WithAuth }} --with-auth{{ end }}
+{{- if .WithAuthRequest }} --with-auth-request{{ end }}
 {{- if .DefaultScheme }}{{ if ne .DefaultScheme "http" }} --default-scheme {{ .DefaultScheme }}{{ end }}{{ end }}
 {{- range .Models }} --model {{ . }}{{ end }}
 {{- if or (not .IncludeModel) (not .IncludeValidator) }} --skip-models{{ end }}
@@ -42,6 +46,12 @@ import (
 {{- if .StrictResponders }} --strict-responders{{ end }}
 {{- if .ReturnErrors }} --return-errors{{ end }}
 {{ end }}
+{{- $in := "ctx" }}
+{{- $inType := "context.Context" }}
+{{- if .GenOpts.WithAuthRequest }}
+  {{- $in = "r" }}
+  {{- $inType = "*http.Request" }}
+{{- end }}
 func configureFlags(api *{{.APIPackageAlias}}.{{ pascalize .Name }}API) {
   // api.CommandLineOptionsGroups = []cmdutils.CommandLineOptionsGroup{ ... }
   _ = api
@@ -60,6 +70,15 @@ func configureAPI(api *{{.APIPackageAlias}}.{{ pascalize .Name }}API) http.Handl
   api.UseSwaggerUI()
   // To continue using redoc as your UI, uncomment the following line
   // api.UseRedoc()
+
+  // The spec is served at /swagger.json and the UI at {basePath}/docs.
+  // To serve the spec at another path (e.g. under the base path), uncomment the following lines.
+  // api.Middleware replaces the handler built by api.Serve: UseSwaggerUI and UseRedoc no longer
+  // apply, so pick the UI here. Use api.Context().APIHandler for ReDoc.
+  //
+  // api.Middleware = func(builder middleware.Builder) http.Handler {
+  //   return api.Context().APIHandlerSwaggerUI(builder, middleware.WithUISpecURL("/v1/swagger.json"))
+  // }
 
   {{ range .Consumes }}
     {{- if .Implementation }}
@@ -85,30 +104,216 @@ func configureAPI(api *{{.APIPackageAlias}}.{{ pascalize .Name }}API) http.Handl
   })
     {{- end }}
   {{- end}}
-  {{ range .SecurityDefinitions }}
+  {{ if and .GenOpts.WithAuth .SecurityDefinitions }}
+
+  // Authentication has a function for each security scheme of the spec.
+  configureAuth(api, Authentication{
+  {{- range .SecurityDefinitions }}
     {{- if .IsBasicAuth }}
+    {{ pascalize .ID }}: func({{ $in }} {{ $inType }}, user, password string) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+      _ = {{ $in }}
+      _ = user
+      _ = password
+
+      return nil, errors.NotImplemented("basic auth ({{ escapeDoubleQuoted .ID }}) has not yet been implemented")
+    },
+    {{- else if .IsAPIKeyAuth }}
+    {{ pascalize .ID }}: func({{ $in }} {{ $inType }}, key string) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+      _ = {{ $in }}
+      _ = key
+
+      return nil, errors.NotImplemented("api key auth ({{ escapeDoubleQuoted .ID }}) has not yet been implemented")
+    },
+    {{- else if .IsClientCert }}
+    // Applies when the client has a TLS certificate. The server asks for one with --tls-ca, which requires it from every client,
+    // or when you set tlsConfig.ClientAuth in configureTLS.
+    // See api.ClientCertOptions to verify the certificate here, or to get it from a proxy that terminates TLS.
+    {{ pascalize .ID }}: func({{ $in }} {{ $inType }}, cert *x509.Certificate) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+      _ = {{ $in }}
+      _ = cert
+
+      return nil, errors.NotImplemented("client certificate auth ({{ escapeDoubleQuoted .ID }}) has not yet been implemented")
+    },
+    {{- else if .IsOAuth2 }}
+    {{ pascalize .ID }}: func({{ $in }} {{ $inType }}, token string) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, []string, error) {
+      _ = {{ $in }}
+      _ = token
+
+      return nil, nil, errors.NotImplemented("oauth2 bearer auth ({{ escapeDoubleQuoted .ID }}) has not yet been implemented")
+    },
+    {{- end }}
+  {{- end }}
+  })
+  {{- else }}
+  {{- range .SecurityDefinitions }}
+    {{- if .IsBasicAuth }}
+
   // Applies when the Authorization header is set with the Basic scheme
+    {{- if $.GenOpts.WithAuthRequest }}
+  api.{{ pascalize .ID }}AuthRequest = func(r *http.Request, user string, password string) (context.Context, {{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+      _ = user
+      _ = password
+
+      return r.Context(), nil, errors.NotImplemented("basic auth ({{ escapeDoubleQuoted .ID }}) has not yet been implemented")
+    }
+
+  // If you do not need the request, replace {{ pascalize .ID }}AuthRequest by {{ pascalize .ID }}Auth:
+  // {{ pascalize .ID }}AuthRequest takes precedence when both are set.
+  //
+  // api.{{ pascalize .ID }}Auth = func(user string, password string) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+  //   return nil, errors.NotImplemented("basic auth ({{ escapeDoubleQuoted .ID }}) has not yet been implemented")
+  // }
+    {{- else if $.GenOpts.WithAuthContext }}
+  api.{{ pascalize .ID }}AuthCtx = func(ctx context.Context, user string, password string) (context.Context, {{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+      _ = user
+      _ = password
+
+      return ctx, nil, errors.NotImplemented("basic auth  ({{ escapeDoubleQuoted .ID }}) has not yet been implemented")
+    }
+
+  // If you do not need the request context, replace {{ pascalize .ID }}AuthCtx by {{ pascalize .ID }}Auth:
+  // {{ pascalize .ID }}AuthCtx takes precedence when both are set.
+  //
+  // api.{{ pascalize .ID }}Auth = func(user string, password string) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+  //   return nil, errors.NotImplemented("basic auth ({{ escapeDoubleQuoted .ID }}) has not yet been implemented")
+  // }
+    {{- else }}
   api.{{ pascalize .ID }}Auth = func(user string, password string) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
       _ = user
       _ = password
 
       return nil, errors.NotImplemented("basic auth  ({{ escapeDoubleQuoted .ID }}) has not yet been implemented")
     }
+
+  // To use the request context, or to add values to it, set {{ pascalize .ID }}AuthCtx instead:
+  // it takes precedence over {{ pascalize .ID }}Auth. Always return a context, also with an error.
+  //
+  // api.{{ pascalize .ID }}AuthCtx = func(ctx context.Context, user string, password string) (context.Context, {{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+  //   return ctx, nil, errors.NotImplemented("basic auth ({{ escapeDoubleQuoted .ID }}) has not yet been implemented")
+  // }
+    {{- end }}
     {{- else if .IsAPIKeyAuth }}
+
   // Applies when the "{{ escapeDoubleQuoted .Name }}" {{ escapeDoubleQuoted .Source }} is set
+    {{- if $.GenOpts.WithAuthRequest }}
+  api.{{ pascalize .ID }}AuthRequest = func(r *http.Request, token string) (context.Context, {{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+      _ = token
+
+      return r.Context(), nil, errors.NotImplemented("api key auth ({{ escapeDoubleQuoted .ID }}) has not yet been implemented")
+    }
+
+  // If you do not need the request, replace {{ pascalize .ID }}AuthRequest by {{ pascalize .ID }}Auth:
+  // {{ pascalize .ID }}AuthRequest takes precedence when both are set.
+  //
+  // api.{{ pascalize .ID }}Auth = func(token string) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+  //   return nil, errors.NotImplemented("api key auth ({{ escapeDoubleQuoted .ID }}) has not yet been implemented")
+  // }
+    {{- else if $.GenOpts.WithAuthContext }}
+  api.{{ pascalize .ID }}AuthCtx = func(ctx context.Context, token string) (context.Context, {{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+      _ = token
+
+      return ctx, nil, errors.NotImplemented("api key auth ({{ escapeDoubleQuoted .ID }}) {{ escapeDoubleQuoted .Name }} from {{ escapeDoubleQuoted .Source }} param [{{ escapeDoubleQuoted .Name }}] has not yet been implemented")
+    }
+
+  // If you do not need the request context, replace {{ pascalize .ID }}AuthCtx by {{ pascalize .ID }}Auth:
+  // {{ pascalize .ID }}AuthCtx takes precedence when both are set.
+  //
+  // api.{{ pascalize .ID }}Auth = func(token string) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+  //   return nil, errors.NotImplemented("api key auth ({{ escapeDoubleQuoted .ID }}) has not yet been implemented")
+  // }
+    {{- else }}
   api.{{ pascalize .ID }}Auth = func(token string) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
       _ = token
 
       return nil, errors.NotImplemented("api key auth ({{ escapeDoubleQuoted .ID }}) {{ escapeDoubleQuoted .Name }} from {{ escapeDoubleQuoted .Source }} param [{{ escapeDoubleQuoted .Name }}] has not yet been implemented")
     }
+
+  // To use the request context, or to add values to it, set {{ pascalize .ID }}AuthCtx instead:
+  // it takes precedence over {{ pascalize .ID }}Auth. Always return a context, also with an error.
+  //
+  // api.{{ pascalize .ID }}AuthCtx = func(ctx context.Context, token string) (context.Context, {{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+  //   return ctx, nil, errors.NotImplemented("api key auth ({{ escapeDoubleQuoted .ID }}) has not yet been implemented")
+  // }
+    {{- end }}
+    {{- else if .IsClientCert }}
+
+  // Applies when the client has a TLS certificate. The server asks for one with --tls-ca, which requires it from every client,
+  // or when you set tlsConfig.ClientAuth in configureTLS.
+  // See api.ClientCertOptions to verify the certificate here, or to get it from a proxy that terminates TLS.
+    {{- if $.GenOpts.WithAuthRequest }}
+  api.{{ pascalize .ID }}AuthRequest = func(r *http.Request, cert *x509.Certificate) (context.Context, {{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+      _ = cert
+
+      return r.Context(), nil, errors.NotImplemented("client certificate auth ({{ escapeDoubleQuoted .ID }}) has not yet been implemented")
+    }
+    {{- else if $.GenOpts.WithAuthContext }}
+  api.{{ pascalize .ID }}AuthCtx = func(ctx context.Context, cert *x509.Certificate) (context.Context, {{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+      _ = cert
+
+      return ctx, nil, errors.NotImplemented("client certificate auth ({{ escapeDoubleQuoted .ID }}) has not yet been implemented")
+    }
+    {{- else }}
+  api.{{ pascalize .ID }}Auth = func(cert *x509.Certificate) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+      _ = cert
+
+      return nil, errors.NotImplemented("client certificate auth ({{ escapeDoubleQuoted .ID }}) has not yet been implemented")
+    }
+
+  // To use the request context, or to add values to it, set {{ pascalize .ID }}AuthCtx instead:
+  // it takes precedence over {{ pascalize .ID }}Auth. Always return a context, also with an error.
+  //
+  // api.{{ pascalize .ID }}AuthCtx = func(ctx context.Context, cert *x509.Certificate) (context.Context, {{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+  //   return ctx, nil, errors.NotImplemented("client certificate auth ({{ escapeDoubleQuoted .ID }}) has not yet been implemented")
+  // }
+    {{- end }}
     {{- else if .IsOAuth2 }}
-    api.{{ pascalize .ID }}Auth = func(token string, scopes []string) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+
+  // Applies when the request has an OAuth2 bearer token
+    {{- if $.GenOpts.WithAuthRequest }}
+  api.{{ pascalize .ID }}AuthRequest = func(r *http.Request, token string, scopes []string) (context.Context, {{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+      _ = token
+      _ = scopes
+
+      return r.Context(), nil, errors.NotImplemented("oauth2 bearer auth ({{ escapeDoubleQuoted .ID }}) has not yet been implemented")
+    }
+
+  // If you do not need the request, replace {{ pascalize .ID }}AuthRequest by {{ pascalize .ID }}Auth:
+  // {{ pascalize .ID }}AuthRequest takes precedence when both are set.
+  //
+  // api.{{ pascalize .ID }}Auth = func(token string, scopes []string) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+  //   return nil, errors.NotImplemented("oauth2 bearer auth ({{ escapeDoubleQuoted .ID }}) has not yet been implemented")
+  // }
+    {{- else if $.GenOpts.WithAuthContext }}
+  api.{{ pascalize .ID }}AuthCtx = func(ctx context.Context, token string, scopes []string) (context.Context, {{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+      _ = token
+      _ = scopes
+
+      return ctx, nil, errors.NotImplemented("oauth2 bearer auth ({{ escapeDoubleQuoted .ID }}) has not yet been implemented")
+    }
+
+  // If you do not need the request context, replace {{ pascalize .ID }}AuthCtx by {{ pascalize .ID }}Auth:
+  // {{ pascalize .ID }}AuthCtx takes precedence when both are set.
+  //
+  // api.{{ pascalize .ID }}Auth = func(token string, scopes []string) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+  //   return nil, errors.NotImplemented("oauth2 bearer auth ({{ escapeDoubleQuoted .ID }}) has not yet been implemented")
+  // }
+    {{- else }}
+  api.{{ pascalize .ID }}Auth = func(token string, scopes []string) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
       _ = token
       _ = scopes
 
       return nil, errors.NotImplemented("oauth2 bearer auth ({{ escapeDoubleQuoted .ID }}) has not yet been implemented")
     }
+
+  // To use the request context, or to add values to it, set {{ pascalize .ID }}AuthCtx instead:
+  // it takes precedence over {{ pascalize .ID }}Auth. Always return a context, also with an error.
+  //
+  // api.{{ pascalize .ID }}AuthCtx = func(ctx context.Context, token string, scopes []string) (context.Context, {{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+  //   return ctx, nil, errors.NotImplemented("oauth2 bearer auth ({{ escapeDoubleQuoted .ID }}) has not yet been implemented")
+  // }
     {{- end }}
+    {{- end }}
+  {{- end }}
   {{- end }}
   {{- if .SecurityDefinitions }}
 
@@ -187,5 +392,11 @@ func setupMiddlewares(handler http.Handler) http.Handler {
 // The middleware configuration happens before anything, this middleware also applies to serving the swagger.json document.
 // So this is a good place to plug in a panic handling middleware, logging and metrics.
 func setupGlobalMiddleware(handler http.Handler) http.Handler {
+	// The server serves the spec it routes on (embedded from swagger.json) at /swagger.json.
+	// To serve another document there, e.g. a spec written for your users, uncomment the following line.
+	// docui is "github.com/go-openapi/runtime/server-middleware/docui"; mySpec is the JSON document, as []byte.
+	//
+	// handler = docui.ServeSpec(mySpec, handler)
+
 	return handler
 }

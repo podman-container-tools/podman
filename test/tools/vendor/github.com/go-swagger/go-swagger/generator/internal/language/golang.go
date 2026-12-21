@@ -109,6 +109,9 @@ func defaultGoDirnameFunc() MangleFunc {
 }
 
 // DefaultGoBaseImportErr resolves the Go import path for the given target directory.
+//
+// It uses the enclosing go.mod. It reads GOPATH, or the home directory when GOPATH is unset, only when no go.mod
+// encloses target.
 func DefaultGoBaseImportErr(target string) (string, error) {
 	return defaultGoBaseImportErr(target)
 }
@@ -129,6 +132,19 @@ func defaultGoBaseImportErr(target string) (string, error) {
 		return "", fmt.Errorf("could not evaluate base import path with target %q (with symlink resolution): %w", targetAbsPath, err)
 	}
 
+	mod, goModuleAbsPath, err := tryResolveModule(targetAbsPath)
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("failed to resolve module using go.mod file: %w", err)
+	case mod != "":
+		relTgt := relPathToRelGoPath(goModuleAbsPath, targetAbsPath)
+		if !strings.HasSuffix(mod, relTgt) {
+			return filepath.ToSlash(mod + relTgt), nil
+		}
+
+		return filepath.ToSlash(mod), nil
+	}
+
 	gopath := os.Getenv("GOPATH")
 	if gopath == "" {
 		homeDir, herr := os.UserHomeDir()
@@ -144,21 +160,8 @@ func defaultGoBaseImportErr(target string) (string, error) {
 		return "", err
 	}
 
-	mod, goModuleAbsPath, err := tryResolveModule(targetAbsPath)
-	switch {
-	case err != nil:
-		return "", fmt.Errorf("failed to resolve module using go.mod file: %w", err)
-	case mod != "":
-		relTgt := relPathToRelGoPath(goModuleAbsPath, targetAbsPath)
-		if !strings.HasSuffix(mod, relTgt) {
-			return filepath.ToSlash(mod + relTgt), nil
-		}
-
-		return filepath.ToSlash(mod), nil
-	}
-
 	if pth == "" {
-		return "", errors.New("target must reside inside a location within $GOPATH/src or be a module")
+		return "", errors.New(`target must reside inside a location within $GOPATH/src or be a module: generate with --init-module, or run "go mod init" in the target`)
 	}
 
 	return filepath.ToSlash(pth), nil

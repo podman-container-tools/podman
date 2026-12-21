@@ -81,6 +81,12 @@ func ValueToNode(v any, opts ...EncodeOption) (ast.Node, error) {
 // and v holds everything decoded around it: the fields after it,
 // and the parts of a nested struct, slice or map read before it.
 //
+// Aliases and merges can multiply a short document. Unmarshal returns
+// [github.com/go-openapi/go-yaml/errors.ErrExcessiveAliasing] when the aliases build more than 1024 values and 32 for
+// each byte of data, or when the "<<" keys read more entries than that. The limits are the same for every v. Where v
+// needs a copy of the text of each alias, as a []byte or a [RawMessage] does, the copies may take 1 MiB and 256 bytes
+// for each byte of data.
+//
 // Options apply to this call only. Use [NewDecoder] to read every document of a stream.
 func Unmarshal(data []byte, v any, opts ...DecodeOption) error {
 	dec := NewDecoder(bytes.NewBuffer(data), opts...)
@@ -124,8 +130,8 @@ func FromJSON(src []byte, opts ...ast.RenderOption) ([]byte, error) {
 // ToJSON converts a YAML document to the JSON that holds the same values.
 //
 // ToJSON writes the tokens of [ToJSONTokens] into one buffer, and adds the commas and colons the tokens leave out.
-// The two converters read a document the same way: they resolve the same aliases, merges and tags, and reject the
-// same documents.
+// The two converters read a document the same way: they resolve the same aliases, merges and tags. They reject the
+// same documents too, except that ToJSON limits what aliases may write.
 //
 // For a stream of several documents, ToJSON converts the first, as [Unmarshal] decodes the first. It still reads the
 // others, and returns an error if one of them cannot be converted.
@@ -139,14 +145,18 @@ func FromJSON(src []byte, opts ...ast.RenderOption) ([]byte, error) {
 //
 // Under [parser.WithAllowDuplicateMapKey], a repeated key keeps its first value, as in [ToJSONTokens].
 // A decoder under [AllowDuplicateMapKey] keeps the last.
+//
+// ToJSON returns [github.com/go-openapi/go-yaml/errors.ErrExcessiveAliasing] for a document whose aliases write far
+// more than it holds, under the limits of [Unmarshal]. Use [JSONTokens.Budget] to set a limit of your own.
 func ToJSON(src []byte, opts ...parser.Option) ([]byte, error) {
 	return toJSON(src, opts...)
 }
 
 // ToJSONTokens returns a reader of src as JSON tokens, which hands each token over as the parser reaches it.
 //
-// The tokens hold what [ToJSON] writes, and the two reject the same documents. A value JSON cannot write, such as an
-// infinity, a NaN or a collection used as a mapping key, stops the conversion with an error.
+// The tokens hold what [ToJSON] writes, and the two reject the same documents, except for the limits on aliases
+// described below. A value JSON cannot write, such as an infinity, a NaN or a collection used as a mapping key, stops
+// the conversion with an error.
 //
 // For a stream of several documents, only the first document's tokens are handed over, as [Unmarshal] decodes the
 // first. The others are still converted, and an error in one of them stops the range, as it does for [ToJSON].
@@ -157,6 +167,10 @@ func ToJSON(src []byte, opts ...parser.Option) ([]byte, error) {
 // [parser.WithAllowDuplicateMapKey], the conversion keeps the first entry and drops the later one, while a decoder
 // under [AllowDuplicateMapKey] keeps the last value. The conversion hands the first entry's tokens over before it
 // reads the repeat, so it cannot keep the last one.
+//
+// ToJSONTokens does not limit the tokens that aliases write: use [JSONTokens.Budget]. It limits the entries that "<<"
+// keys read, as [Unmarshal] does, because a chain of merges reads them without handing a token over. Past that limit
+// the conversion stops with [github.com/go-openapi/go-yaml/errors.ErrExcessiveAliasing].
 //
 // ToJSONTokens reads nothing until the caller ranges over [JSONTokens.Tokens], and each range converts the document
 // again.

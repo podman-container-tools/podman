@@ -49,3 +49,7 @@
 {{- if .Enum }}
 // Enum: {{ json .Enum }}
 {{- end }}
+
+{{- if ne .Default nil }}
+// Default: {{ json .Default }}
+{{- end }}

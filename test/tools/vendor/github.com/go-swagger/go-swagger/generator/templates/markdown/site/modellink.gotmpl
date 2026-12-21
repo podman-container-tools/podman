@@ -1,0 +1,7 @@
+{{- /* A link to the model of a schema, or its name when the model has no page. */ -}}
+{{- $name := dropPackage .GoType -}}
+{{- with pageRef "model" $name -}}
+  {{- template "markdownSiteLink" (dict "Ref" .Ref "Text" .Name) -}}
+{{- else -}}
+`{{ $name }}`
+{{- end -}}

@@ -20,6 +20,15 @@
 //
 // [Mixin] several specifications merges all Swagger constructs, and warns about found conflicts.
 //
+// # Reporting diagnostics
+//
+// A [Diagnostic] tells about a valid spec, or about the changes made to it: its severity, its code, a message and a JSON
+// pointer.
+//
+//   - set OnDiagnostic in [FlattenOpts] to know about name conflicts, above all the definitions left with an "OAIGen" name
+//   - use [WithMixinDiagnostics] with [MixinWithOptions] to know about dropped values and renamed operations
+//   - call Diagnostics on the result of a comparison by package diff to know about breaking changes
+//
 // # Fixing a specification
 //
 // Unmarshalling a specification with golang [json] unmarshalling may lead to

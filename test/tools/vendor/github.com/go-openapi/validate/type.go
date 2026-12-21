@@ -190,7 +190,7 @@ func (t *typeValidator) schemaInfoForType(data any) (string, string) {
 		case reflect.Interface:
 			// What to do here?
 			panic("dunno what to do here")
-		case reflect.Ptr:
+		case reflect.Pointer:
 			return t.schemaInfoForType(reflect.Indirect(val).Interface())
 		}
 	}

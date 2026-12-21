@@ -5,7 +5,6 @@ package generate
 
 import (
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -16,6 +15,8 @@ import (
 
 	"github.com/go-openapi/analysis"
 
+	"github.com/go-swagger/go-swagger/cmd/swagger/internal/diag"
+	"github.com/go-swagger/go-swagger/cmd/swagger/internal/yamlflags"
 	"github.com/go-swagger/go-swagger/generator"
 )
 
@@ -87,8 +88,10 @@ type sharedCommand interface {
 	initOptions(opts ...generator.Option) *generator.GenOpts
 	apply(options *generator.GenOpts)
 	getConfigFile() string
+	diagnosticOptions() diag.Options
+	diagnosticHandler() func(generator.Diagnostic)
 	generate(options *generator.GenOpts) error
-	log(command string)
+	log(options *generator.GenOpts)
 }
 
 type schemeOptions struct {
@@ -117,13 +120,29 @@ func (m mediaOptions) apply(opts *generator.GenOpts) {
 	opts.WithXML = strings.Contains(opts.DefaultProduces, xmlIdentifier) || strings.Contains(opts.DefaultConsumes, xmlIdentifier)
 }
 
-// WithShared adds the shared options group.
+// WithShared adds the shared options group, and the diagnostics options group.
 type WithShared struct {
-	Shared sharedOptions `group:"Options common to all code generation commands"`
+	Shared      sharedOptions `group:"Options common to all code generation commands"`
+	Diagnostics diag.Options  `group:"Diagnostics"`
+
+	onDiagnostic func(generator.Diagnostic)
+}
+
+// SetOnDiagnostic sends the diagnostics of the command to fn instead of logging them.
+func (w *WithShared) SetOnDiagnostic(fn func(generator.Diagnostic)) {
+	w.onDiagnostic = fn
+}
+
+func (w WithShared) diagnosticHandler() func(generator.Diagnostic) {
+	return w.onDiagnostic
 }
 
 func (w WithShared) getConfigFile() string {
 	return string(w.Shared.ConfigFile)
+}
+
+func (w WithShared) diagnosticOptions() diag.Options {
+	return w.Diagnostics
 }
 
 // usageWithSpec builds the usage line of a code generation command, which takes the spec
@@ -139,6 +158,7 @@ func usageWithSpec(command string) string {
 // They apply to every command that generates something out of a spec, whether it is go code or not.
 type specOptions struct {
 	FlattenCmdOptions
+	yamlflags.Flags
 
 	Spec           flags.Filename `description:"the spec file to use (default swagger.{json,yml,yaml})" group:"shared" long:"spec"            short:"f"`
 	SkipValidation bool           `description:"skips validation of spec prior to generation"           group:"shared" long:"skip-validation"`
@@ -152,6 +172,8 @@ func (s specOptions) apply(opts *generator.GenOpts) {
 	opts.FlattenOpts = s.SetFlattenOptions(opts.FlattenOpts)
 	opts.Restricted = s.Restricted
 	opts.Rooted = s.Rooted
+	opts.AllowDuplicateKeys = s.AllowDuplicateKeys
+	opts.YAML11 = s.YAML11
 }
 
 // outputOptions determine where the generated artifacts are written and which templates render them.
@@ -173,7 +195,7 @@ type outputOptions struct {
 
 func (o *outputOptions) apply(opts *generator.GenOpts) {
 	if o.AllowTemplateOverride {
-		log.Printf("warning: deprecated option --allow-template-override is ignored")
+		deprecated(opts, "--allow-template-override")
 		o.AllowTemplateOverride = false
 	}
 
@@ -210,7 +232,7 @@ func (g goCodegenOptions) apply(opts *generator.GenOpts) {
 	opts.ModulePath = g.ModulePath
 
 	if g.WithCustomFormatter {
-		log.Printf("warning: deprecated option --with-custom-formatter is ignored")
+		deprecated(opts, "--with-custom-formatter")
 	}
 }
 
@@ -284,7 +306,25 @@ func specFromArgs(opts *generator.GenOpts, args []string) error {
 	}
 }
 
+// createSwagger runs a code generation command. It reports the error it returns as a diagnostic, unless diagnostics
+// are muted.
 func createSwagger(s sharedCommand, args []string) error {
+	onDiagnostic, reportsErrors, err := diagnosticCallback(s)
+	if err != nil {
+		return err
+	}
+
+	err = generateWith(s, args, onDiagnostic)
+	if err == nil || !reportsErrors {
+		return err
+	}
+
+	onDiagnostic(generator.Diagnostic{Severity: generator.SeverityError, Code: CodeFailed, Message: err.Error()})
+
+	return diag.Reported(err)
+}
+
+func generateWith(s sharedCommand, args []string, onDiagnostic func(generator.Diagnostic)) error {
 	var (
 		cfg *viper.Viper
 		err error
@@ -296,12 +336,10 @@ func createSwagger(s sharedCommand, args []string) error {
 		if err != nil {
 			return err
 		}
-
-		setDebug(cfg) // viper config Debug
 	}
 
 	// initialize option with the profile for that command
-	opts := s.initOptions(generator.WithViper(cfg))
+	opts := s.initOptions(generator.WithViper(cfg), generator.WithDiagnostics(onDiagnostic))
 	s.apply(opts)
 
 	if err = specFromArgs(opts, args); err != nil {
@@ -321,24 +359,7 @@ func createSwagger(s sharedCommand, args []string) error {
 		return err
 	}
 
-	basepath, err := filepath.Abs(".")
-	if err != nil {
-		return err
-	}
-
-	targetAbs, err := filepath.Abs(opts.Target)
-	if err != nil {
-		return err
-	}
-	// TODO(fredbi): we should try and remove the need to work with relative paths,
-	// as this causes unnecessary constraints on os'es that support multiple drives
-	// (i.e. not single root like on unix), for example Windows.
-	rp, err := filepath.Rel(basepath, targetAbs)
-	if err != nil {
-		return err
-	}
-
-	s.log(rp)
+	s.log(opts)
 
 	return nil
 }
@@ -349,21 +370,11 @@ func readConfig(filename string) (*viper.Viper, error) {
 		return nil, err
 	}
 
-	log.Println("reading config from", abspath)
-
 	return generator.ReadConfig(abspath)
 }
 
-func setDebug(cfg *viper.Viper) {
-	if os.Getenv("DEBUG") == "" && os.Getenv("SWAGGER_DEBUG") == "" {
-		return
-	}
-
-	// viper config debug
-	cfg.Debug()
-}
-
-func printImports(extras ...string) string {
+// importedPackages returns the sorted packages the generated code imports, with extras.
+func importedPackages(extras ...string) []string {
 	const allImports = 11
 	imports := make([]string, 0, allImports+len(extras))
 	imports = append(imports,
@@ -379,28 +390,23 @@ func printImports(extras ...string) string {
 		"github.com/go-openapi/swag/stringutils",
 		"github.com/go-openapi/swag/typeutils",
 	)
-	imports = append(imports, extras...)
+	for _, pkg := range extras {
+		if pkg != "" {
+			imports = append(imports, pkg)
+		}
+	}
 	sort.Strings(imports)
 
-	var w strings.Builder
-	for _, pkg := range imports {
-		if pkg == "" {
-			continue
-		}
-		fmt.Fprintf(&w, "\t* %s\n", pkg)
-	}
-
-	return w.String()
+	return imports
 }
 
-func noticeImports(extras ...string) {
-	log.Println(
-		"Generation completed!",
-		"\n",
-		"For this generation to compile you need to have some packages in your go.mod.",
-		"\n",
-		printImports(extras...),
-		"\n",
-		"You can get these now with: go mod tidy",
-	)
+// noticeImports lists the packages the generated code imports, which the go.mod of the target needs.
+func noticeImports(opts *generator.GenOpts, extras ...string) {
+	if opts.DumpData {
+		return
+	}
+
+	reportf(opts, generator.SeverityInfo, codeImports,
+		"the generated code needs these packages in your go.mod, which you can get with go mod tidy: %s",
+		strings.Join(importedPackages(extras...), ", "))
 }

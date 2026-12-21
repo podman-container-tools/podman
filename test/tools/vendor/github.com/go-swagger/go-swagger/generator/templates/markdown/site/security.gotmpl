@@ -1,0 +1,8 @@
+{{- /* The security requirements of an operation, from its Security: any item will do, with all the schemes of the item. */ -}}
+{{- if gt (len .) 1 }}
+One of:
+{{ end }}
+{{- range . }}
+* {{ range $i, $scheme := . }}{{ if $i }} and {{ end }}{{ if .Name }}{{ hugoCell .Name }}{{ else }}no authentication{{ end }}
+  {{- with .Scopes }} ({{ range $j, $scope := . }}{{ if $j }}, {{ end }}`{{ hugoCell $scope }}`{{ end }}){{ end }}{{ end }}
+{{- end -}}
