@@ -140,7 +140,7 @@ func bindPort(protocol, hostIP string, port uint16, isV6 bool, sctpWarning *bool
 			return nil, err
 		}
 
-		if err := unix.Bind(fd, sa); err != nil {
+		if err := bindSocket(fd, sockType, sa, forceListen); err != nil {
 			unix.Close(fd)
 			return nil, fmt.Errorf("cannot bind %s port %s: %w", protocol, net.JoinHostPort(hostIP, strconv.FormatUint(uint64(port), 10)), err)
 		}
@@ -198,12 +198,44 @@ func setupSocketOpts(fd, domain int, hostIP string) error {
 	return nil
 }
 
+// bindSocket binds fd to sa. A TCP bind that fails with EADDRINUSE is retried
+// with SO_REUSEADDR, so that connections left in TIME_WAIT by a previous user
+// of the port do not block the reservation (net.Listen, which was used for
+// reservations before, sets SO_REUSEADDR too). Unless the socket is going to
+// listen, SO_REUSEADDR is cleared again after the bind: two sockets that both
+// have it set and are not listening do not conflict on Linux, so leaving it on
+// would let a second reservation for the same port succeed. A listening socket
+// conflicts with later binds anyway and needs SO_REUSEADDR to be allowed to
+// listen while connections are in TIME_WAIT.
+func bindSocket(fd, sockType int, sa unix.Sockaddr, listen bool) error {
+	err := unix.Bind(fd, sa)
+	if sockType != unix.SOCK_STREAM || !errors.Is(err, unix.EADDRINUSE) {
+		return err
+	}
+	if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_REUSEADDR, 1); err != nil {
+		return fmt.Errorf("cannot set SO_REUSEADDR: %w", err)
+	}
+	if err := unix.Bind(fd, sa); err != nil {
+		return err
+	}
+	if listen {
+		return nil
+	}
+	// Do not "simplify" by leaving SO_REUSEADDR set: until it is cleared here,
+	// a concurrent reservation of the same port can also succeed. The window
+	// is short, but clearing it is what keeps reservations exclusive.
+	if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_REUSEADDR, 0); err != nil {
+		return fmt.Errorf("cannot clear SO_REUSEADDR: %w", err)
+	}
+	return nil
+}
+
 func bindPortV4Fallback(protocol string, sockType int, port uint16) (*os.File, error) {
 	fd, err := unix.Socket(unix.AF_INET, sockType|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return nil, fmt.Errorf("cannot create socket for %s port %d: %w", protocol, port, err)
 	}
-	if err := unix.Bind(fd, &unix.SockaddrInet4{Port: int(port)}); err != nil {
+	if err := bindSocket(fd, sockType, &unix.SockaddrInet4{Port: int(port)}, false); err != nil {
 		unix.Close(fd)
 		return nil, fmt.Errorf("cannot bind %s port %s: %w", protocol, net.JoinHostPort("", strconv.FormatUint(uint64(port), 10)), err)
 	}
