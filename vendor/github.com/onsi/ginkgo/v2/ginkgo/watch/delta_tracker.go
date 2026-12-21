@@ -2,7 +2,7 @@ package watch
 
 import (
 	"fmt"
-
+	"go/build"
 	"regexp"
 
 	"github.com/onsi/ginkgo/v2/ginkgo/internal"
@@ -12,6 +12,7 @@ type SuiteErrors map[internal.TestSuite]error
 
 type DeltaTracker struct {
 	maxDepth      int
+	buildConfig   build.Context
 	watchRegExp   *regexp.Regexp
 	suites        map[string]*Suite
 	packageHashes *PackageHashes
@@ -20,6 +21,7 @@ type DeltaTracker struct {
 func NewDeltaTracker(maxDepth int, watchRegExp *regexp.Regexp) *DeltaTracker {
 	return &DeltaTracker{
 		maxDepth:      maxDepth,
+		buildConfig:   build.Default,
 		watchRegExp:   watchRegExp,
 		packageHashes: NewPackageHashes(watchRegExp),
 		suites:        map[string]*Suite{},
@@ -52,7 +54,7 @@ func (d *DeltaTracker) Delta(suites internal.TestSuites) (delta Delta, errors Su
 	for _, suite := range suites {
 		_, ok := d.suites[suite.Path]
 		if !ok {
-			s, err := NewSuite(suite, d.maxDepth, d.packageHashes)
+			s, err := newSuite(suite, d.maxDepth, d.packageHashes, &d.buildConfig)
 			if err != nil {
 				errors[suite] = err
 				continue

@@ -673,7 +673,7 @@ func (handler *ServerHandler) compareSpecTrees() string {
 func describeTreeDifference(procA int, treeA []string, procB int, treeB []string) string {
 	n := min(len(treeA), len(treeB))
 	index := n
-	for i := 0; i < n; i++ {
+	for i := range n {
 		if treeA[i] != treeB[i] {
 			index = i
 			break

@@ -3,6 +3,7 @@ package internal
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"time"
 
@@ -64,12 +65,7 @@ func (pairs runOncePairs) runOncePairFor(nodeID uint) runOncePair {
 }
 
 func (pairs runOncePairs) hasRunOncePair(pair runOncePair) bool {
-	for i := range pairs {
-		if pairs[i] == pair {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(pairs, pair)
 }
 
 func (pairs runOncePairs) hasBeforeAllFor(containerID uint) bool {
@@ -1012,8 +1008,7 @@ func (g *group) tearDownScopesEndingAt(idx int) {
 
 	g.suite.currentSpecReport.EndTime = time.Now()
 	g.suite.currentSpecReport.RunTime = g.suite.currentSpecReport.EndTime.Sub(g.suite.currentSpecReport.StartTime)
-	g.suite.currentSpecReport.CapturedGinkgoWriterOutput += string(g.suite.writer.Bytes())
-	g.suite.currentSpecReport.CapturedStdOutErr += g.suite.outputInterceptor.StopInterceptingAndReturnOutput()
+	g.suite.captureOutput()
 }
 
 func (g *group) run(specs Specs) {
@@ -1083,8 +1078,7 @@ func (g *group) run(specs Specs) {
 
 				g.suite.currentSpecReport.EndTime = time.Now()
 				g.suite.currentSpecReport.RunTime = g.suite.currentSpecReport.EndTime.Sub(g.suite.currentSpecReport.StartTime)
-				g.suite.currentSpecReport.CapturedGinkgoWriterOutput += string(g.suite.writer.Bytes())
-				g.suite.currentSpecReport.CapturedStdOutErr += g.suite.outputInterceptor.StopInterceptingAndReturnOutput()
+				g.suite.captureOutput()
 
 				if skipped {
 					break

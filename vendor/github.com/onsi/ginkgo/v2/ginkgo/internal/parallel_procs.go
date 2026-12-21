@@ -1,7 +1,6 @@
 package internal
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"os/exec"
@@ -10,6 +9,7 @@ import (
 	"time"
 
 	"github.com/onsi/ginkgo/v2/formatter"
+	"github.com/onsi/ginkgo/v2/internal"
 	"github.com/onsi/ginkgo/v2/internal/parallel_support"
 	"github.com/onsi/ginkgo/v2/types"
 )
@@ -22,7 +22,7 @@ const parallelProcWaitDelay = 2 * time.Second
 type parallelProc struct {
 	number int
 	cmd    *exec.Cmd
-	output *bytes.Buffer
+	output *internal.BoundedBuffer
 	exited chan struct{}
 
 	exitResult           string
@@ -30,8 +30,8 @@ type parallelProc struct {
 	hasProgrammaticFocus bool
 }
 
-func startParallelProc(suite TestSuite, number int, args []string, server parallel_support.Server) *parallelProc {
-	cmd, output := buildCommand(suite, args, false)
+func startParallelProc(suite TestSuite, execPrefix []string, number int, args []string, server parallel_support.Server, outputCaptureLimit int) *parallelProc {
+	cmd, output := buildCommand(suite, execPrefix, args, false, outputCaptureLimit)
 	cmd.WaitDelay = parallelProcWaitDelay
 	proc := &parallelProc{
 		number: number,
@@ -39,7 +39,7 @@ func startParallelProc(suite TestSuite, number int, args []string, server parall
 		output: output,
 		exited: make(chan struct{}),
 	}
-	startCommand(cmd)
+	startCommand(cmd, execPrefix)
 	go proc.wait(server)
 	return proc
 }

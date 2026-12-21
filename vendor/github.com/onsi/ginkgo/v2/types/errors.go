@@ -718,6 +718,13 @@ func (g ginkgoErrors) InvalidOutputInterceptorModeConfiguration(value string) er
 	}
 }
 
+func (g ginkgoErrors) InvalidOutputCaptureLimitConfiguration(value string) error {
+	return GinkgoError{
+		Heading: fmt.Sprintf("Invalid value '%s' for --output-capture-limit.", value),
+		Message: "Pass a size in bytes, optionally followed by B, KB, MB or GB (e.g. 512KB or 10MB), or 0 for no limit.",
+	}
+}
+
 func (g ginkgoErrors) InvalidGoFlagCount() error {
 	return GinkgoError{
 		Heading: "Use of go test -count",

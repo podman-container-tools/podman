@@ -1,7 +1,6 @@
 package internal
 
 import (
-	"bytes"
 	"io"
 	"os"
 	"time"
@@ -47,10 +46,12 @@ intercept and capture all stdin and stderr output during a test run.
 type OutputInterceptor interface {
 	StartInterceptingOutput()
 	StartInterceptingOutputAndForwardTo(io.Writer)
-	StopInterceptingAndReturnOutput() string
+	StopInterceptingAndReturnOutput() *BoundedBuffer
 
 	PauseIntercepting()
 	ResumeIntercepting()
+
+	SetOutputCaptureLimit(limit int)
 
 	Shutdown()
 }
@@ -59,10 +60,13 @@ type NoopOutputInterceptor struct{}
 
 func (interceptor NoopOutputInterceptor) StartInterceptingOutput()                      {}
 func (interceptor NoopOutputInterceptor) StartInterceptingOutputAndForwardTo(io.Writer) {}
-func (interceptor NoopOutputInterceptor) StopInterceptingAndReturnOutput() string       { return "" }
-func (interceptor NoopOutputInterceptor) PauseIntercepting()                            {}
-func (interceptor NoopOutputInterceptor) ResumeIntercepting()                           {}
-func (interceptor NoopOutputInterceptor) Shutdown()                                     {}
+func (interceptor NoopOutputInterceptor) StopInterceptingAndReturnOutput() *BoundedBuffer {
+	return NewBoundedBuffer(0)
+}
+func (interceptor NoopOutputInterceptor) PauseIntercepting()        {}
+func (interceptor NoopOutputInterceptor) ResumeIntercepting()       {}
+func (interceptor NoopOutputInterceptor) SetOutputCaptureLimit(int) {}
+func (interceptor NoopOutputInterceptor) Shutdown()                 {}
 
 type pipePair struct {
 	reader *os.File
@@ -104,10 +108,11 @@ type genericOutputInterceptor struct {
 	shutdown           chan any
 	emergencyBailout   chan any
 	pipeChannel        chan pipePair
-	interceptedContent chan string
+	interceptedContent chan *BoundedBuffer
 
 	forwardTo         io.Writer
-	accumulatedOutput string
+	limit             int
+	accumulatedOutput *BoundedBuffer
 
 	implementation interceptorImplementation
 }
@@ -120,16 +125,23 @@ func (interceptor *genericOutputInterceptor) StartInterceptingOutputAndForwardTo
 	if interceptor.intercepting {
 		return
 	}
-	interceptor.accumulatedOutput = ""
+	interceptor.accumulatedOutput = NewBoundedBuffer(interceptor.limit)
 	interceptor.forwardTo = w
 	interceptor.ResumeIntercepting()
 }
 
-func (interceptor *genericOutputInterceptor) StopInterceptingAndReturnOutput() string {
+func (interceptor *genericOutputInterceptor) StopInterceptingAndReturnOutput() *BoundedBuffer {
 	if interceptor.intercepting {
 		interceptor.PauseIntercepting()
 	}
+	if interceptor.accumulatedOutput == nil {
+		return NewBoundedBuffer(interceptor.limit)
+	}
 	return interceptor.accumulatedOutput
+}
+
+func (interceptor *genericOutputInterceptor) SetOutputCaptureLimit(limit int) {
+	interceptor.limit = limit
 }
 
 func (interceptor *genericOutputInterceptor) ResumeIntercepting() {
@@ -151,7 +163,7 @@ func (interceptor *genericOutputInterceptor) ResumeIntercepting() {
 
 	//Spin up a goroutine to copy data from the pipe into a buffer, this is how we capture any output the user is emitting
 	go func() {
-		buffer := &bytes.Buffer{}
+		buffer := NewBoundedBuffer(interceptor.limit)
 		destination := io.MultiWriter(buffer, interceptor.forwardTo)
 		copyFinished := make(chan any)
 		reader := interceptor.pipe.reader
@@ -162,9 +174,9 @@ func (interceptor *genericOutputInterceptor) ResumeIntercepting() {
 		}()
 		select {
 		case <-copyFinished:
-			interceptor.interceptedContent <- buffer.String()
+			interceptor.interceptedContent <- buffer
 		case <-interceptor.emergencyBailout:
-			interceptor.interceptedContent <- ""
+			interceptor.interceptedContent <- NewBoundedBuffer(interceptor.limit)
 		}
 	}()
 
@@ -183,7 +195,7 @@ func (interceptor *genericOutputInterceptor) PauseIntercepting() {
 	// this also closes #1 and #2 before it points that their original stdout and stderr file descriptions
 	interceptor.implementation.RestoreStdoutStderrFromClones(interceptor.stdoutClone, interceptor.stderrClone)
 
-	var content string
+	var content *BoundedBuffer
 	select {
 	case content = <-interceptor.interceptedContent:
 	case <-time.After(BAILOUT_TIME):
@@ -201,10 +213,11 @@ func (interceptor *genericOutputInterceptor) PauseIntercepting() {
 			We tack on a message to notify the user that they've hit this edgecase and encourage them to address it.
 		*/
 		close(interceptor.emergencyBailout)
-		content = <-interceptor.interceptedContent + BAILOUT_MESSAGE
+		content = <-interceptor.interceptedContent
+		content.WriteString(BAILOUT_MESSAGE)
 	}
 
-	interceptor.accumulatedOutput += content
+	interceptor.accumulatedOutput.Append(content)
 	interceptor.intercepting = false
 }
 
@@ -222,9 +235,10 @@ func (interceptor *genericOutputInterceptor) Shutdown() {
 /* This is used on windows builds but included here so it can be explicitly tested on unix systems too */
 func NewOSGlobalReassigningOutputInterceptor() OutputInterceptor {
 	return &genericOutputInterceptor{
-		interceptedContent: make(chan string),
+		interceptedContent: make(chan *BoundedBuffer),
 		pipeChannel:        make(chan pipePair),
 		shutdown:           make(chan any),
+		limit:              defaultOutputCaptureLimit(),
 		implementation:     &osGlobalReassigningOutputInterceptorImpl{},
 	}
 }

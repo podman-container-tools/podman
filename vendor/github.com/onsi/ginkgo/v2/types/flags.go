@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -63,11 +64,8 @@ func (f GinkgoFlags) WithPrefix(prefix string) GinkgoFlags {
 func (f GinkgoFlags) SubsetWithNames(names ...string) GinkgoFlags {
 	out := GinkgoFlags{}
 	for _, flag := range f {
-		for _, name := range names {
-			if flag.Name == name {
-				out = append(out, flag)
-				break
-			}
+		if slices.Contains(names, flag.Name) {
+			out = append(out, flag)
 		}
 	}
 	return out
@@ -153,28 +151,28 @@ func bindFlagSet(f GinkgoFlagSet, flagSet *flag.FlagSet) (GinkgoFlagSet, error) 
 		iface, addr := value.Interface(), value.Addr().Interface()
 
 		switch value.Type() {
-		case reflect.TypeOf(string("")):
+		case reflect.TypeFor[string]():
 			if name != "" {
 				f.flagSet.StringVar(addr.(*string), name, iface.(string), flag.Usage)
 			}
 			if deprecatedName != "" {
 				f.flagSet.StringVar(addr.(*string), deprecatedName, iface.(string), deprecatedUsage)
 			}
-		case reflect.TypeOf(int64(0)):
+		case reflect.TypeFor[int64]():
 			if name != "" {
 				f.flagSet.Int64Var(addr.(*int64), name, iface.(int64), flag.Usage)
 			}
 			if deprecatedName != "" {
 				f.flagSet.Int64Var(addr.(*int64), deprecatedName, iface.(int64), deprecatedUsage)
 			}
-		case reflect.TypeOf(float64(0)):
+		case reflect.TypeFor[float64]():
 			if name != "" {
 				f.flagSet.Float64Var(addr.(*float64), name, iface.(float64), flag.Usage)
 			}
 			if deprecatedName != "" {
 				f.flagSet.Float64Var(addr.(*float64), deprecatedName, iface.(float64), deprecatedUsage)
 			}
-		case reflect.TypeOf(int(0)):
+		case reflect.TypeFor[int]():
 			if name != "" {
 				f.flagSet.IntVar(addr.(*int), name, iface.(int), flag.Usage)
 			}
@@ -188,7 +186,7 @@ func bindFlagSet(f GinkgoFlagSet, flagSet *flag.FlagSet) (GinkgoFlagSet, error) 
 			if deprecatedName != "" {
 				f.flagSet.BoolVar(addr.(*bool), deprecatedName, iface.(bool), deprecatedUsage)
 			}
-		case reflect.TypeOf(time.Duration(0)):
+		case reflect.TypeFor[time.Duration]():
 			if name != "" {
 				f.flagSet.DurationVar(addr.(*time.Duration), name, iface.(time.Duration), flag.Usage)
 			}
@@ -196,7 +194,7 @@ func bindFlagSet(f GinkgoFlagSet, flagSet *flag.FlagSet) (GinkgoFlagSet, error) 
 				f.flagSet.DurationVar(addr.(*time.Duration), deprecatedName, iface.(time.Duration), deprecatedUsage)
 			}
 
-		case reflect.TypeOf([]string{}):
+		case reflect.TypeFor[[]string]():
 			if name != "" {
 				f.flagSet.Var(stringSliceVar{value}, name, flag.Usage)
 			}
@@ -362,8 +360,8 @@ func valueAtKeyPath(root any, keyPath string) (reflect.Value, bool) {
 	}
 
 	val := reflect.ValueOf(root)
-	components := strings.Split(keyPath, ".")
-	for _, component := range components {
+	components := strings.SplitSeq(keyPath, ".")
+	for component := range components {
 		val = reflect.Indirect(val)
 		switch val.Kind() {
 		case reflect.Map:
@@ -398,15 +396,15 @@ func (f GinkgoFlagSet) usageForFlag(flag GinkgoFlag, style string) string {
 	if argument == "" {
 		value, _ := valueAtKeyPath(f.bindings, flag.KeyPath)
 		switch value.Type() {
-		case reflect.TypeOf(string("")):
+		case reflect.TypeFor[string]():
 			argument = "string"
-		case reflect.TypeOf(int64(0)), reflect.TypeOf(int(0)):
+		case reflect.TypeFor[int64](), reflect.TypeFor[int]():
 			argument = "int"
-		case reflect.TypeOf(time.Duration(0)):
+		case reflect.TypeFor[time.Duration]():
 			argument = "duration"
-		case reflect.TypeOf(float64(0)):
+		case reflect.TypeFor[float64]():
 			argument = "float"
-		case reflect.TypeOf([]string{}):
+		case reflect.TypeFor[[]string]():
 			argument = "string"
 		}
 	}
@@ -472,19 +470,19 @@ func GenerateFlagArgs(flags GinkgoFlags, bindings any) ([]string, error) {
 
 		iface := value.Interface()
 		switch value.Type() {
-		case reflect.TypeOf(string("")):
+		case reflect.TypeFor[string]():
 			if iface.(string) != "" || flag.AlwaysExport {
 				result = append(result, fmt.Sprintf("--%s=%s", name, iface))
 			}
-		case reflect.TypeOf(int64(0)):
+		case reflect.TypeFor[int64]():
 			if iface.(int64) != 0 || flag.AlwaysExport {
 				result = append(result, fmt.Sprintf("--%s=%d", name, iface))
 			}
-		case reflect.TypeOf(float64(0)):
+		case reflect.TypeFor[float64]():
 			if iface.(float64) != 0 || flag.AlwaysExport {
 				result = append(result, fmt.Sprintf("--%s=%f", name, iface))
 			}
-		case reflect.TypeOf(int(0)):
+		case reflect.TypeFor[int]():
 			if iface.(int) != 0 || flag.AlwaysExport {
 				result = append(result, fmt.Sprintf("--%s=%d", name, iface))
 			}
@@ -492,12 +490,12 @@ func GenerateFlagArgs(flags GinkgoFlags, bindings any) ([]string, error) {
 			if iface.(bool) {
 				result = append(result, fmt.Sprintf("--%s", name))
 			}
-		case reflect.TypeOf(time.Duration(0)):
+		case reflect.TypeFor[time.Duration]():
 			if iface.(time.Duration) != time.Duration(0) || flag.AlwaysExport {
 				result = append(result, fmt.Sprintf("--%s=%s", name, iface))
 			}
 
-		case reflect.TypeOf([]string{}):
+		case reflect.TypeFor[[]string]():
 			strings := iface.([]string)
 			for _, s := range strings {
 				result = append(result, fmt.Sprintf("--%s=%s", name, s))

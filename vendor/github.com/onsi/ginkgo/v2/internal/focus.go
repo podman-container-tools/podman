@@ -2,6 +2,7 @@ package internal
 
 import (
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/onsi/ginkgo/v2/types"
@@ -110,11 +111,13 @@ func ApplyFocusToSpecs(specs Specs, description string, suiteLabels Labels, suit
 
 	if len(suiteConfig.FocusFiles) > 0 {
 		focusFilters, _ := types.ParseFileFilters(suiteConfig.FocusFiles)
+		focusFilters = resolveSingleLineFileFilters(focusFilters, specs)
 		skipChecks = append(skipChecks, func(spec Spec) bool { return !focusFilters.Matches(spec.Nodes.CodeLocations()) })
 	}
 
 	if len(suiteConfig.SkipFiles) > 0 {
 		skipFilters, _ := types.ParseFileFilters(suiteConfig.SkipFiles)
+		skipFilters = resolveSingleLineFileFilters(skipFilters, specs)
 		skipChecks = append(skipChecks, func(spec Spec) bool { return skipFilters.Matches(spec.Nodes.CodeLocations()) })
 	}
 
@@ -143,4 +146,74 @@ func ApplyFocusToSpecs(specs Specs, description string, suiteLabels Labels, suit
 	}
 
 	return processedSpecs, hasProgrammaticFocus
+}
+
+// A single-line filter resolves to the nearest node of any type declared at or above the line, separately in each file it matches.
+// A range is told from a single line by its width, so `N-M` with M == N+1 resolves like `N`.
+func resolveSingleLineFileFilters(filters types.FileFilters, specs Specs) types.FileFilters {
+	var declarationLines map[string][]int
+
+	resolved := types.FileFilters{}
+	for _, filter := range filters {
+		singleLines, ranges := []int{}, types.LineFilters{}
+		for _, lineFilter := range filter.LineFilters {
+			if lineFilter.Max == lineFilter.Min+1 {
+				singleLines = append(singleLines, lineFilter.Min)
+			} else {
+				ranges = append(ranges, lineFilter)
+			}
+		}
+		if len(singleLines) == 0 {
+			resolved = append(resolved, filter)
+			continue
+		}
+		if len(ranges) > 0 {
+			resolved = append(resolved, types.FileFilter{Filename: filter.Filename, LineFilters: ranges})
+		}
+
+		if declarationLines == nil {
+			declarationLines = declarationLinesByFile(specs)
+		}
+		for filename, lines := range declarationLines {
+			if !filter.Filename.MatchString(filename) {
+				continue
+			}
+			resolvedLineFilters := types.LineFilters{}
+			for _, line := range singleLines {
+				if i := sort.SearchInts(lines, line+1); i > 0 {
+					resolvedLineFilters = append(resolvedLineFilters, types.LineFilter{Min: lines[i-1], Max: lines[i-1] + 1})
+				}
+			}
+			if len(resolvedLineFilters) > 0 {
+				resolved = append(resolved, types.FileFilter{
+					Filename:    regexp.MustCompile("^" + regexp.QuoteMeta(filename) + "$"),
+					LineFilters: resolvedLineFilters,
+				})
+			}
+		}
+	}
+	return resolved
+}
+
+func declarationLinesByFile(specs Specs) map[string][]int {
+	type location struct {
+		filename string
+		line     int
+	}
+	seen := map[location]bool{}
+	linesByFile := map[string][]int{}
+	for _, spec := range specs {
+		for _, node := range spec.Nodes {
+			cl := location{node.CodeLocation.FileName, node.CodeLocation.LineNumber}
+			if seen[cl] {
+				continue
+			}
+			seen[cl] = true
+			linesByFile[cl.filename] = append(linesByFile[cl.filename], cl.line)
+		}
+	}
+	for _, lines := range linesByFile {
+		sort.Ints(lines)
+	}
+	return linesByFile
 }
