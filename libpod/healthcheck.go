@@ -123,7 +123,7 @@ func (c *Container) runHealthCheck(ctx context.Context, isStartup bool) (define.
 	hcResult := define.HealthCheckSuccess
 	config := new(ExecConfig)
 	config.Command = newCommand
-	exitCode, hcErr := c.healthCheckExec(config, c.HealthCheckConfig().Timeout, streams)
+	exitCode, hcErr := c.healthCheckExec(config, c.healthCheckTimeout(isStartup), streams)
 	timeEnd := time.Now()
 	if hcErr != nil {
 		hcResult = define.HealthCheckFailure
@@ -197,6 +197,16 @@ func (c *Container) runHealthCheck(ctx context.Context, isStartup bool) (define.
 	}
 
 	return hcResult, healthCheckResult.Status, hcErr
+}
+
+func (c *Container) healthCheckTimeout(isStartup bool) time.Duration {
+	if isStartup && c.config.StartupHealthCheckConfig != nil && c.config.StartupHealthCheckConfig.Timeout > 0 {
+		return c.config.StartupHealthCheckConfig.Timeout
+	}
+	if hc := c.HealthCheckConfig(); hc != nil {
+		return hc.Timeout
+	}
+	return 0
 }
 
 func (c *Container) processHealthCheckStatus(status string) error {

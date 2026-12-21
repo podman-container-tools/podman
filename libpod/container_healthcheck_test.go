@@ -4,6 +4,7 @@ package libpod
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	manifest "go.podman.io/image/v5/manifest"
@@ -103,6 +104,60 @@ func TestHealthCheckStatusChanged(t *testing.T) {
 	for _, check := range checks {
 		t.Run(check.name, func(t *testing.T) {
 			assert.Equal(t, check.want, healthCheckStatusChanged(check.previous, check.current))
+		})
+	}
+}
+
+func TestHealthCheckTimeout(t *testing.T) {
+	checks := []struct {
+		name      string
+		hc        *manifest.Schema2HealthConfig
+		startupHC *define.StartupHealthCheck
+		isStartup bool
+		want      time.Duration
+	}{
+		{
+			name:      "regular check uses regular timeout",
+			hc:        &manifest.Schema2HealthConfig{Timeout: 2 * time.Second},
+			startupHC: &define.StartupHealthCheck{Schema2HealthConfig: manifest.Schema2HealthConfig{Timeout: 5 * time.Second}},
+			isStartup: false,
+			want:      2 * time.Second,
+		},
+		{
+			name:      "startup check uses longer startup timeout",
+			hc:        &manifest.Schema2HealthConfig{Timeout: 2 * time.Second},
+			startupHC: &define.StartupHealthCheck{Schema2HealthConfig: manifest.Schema2HealthConfig{Timeout: 5 * time.Second}},
+			isStartup: true,
+			want:      5 * time.Second,
+		},
+		{
+			name:      "startup check uses shorter startup timeout",
+			hc:        &manifest.Schema2HealthConfig{Timeout: 10 * time.Second},
+			startupHC: &define.StartupHealthCheck{Schema2HealthConfig: manifest.Schema2HealthConfig{Timeout: 1 * time.Second}},
+			isStartup: true,
+			want:      1 * time.Second,
+		},
+		{
+			name:      "startup check falls back to regular timeout when unset",
+			hc:        &manifest.Schema2HealthConfig{Timeout: 30 * time.Second},
+			startupHC: &define.StartupHealthCheck{},
+			isStartup: true,
+			want:      30 * time.Second,
+		},
+		{
+			name:      "startup check falls back to regular timeout when startup config is nil",
+			hc:        &manifest.Schema2HealthConfig{Timeout: 30 * time.Second},
+			startupHC: nil,
+			isStartup: true,
+			want:      30 * time.Second,
+		},
+	}
+	for _, check := range checks {
+		t.Run(check.name, func(t *testing.T) {
+			ctr := &Container{config: &ContainerConfig{}}
+			ctr.config.HealthCheckConfig = check.hc
+			ctr.config.StartupHealthCheckConfig = check.startupHC
+			assert.Equal(t, check.want, ctr.healthCheckTimeout(check.isStartup))
 		})
 	}
 }
