@@ -57,7 +57,7 @@ jobs:
       # Ref: https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/making-authenticated-api-requests-with-a-github-app-in-a-github-actions-workflow
       - name: Obtain Stale Locking App token
         id: generate-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           # N/B: These are both defined at the podman-container-tools org level
           client-id: ${{ vars.STALE_LOCKING_CLIENT_ID }}
