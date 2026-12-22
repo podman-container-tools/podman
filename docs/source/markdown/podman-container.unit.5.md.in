@@ -218,10 +218,10 @@ performance and robustness reasons.
 The format of the name is the same as when passed to `podman pull`. So, it supports using
 `:tag` or digests to guarantee the specific image version.
 
-Special Cases:
-
-* If the `name` of the image ends with `.image`, Quadlet will use the image pulled by the corresponding `.image` file, and the generated systemd service contains a dependency on the `$name-image.service` (or the service name set in the .image file). Note that the corresponding `.image` file must exist.
-* If the `name` of the image ends with `.build`, Quadlet will use the image built by the corresponding `.build` file, and the generated systemd service contains a dependency on the `$name-build.service`. Note: the corresponding `.build` file must exist.
+If the image name ends with `.image` or `.build`, Quadlet uses the image
+pulled or built by the referenced unit and adds a dependency on its generated
+service. For example, Quadlet looks for `app@blue.image` first and falls back
+to `app@.image` if the instance is missing.
 
 @@option quadlet:image-volume
 
@@ -272,7 +272,8 @@ setting up a container healthcheck, see the `HealthCmd` option for more.
 ### `Pod=name`
 
 Specify a Quadlet `.pod` unit to link the container to.
-The value must take the form of `<name>.pod` and the `.pod` unit must exist.
+The value must take the form of `<name>.pod`. For example, Quadlet looks for
+`app@blue.pod` first and falls back to `app@.pod` if the instance is missing.
 
 In this value, Quadlet expands the `%N` specifier to the container's service name (the
 `ServiceName=` value if set, otherwise the name derived from the unit file), for example
@@ -448,8 +449,13 @@ DefaultDependencies=false
 
 By default, the container is named `systemd-<unitname>`. Use `ContainerName=` to override.
 
-Avoid using systemd specifiers like `%N` in resource names—they break inter-resource linking.
-The exception is `%N` in `Pod=`, which Quadlet expands while generating the unit.
+Quadlet expands `%N` in `Pod=%N.pod` to the generated container service name
+without the `.service` suffix. Quadlet also expands `%N` in the instance part of
+an explicit reference such as `Volume=data@%N-config.volume:/config` when the
+consuming service name is known during generation.
+
+For specifiers in resource names such as `VolumeName=`, see
+[Setting resource names](podman-systemd.unit.5.md#setting-resource-names).
 
 # TEMPLATE UNITS
 

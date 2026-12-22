@@ -11,16 +11,14 @@
 Set the network mode for the <<container|pod>>.
 
 << if is_quadlet >>
-Special cases:
+If the network name ends with `.network`, Quadlet uses the network defined
+by the referenced unit and adds a dependency on its generated service.
+For example, Quadlet looks for `net@blue.network` first and falls back to
+`net@.network` if the instance is missing.
 
-* If the `name` of the network ends with `.network`, a Podman network called
-`systemd-$name` is used, and the generated systemd service contains
-a dependency on the `$name-network.service`. Such a network can be automatically
-created by using a `$name.network` Quadlet file. Note: the corresponding `.network` file must exist.
-
-* If the `name` ends with `.container`,
-the container will reuse the network stack of another container created by `$name.container`.
-The generated systemd service contains a dependency on `$name.service`. Note: the corresponding `.container` file must exist.
+If the name ends with `.container`, Quadlet joins the network namespace of
+the referenced container and adds a dependency on its generated service.
+The same lookup applies to explicit instances of `.container` units.
 << endif >>
 
 Valid _mode_ values are:

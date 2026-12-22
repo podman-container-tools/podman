@@ -21,7 +21,10 @@ the `--rm` flag or the `podman rm --volumes` command.
 << if is_quadlet >>
 Special case:
 
-* If `SOURCE-VOLUME` ends with `.volume`, a Podman named volume called `systemd-$name` is used as the source, and the generated systemd service contains a dependency on the `$name-volume.service`. Note that the corresponding `.volume` file must exist.
+* If `SOURCE-VOLUME` ends with `.volume`, Quadlet uses the volume name from the
+  referenced unit and adds a dependency on its generated service. For an
+  explicit instance such as `data@blue.volume`, Quadlet looks for that unit first
+  and falls back to `data@.volume` if the instance is missing.
 << endif >>
 
 (Note when using the remote client, including Mac and Windows (excluding WSL2) machines, the volumes are mounted from the remote server, not necessarily the client machine.)
