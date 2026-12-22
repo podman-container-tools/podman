@@ -36,13 +36,15 @@ Valid _mode_ values are:
 
 * `rootful mode`: The `--userns=auto` flag requires that the user name __containers__ be specified in the /etc/subuid and /etc/subgid files, with an unused range of subordinate user IDs that Podman containers are allowed to allocate.  Example: `containers:2147483647:2147483648`.
 
-* `rootless mode`: The users range from the /etc/subuid and /etc/subgid files will be used. Note running a single container without using --userns=auto will use the entire range of UIDs and not allow further subdividing. See subuid(5).
+* `rootless mode`: The user's ranges from /etc/subuid and /etc/subgid are used. Containers started without `--userns=auto` can map the full subordinate UID/GID range, leaving no non-overlapping IDs for automatic allocation. However, `--userns=host` does not register additional mappings with storage, so `--userns=auto` containers can still start and may use overlapping host IDs. See subuid(5).
 
 Podman allocates unique ranges of UIDs and GIDs from the `containers` subordinate user IDs. The size of the ranges is based on the number of UIDs required in the image. The number of UIDs and GIDs can be overridden with the `size` option.
 
-The option `--userns=keep-id` uses all the subuids and subgids of the user.
+The option `--userns=keep-id` uses all the subuids and subgids of the user unless limited with `size` (for example, `--userns=keep-id:size=SIZE`).
 The option `--userns=nomap` uses all the subuids and subgids of the user except the user's own ID.
-Using `--userns=auto` when starting new containers does not work as long as any containers exist that were started with `--userns=nomap` or `--userns=keep-id` without limiting the user namespace size.
+The option `--userns=host` runs in the caller's user namespace and does not create additional ID mappings tracked by storage, so it does not block `--userns=auto` allocations. Host and auto containers can still map different in-container UIDs to the same host UID/GID.
+
+Storage checks ID mapping conflicts when allocating `--userns=auto`, but it does not perform the same check when a `--userns=keep-id` or `--userns=nomap` container is created after an `auto` container. Therefore, `--userns=keep-id` without `size` or `--userns=nomap` will consume subordinate ranges and prevent a later `--userns=auto` allocation. Conversely, if `--userns=auto` is created first, a later `--userns=keep-id` or `--userns=nomap` container can still be created even when the host UIDs/GIDs in its mappings overlap host UIDs/GIDs already allocated to the `auto` container.
 
   Valid `auto` options:
 
