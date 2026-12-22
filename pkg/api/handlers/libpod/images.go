@@ -167,8 +167,10 @@ func PruneImages(w http.ResponseWriter, r *http.Request) {
 		}
 		// dangling is special and not implemented in the libpod side of things
 		delete(*filterMap, "dangling")
-		for k, v := range *filterMap {
-			libpodFilters = append(libpodFilters, fmt.Sprintf("%s=%s", k, v[0]))
+		for k, values := range *filterMap {
+			for _, value := range values {
+				libpodFilters = append(libpodFilters, k+"="+value)
+			}
 		}
 	}
 

@@ -517,6 +517,22 @@ var _ = Describe("Podman prune", func() {
 		Expect(session.OutputToStringArray()).To(HaveLen(3))
 	})
 
+	It("podman system prune --filter honors repeated labels", func() {
+		useCustomNetworkDir(podmanTest, tempdir)
+		onlyA := podmanTest.BuildImage("FROM scratch\nLABEL a=1\n", "", "false")
+		onlyB := podmanTest.BuildImage("FROM scratch\nLABEL b=1\n", "", "false")
+		both := podmanTest.BuildImage("FROM scratch\nLABEL a=1 b=1\n", "", "false")
+
+		result := podmanTest.PodmanExitCleanly("system", "prune", "--force", "--filter", "label=a", "--filter", "label=b")
+		Expect(result.OutputToStringArray()).To(HaveExactElements("Deleted Images", both, HavePrefix("Total reclaimed space:")))
+
+		neither := podmanTest.BuildImage("FROM scratch\nLABEL c=1\n", "", "false")
+		result = podmanTest.PodmanExitCleanly("system", "prune", "--force", "--filter", "label!=a", "--filter", "label!=b")
+		Expect(result.OutputToStringArray()).To(HaveExactElements("Deleted Images", neither, HavePrefix("Total reclaimed space:")))
+		podmanTest.PodmanExitCleanly("image", "exists", onlyA)
+		podmanTest.PodmanExitCleanly("image", "exists", onlyB)
+	})
+
 	It("podman system prune --all --external fails", func() {
 		prune := podmanTest.Podman([]string{"system", "prune", "--all", "--external"})
 		prune.WaitWithDefaultTimeout()

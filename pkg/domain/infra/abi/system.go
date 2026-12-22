@@ -81,8 +81,10 @@ func (ic *ContainerEngine) SystemPrune(ctx context.Context, options entities.Sys
 	}
 
 	filters := []string{}
-	for k, v := range options.Filters {
-		filters = append(filters, fmt.Sprintf("%s=%s", k, v[0]))
+	for k, values := range options.Filters {
+		for _, value := range values {
+			filters = append(filters, k+"="+value)
+		}
 	}
 	reclaimedSpace := uint64(0)
 
