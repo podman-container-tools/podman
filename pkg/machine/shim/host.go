@@ -249,7 +249,8 @@ func Init(opts machineDefine.InitOptions, mp vmconfigs.VMProvider) error {
 			return fmt.Errorf("read playbook: %w", err)
 		}
 
-		playbookDest := fmt.Sprintf("/home/%s/%s", userName, "playbook.yaml")
+		// Prefer /var/home on bootc/ostree (empty /var at first boot; /home -> var/home).
+		playbookDest := fmt.Sprintf("/var/home/%s/%s", userName, "playbook.yaml")
 
 		if mp.VMType() != machineDefine.WSLVirt {
 			err = ignBuilder.AddPlaybook(string(s), playbookDest, userName)
@@ -275,12 +276,12 @@ func Init(opts machineDefine.InitOptions, mp vmconfigs.VMProvider) error {
 		return err
 	}
 
-	readyUnit := ignition.Unit{
-		Enabled:  new(true),
+	// Enable via storage.links (WithUnitWantedBy), not Ignition presets.
+	// bootc/ostree skip ConditionFirstBoot when the disk has a real machine-id.
+	ignBuilder.WithUnitWantedBy("multi-user.target", ignition.Unit{
 		Name:     "ready.service",
 		Contents: new(readyUnitFile),
-	}
-	ignBuilder.WithUnit(readyUnit)
+	})
 
 	// CreateVM could cause the init command to be re-launched in some cases (e.g. wsl)
 	// so we need to avoid creating the machine config or connections before this check happens.

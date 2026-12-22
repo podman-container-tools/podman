@@ -13,6 +13,8 @@ func CmdLineVolumesToMounts(volumes []string, volumeType vmconfigs.VolumeMountTy
 		}
 		var mount vmconfigs.Mount
 		tag, source, target, readOnly, _ := vmconfigs.SplitVolume(i, volume)
+		// bootc/ostree: remap guest targets into /var/mnt/... (writable).
+		target = machine.NormalizeBootcMountTarget(target)
 		switch volumeType {
 		case vmconfigs.VirtIOFS:
 			virtioMount := machine.NewVirtIoFsMount(source, target, readOnly)

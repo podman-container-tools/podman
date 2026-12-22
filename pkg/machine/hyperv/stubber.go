@@ -160,9 +160,8 @@ func (h HyperVStubber) CreateVM(_ define.CreateVMOpts, mc *vmconfigs.MachineConf
 		return err
 	}
 
-	builder.WithUnit(ignition.Unit{
+	builder.WithUnitWantedBy("multi-user.target", ignition.Unit{
 		Contents: new(netUnitFile),
-		Enabled:  new(true),
 		Name:     "vsock-network.service",
 	})
 
@@ -891,6 +890,9 @@ func createNetworkUnit(netPort uint64) (string, error) {
 	netUnit := parser.NewUnitFile()
 	netUnit.Add("Unit", "Description", "vsock_network")
 	netUnit.Add("Unit", "After", "NetworkManager.service")
+	// Wait for guest vsock (udev alias; needs hv_sock) before gvforwarder.
+	netUnit.Add("Unit", "After", "dev-virtio\\x2dports-vsock.device")
+	netUnit.Add("Unit", "Requires", "dev-virtio\\x2dports-vsock.device")
 	netUnit.Add("Service", "ExecStart", fmt.Sprintf("/usr/libexec/podman/gvforwarder -preexisting -iface vsock0 -url vsock://2:%d/connect", netPort))
 	netUnit.Add("Service", "ExecStartPost", "/usr/bin/nmcli c up vsock0")
 	netUnit.Add("Install", "WantedBy", "multi-user.target")

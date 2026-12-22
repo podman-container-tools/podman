@@ -57,12 +57,12 @@ func (a *AppleHVStubber) CreateVM(opts define.CreateVMOpts, mc *vmconfigs.Machin
 		virtiofsMounts = append(virtiofsMounts, machine.MountToVirtIOFs(mnt))
 	}
 
-	// Populate the ignition file with virtiofs stuff
-	virtIOIgnitionMounts, err := machine.GenerateSystemDFilesForVirtiofsMounts(virtiofsMounts)
+	virtIOIgnitionMounts, virtIODirs, err := machine.GenerateSystemDFilesForVirtiofsMounts(virtiofsMounts)
 	if err != nil {
 		return err
 	}
-	ignBuilder.WithUnit(virtIOIgnitionMounts...)
+	ignBuilder.WithDirectory(virtIODirs...)
+	ignBuilder.WithUnitWantedBy("local-fs.target", virtIOIgnitionMounts...)
 
 	cfg, err := config.Default()
 	if err != nil {
