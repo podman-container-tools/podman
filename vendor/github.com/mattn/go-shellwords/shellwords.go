@@ -4,7 +4,7 @@ import (
 	"errors"
 	"os"
 	"strings"
-	"unicode"
+	"unicode/utf8"
 )
 
 var (
@@ -23,29 +23,68 @@ func isSpace(r rune) bool {
 	return false
 }
 
+// isEnvNameRune reports whether r can be part of a variable name. As in a
+// shell, a name is made of ASCII letters, digits and '_' only, so $FOOé is
+// $FOO followed by "é".
 func isEnvNameRune(r rune) bool {
-	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'
+	return ('a' <= r && r <= 'z') || ('A' <= r && r <= 'Z') || ('0' <= r && r <= '9') || r == '_'
+}
+
+func isDigit(r rune) bool {
+	return '0' <= r && r <= '9'
 }
 
 // parseEnvName parses the variable reference that follows a '$' at the start
-// of s, either NAME or {NAME}. It returns the name and the number of bytes
-// consumed, or ok == false if s does not start with a reference.
+// of s, either NAME or {NAME}. A line continuation (backslash-newline) can
+// appear anywhere in it and is skipped, as in a shell. It returns the name and
+// the number of bytes of s consumed, or ok == false if s does not start with a
+// reference.
 func parseEnvName(s string) (name string, n int, ok bool) {
-	if strings.HasPrefix(s, "{") {
-		end := strings.IndexFunc(s[1:], func(r rune) bool { return !isEnvNameRune(r) })
-		if end < 0 || s[1+end] != '}' {
+	// next returns the offset of the first byte at or after i that is not
+	// part of a line continuation.
+	next := func(i int) int {
+		for strings.HasPrefix(s[i:], "\\\n") {
+			i += 2
+		}
+		return i
+	}
+	braced := strings.HasPrefix(s[next(0):], "{")
+	if braced {
+		n = next(0) + 1
+	}
+	// The name is s[start:end] without its continuations. Only name runes
+	// and skipped continuations lie in between, so removing every
+	// backslash-newline is exact, and the common case allocates nothing.
+	start := next(n)
+	end := start
+	for {
+		i := next(n)
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if size == 0 || !isEnvNameRune(r) {
+			break
+		}
+		n = i + size
+		end = n
+		// A name can't start with a digit: $1abc is $1 followed by abc.
+		if !braced && i == start && isDigit(r) {
+			break
+		}
+	}
+	name = strings.ReplaceAll(s[start:end], "\\\n", "")
+	if braced {
+		n = next(n)
+		// An empty name, as in ${}, is not a reference, and neither is
+		// one like ${1abc}. ${10} is.
+		if end == start || n >= len(s) || s[n] != '}' ||
+			(isDigit(rune(name[0])) && strings.TrimLeft(name, "0123456789") != "") {
 			return "", 0, false
 		}
-		return s[1 : 1+end], end + 2, true
+		return name, n + 1, true
 	}
-	end := strings.IndexFunc(s, func(r rune) bool { return !isEnvNameRune(r) })
-	if end < 0 {
-		end = len(s)
-	}
-	if end == 0 {
+	if end == start {
 		return "", 0, false
 	}
-	return s[:end], end, true
+	return name, n, true
 }
 
 type Parser struct {
@@ -109,12 +148,18 @@ func (p *Parser) Parse(line string) ([]string, error) {
 // parse splits line into words. If withQuotedAt is true, it also reports
 // for each word the byte offset of its first character that came from
 // quoting, escaping or an expansion, or -1 if the whole word is plain text.
+// Words after assignment position ends are marked with 0 as well.
 func (p *Parser) parse(line string, withQuotedAt bool) ([]string, []int, error) {
 	args := make([]string, 0, 1+len(line)/8)
 	var quotedAts []int
 	buf := make([]byte, 0, len(line))
 	var escaped, doubleQuoted, singleQuoted, backQuote, dollarQuote, comment bool
 	var backtick []byte
+	// Number of '(' inside the open $(...) that are not closed yet.
+	dollarDepth := 0
+	// Whether the open $(...) is inside a single or double quoted string
+	// of its own, where '(' and ')' do not count.
+	var dollarSingle, dollarDouble bool
 
 	pos := -1
 	got := argNo
@@ -138,6 +183,9 @@ func (p *Parser) parse(line string, withQuotedAt bool) ([]string, []int, error) 
 	afterDollar := false
 	// Byte offset in line up to which characters were already consumed.
 	skip := 0
+	// Number of line continuation characters dropped inside the pending
+	// token, so a redirect prefix can still point at its source offset.
+	continued := 0
 
 	getenv := p.Getenv
 	if getenv == nil {
@@ -145,13 +193,14 @@ func (p *Parser) parse(line string, withQuotedAt bool) ([]string, []int, error) 
 	}
 
 	flush := func() {
+		// A command word ends assignment position even if expansion removes it.
+		if assignPos && (got != argNo || substituted) && !isAssignment(string(buf), quotedAt) {
+			assignPos = false
+		}
 		if got == argQuoted || (got != argNo && len(buf) > 0) {
 			args = append(args, string(buf))
 			if withQuotedAt {
 				quotedAts = append(quotedAts, quotedAt)
-				if assignPos && !isAssignment(string(buf), quotedAt) {
-					assignPos = false
-				}
 			}
 		}
 		buf = buf[:0]
@@ -159,6 +208,10 @@ func (p *Parser) parse(line string, withQuotedAt bool) ([]string, []int, error) 
 		tokenQuoted = false
 		substituted = false
 		quotedAt = -1
+		continued = 0
+		if withQuotedAt && !assignPos {
+			quotedAt = 0
+		}
 	}
 
 	i := -1
@@ -187,6 +240,15 @@ loop:
 
 		if escaped {
 			escaped = false
+			// A backslash-newline is a line continuation: both characters
+			// are removed, as if they were never there.
+			if r == '\n' && !backQuote && !dollarQuote {
+				if len(buf) > 0 {
+					continued += 2
+				}
+				afterDollar = prevDollar
+				continue
+			}
 			tokenQuoted = true
 			markQuoted()
 			if backQuote || dollarQuote {
@@ -215,8 +277,14 @@ loop:
 		if r == '\\' {
 			if singleQuoted {
 				buf = append(buf, '\\')
+			} else if dollarSingle {
+				buf = append(buf, '\\')
+				backtick = append(backtick, '\\')
 			} else {
 				escaped = true
+				// Keep a '$' before a line continuation, so that
+				// "$\<newline>(" still opens a substitution.
+				afterDollar = prevDollar
 			}
 			continue
 		}
@@ -268,6 +336,16 @@ loop:
 
 		case ')':
 			if !singleQuoted && !doubleQuoted && !backQuote {
+				// A quoted ')' does not end the substitution: $(echo ")").
+				if dollarSingle || dollarDouble {
+					break
+				}
+				// This closes a nested group, as in $(dirname $(pwd)),
+				// not the substitution itself.
+				if dollarQuote && dollarDepth > 0 {
+					dollarDepth--
+					break
+				}
 				if p.ParseBacktick {
 					// Security fix:
 					// A bare ')' must never open dollarQuote state.
@@ -313,7 +391,15 @@ loop:
 
 		case '(':
 			if !singleQuoted && !doubleQuoted && !backQuote {
-				if !dollarQuote && prevDollar {
+				if dollarQuote {
+					// A nested $( or ( is part of the command, so the
+					// substitution ends only at the matching ')'.
+					if !dollarSingle && !dollarDouble {
+						dollarDepth++
+					}
+					break
+				}
+				if prevDollar {
 					dollarQuote = true
 					if p.ParseBacktick && quotedAt < 0 {
 						quotedAt = len(buf) - 1
@@ -326,6 +412,9 @@ loop:
 			}
 
 		case '"':
+			if dollarQuote && !dollarSingle {
+				dollarDouble = !dollarDouble
+			}
 			if !singleQuoted && !dollarQuote && !backQuote {
 				if doubleQuoted {
 					got = argQuoted
@@ -337,6 +426,9 @@ loop:
 			}
 
 		case '\'':
+			if dollarQuote && !dollarDouble {
+				dollarSingle = !dollarSingle
+			}
 			if !doubleQuoted && !dollarQuote && !backQuote {
 				if singleQuoted {
 					got = argQuoted
@@ -362,7 +454,7 @@ loop:
 						}
 					}
 					if isDigits {
-						i -= len(buf)
+						i -= len(buf) + continued
 						got = argNo
 					}
 				}
@@ -388,8 +480,9 @@ loop:
 				} else {
 					// Split the value into fields, but never interpret its
 					// contents as shell syntax.
-					for _, c := range value {
-						if isSpace(c) && !p.isExcluded(c) {
+					for i := 0; i < len(value); i++ {
+						c := value[i]
+						if isSpace(rune(c)) && !p.isExcluded(rune(c)) {
 							flush()
 							// The rest of the token still comes from a word
 							// with an expansion before it, so it can never
@@ -398,7 +491,7 @@ loop:
 							continue
 						}
 						markQuoted()
-						buf = append(buf, string(c)...)
+						buf = append(buf, c)
 						if got == argNo {
 							got = argSingle
 						}
