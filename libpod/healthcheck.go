@@ -34,7 +34,7 @@ func (r *Runtime) HealthCheck(ctx context.Context, name string) (define.HealthCh
 	}
 
 	isStartupHC := false
-	if container.config.StartupHealthCheckConfig != nil {
+	if container.hasStartupHealthCheckCommand() {
 		passed, err := container.StartupHCPassed()
 		if err != nil {
 			return define.HealthCheckInternalError, err
@@ -301,7 +301,7 @@ func (c *Container) recreateHealthCheckTimer(ctx context.Context, isStartup bool
 	// Create the new, standard healthcheck timer first.
 	interval := c.HealthCheckConfig().Interval.String()
 	if isStartup {
-		interval = c.config.StartupHealthCheckConfig.StartInterval.String()
+		interval = c.config.StartupHealthCheckConfig.Interval.String()
 	}
 
 	if err := c.createTimer(interval, isStartup); err != nil {

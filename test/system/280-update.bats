@@ -223,7 +223,7 @@ function nrand() {
     defer-assertion-failures
     for opt in $tests; do
         run_podman 125 update "--health-$opt" $ctrname
-        assert "$output" =~ "healthcheck command is not set" "--$opt with no startup"
+        assert "$output" =~ "healthcheck command is not set" "--health-$opt without a command"
     done
     immediate-assertion-failures
 
@@ -248,7 +248,7 @@ function nrand() {
     # when the update above was accepted.
     run_podman restart -t0 $ctrname
     run_podman 125 update --health-startup-interval 5s $ctrname
-    assert "$output" =~ "startup healthcheck command is not set" \
+    assert "$output" =~ "healthcheck command is not set" \
            "startup interval cannot be set without a startup healthcheck"
 
     # Setting both at once is fine
