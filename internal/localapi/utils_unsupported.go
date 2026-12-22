@@ -7,6 +7,7 @@ import (
 
 	"github.com/sirupsen/logrus"
 	"go.podman.io/podman/v6/pkg/domain/entities"
+	"go.podman.io/podman/v6/pkg/specgen"
 )
 
 func CheckPathOnRunningMachine(ctx context.Context, path string) (*LocalAPIMap, bool) {
@@ -32,4 +33,8 @@ func IsWSLProvider(ctx context.Context) (bool, error) {
 func ValidatePathForLocalAPI(path string) error {
 	logrus.Debug("ValidatePathForLocalAPI is not supported")
 	return nil
+}
+
+func TranslateSpecgenHostPathsForMachine(_ context.Context, _ *specgen.SpecGenerator) {
+	logrus.Debug("TranslateSpecgenHostPathsForMachine is not supported")
 }
