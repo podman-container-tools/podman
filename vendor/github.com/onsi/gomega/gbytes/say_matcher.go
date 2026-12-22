@@ -59,11 +59,10 @@ func (m *sayMatcher) buffer(actual any) (*Buffer, bool) {
 		buffer = x
 	case BufferProvider:
 		buffer = x.Buffer()
-	default:
-		return nil, false
 	}
 
-	return buffer, true
+	// a typed nil matches `case *Buffer`, so nil is checked after the switch
+	return buffer, buffer != nil
 }
 
 func (m *sayMatcher) Match(actual any) (success bool, err error) {
@@ -95,12 +94,9 @@ func (m *sayMatcher) NegatedFailureMessage(actual any) (message string) {
 }
 
 func (m *sayMatcher) MatchMayChangeInTheFuture(actual any) bool {
-	switch x := actual.(type) {
-	case *Buffer:
-		return !x.Closed()
-	case BufferProvider:
-		return !x.Buffer().Closed()
-	default:
+	buffer, ok := m.buffer(actual)
+	if !ok {
 		return true
 	}
+	return !buffer.Closed()
 }

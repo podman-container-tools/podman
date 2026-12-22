@@ -45,7 +45,8 @@ type Exiter interface {
 
 func (m *exitMatcher) Match(actual any) (success bool, err error) {
 	exiter, ok := actual.(Exiter)
-	if !ok {
+	session, isSession := actual.(*Session)
+	if !ok || (isSession && session == nil) {
 		return false, fmt.Errorf("Exit must be passed a gexec.Exiter (Missing method ExitCode() int) Got:\n%s", format.Object(actual, 1))
 	}
 
@@ -81,7 +82,7 @@ func (m *exitMatcher) NegatedFailureMessage(actual any) (message string) {
 
 func (m *exitMatcher) MatchMayChangeInTheFuture(actual any) bool {
 	session, ok := actual.(*Session)
-	if ok {
+	if ok && session != nil {
 		return session.ExitCode() == -1
 	}
 	return true

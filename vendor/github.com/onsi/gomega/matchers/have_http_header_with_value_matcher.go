@@ -70,12 +70,18 @@ func (matcher *HaveHTTPHeaderWithValueMatcher) getSubMatcher() (types.GomegaMatc
 }
 
 func (matcher *HaveHTTPHeaderWithValueMatcher) extractHeader(actual any) (string, error) {
+	var resp *http.Response
 	switch r := actual.(type) {
 	case *http.Response:
-		return r.Header.Get(matcher.Header), nil
+		resp = r
 	case *httptest.ResponseRecorder:
-		return r.Result().Header.Get(matcher.Header), nil
-	default:
+		if r != nil {
+			resp = r.Result()
+		}
+	}
+	if resp == nil {
 		return "", fmt.Errorf("HaveHTTPHeaderWithValue matcher expects *http.Response or *httptest.ResponseRecorder. Got:\n%s", format.Object(actual, 1))
 	}
+
+	return resp.Header.Get(matcher.Header), nil
 }
