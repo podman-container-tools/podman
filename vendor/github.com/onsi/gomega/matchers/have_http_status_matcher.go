@@ -21,8 +21,11 @@ func (matcher *HaveHTTPStatusMatcher) Match(actual any) (success bool, err error
 	case *http.Response:
 		resp = a
 	case *httptest.ResponseRecorder:
-		resp = a.Result()
-	default:
+		if a != nil {
+			resp = a.Result()
+		}
+	}
+	if resp == nil {
 		return false, fmt.Errorf("HaveHTTPStatus matcher expects *http.Response or *httptest.ResponseRecorder. Got:\n%s", format.Object(actual, 1))
 	}
 
@@ -70,8 +73,11 @@ func formatHttpResponse(input any) string {
 	case *http.Response:
 		resp = r
 	case *httptest.ResponseRecorder:
-		resp = r.Result()
-	default:
+		if r != nil {
+			resp = r.Result()
+		}
+	}
+	if resp == nil {
 		return "cannot format invalid HTTP response"
 	}
 

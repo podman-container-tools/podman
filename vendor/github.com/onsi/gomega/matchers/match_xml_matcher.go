@@ -51,11 +51,11 @@ func (matcher *MatchXMLMatcher) formattedPrint(actual any) (actualString, expect
 	var ok bool
 	actualString, ok = toString(actual)
 	if !ok {
-		return "", "", fmt.Errorf("MatchXMLMatcher matcher requires a string, stringer, or []byte.  Got actual:\n%s", format.Object(actual, 1))
+		return "", "", fmt.Errorf("MatchXMLMatcher matcher requires a string, []byte, fmt.Stringer or json.RawMessage.  Got actual:\n%s", format.Object(actual, 1))
 	}
 	expectedString, ok = toString(matcher.XMLToMatch)
 	if !ok {
-		return "", "", fmt.Errorf("MatchXMLMatcher matcher requires a string, stringer, or []byte.  Got expected:\n%s", format.Object(matcher.XMLToMatch, 1))
+		return "", "", fmt.Errorf("MatchXMLMatcher matcher requires a string, []byte, fmt.Stringer or json.RawMessage.  Got expected:\n%s", format.Object(matcher.XMLToMatch, 1))
 	}
 	return actualString, expectedString, nil
 }

@@ -135,11 +135,11 @@ func (matcher *MatchJSONMatcher) NegatedFailureMessage(actual any) (message stri
 func (matcher *MatchJSONMatcher) prettyPrint(actual any) (actualFormatted, expectedFormatted string, err error) {
 	actualString, ok := toString(actual)
 	if !ok {
-		return "", "", fmt.Errorf("MatchJSONMatcher matcher requires a string, stringer, or []byte.  Got actual:\n%s", format.Object(actual, 1))
+		return "", "", fmt.Errorf("MatchJSONMatcher matcher requires a string, []byte, fmt.Stringer or json.RawMessage.  Got actual:\n%s", format.Object(actual, 1))
 	}
 	expectedString, ok := toString(matcher.JSONToMatch)
 	if !ok {
-		return "", "", fmt.Errorf("MatchJSONMatcher matcher requires a string, stringer, or []byte.  Got expected:\n%s", format.Object(matcher.JSONToMatch, 1))
+		return "", "", fmt.Errorf("MatchJSONMatcher matcher requires a string, []byte, fmt.Stringer or json.RawMessage.  Got expected:\n%s", format.Object(matcher.JSONToMatch, 1))
 	}
 
 	abuf := new(bytes.Buffer)

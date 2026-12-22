@@ -164,6 +164,26 @@ func MatchErrorStrictly(expected error) types.GomegaMatcher {
 	}
 }
 
+// BeAssignableToError succeeds if actual is a non-nil error that is, or wraps, an error assignable to the
+// type target points to, according to errors.As(actual, target).  It sees through fmt.Errorf("%w") wrapping
+// and errors.Join.
+//
+// target must be a non-nil pointer to an interface type or to a type that implements error, exactly as
+// errors.As requires.  Any other target is an error rather than a panic.
+//
+// On success the matching error is assigned to *target, so it can be inspected afterwards:
+//
+//	var notFound *NotFoundErr
+//	Expect(err).To(BeAssignableToError(&notFound))
+//	Expect(notFound.Name).To(Equal("config.yaml"))
+//
+// It is an error for actual to be nil or an object that does not implement the error interface.
+func BeAssignableToError(target any) types.GomegaMatcher {
+	return &matchers.BeAssignableToErrorMatcher{
+		Target: target,
+	}
+}
+
 // BeClosed succeeds if actual is a closed channel.
 // It is an error to pass a non-channel to BeClosed, it is also an error to pass nil
 //
@@ -248,7 +268,7 @@ func BeSent(arg any) types.GomegaMatcher {
 	}
 }
 
-// MatchRegexp succeeds if actual is a string or stringer that matches the
+// MatchRegexp succeeds if actual is a string, []byte, fmt.Stringer or json.RawMessage that matches the
 // passed-in regexp.  Optional arguments can be provided to construct a regexp
 // via fmt.Sprintf().
 func MatchRegexp(regexp string, args ...any) types.GomegaMatcher {
@@ -258,7 +278,7 @@ func MatchRegexp(regexp string, args ...any) types.GomegaMatcher {
 	}
 }
 
-// ContainSubstring succeeds if actual is a string or stringer that contains the
+// ContainSubstring succeeds if actual is a string, []byte, fmt.Stringer or json.RawMessage that contains the
 // passed-in substring.  Optional arguments can be provided to construct the substring
 // via fmt.Sprintf().
 func ContainSubstring(substr string, args ...any) types.GomegaMatcher {
@@ -268,7 +288,7 @@ func ContainSubstring(substr string, args ...any) types.GomegaMatcher {
 	}
 }
 
-// HavePrefix succeeds if actual is a string or stringer that contains the
+// HavePrefix succeeds if actual is a string, []byte, fmt.Stringer or json.RawMessage that contains the
 // passed-in string as a prefix.  Optional arguments can be provided to construct
 // via fmt.Sprintf().
 func HavePrefix(prefix string, args ...any) types.GomegaMatcher {
@@ -278,7 +298,7 @@ func HavePrefix(prefix string, args ...any) types.GomegaMatcher {
 	}
 }
 
-// HaveSuffix succeeds if actual is a string or stringer that contains the
+// HaveSuffix succeeds if actual is a string, []byte, fmt.Stringer or json.RawMessage that contains the
 // passed-in string as a suffix.  Optional arguments can be provided to construct
 // via fmt.Sprintf().
 func HaveSuffix(suffix string, args ...any) types.GomegaMatcher {
@@ -288,7 +308,7 @@ func HaveSuffix(suffix string, args ...any) types.GomegaMatcher {
 	}
 }
 
-// MatchJSON succeeds if actual is a string or stringer of JSON that matches
+// MatchJSON succeeds if actual is a string, []byte, fmt.Stringer or json.RawMessage of JSON that matches
 // the expected JSON.  The JSONs are decoded and the resulting objects are compared via
 // reflect.DeepEqual so things like key-ordering and whitespace shouldn't matter.
 // Numbers are compared as float64s, except for integers too large to be represented
@@ -299,7 +319,7 @@ func MatchJSON(json any) types.GomegaMatcher {
 	}
 }
 
-// MatchXML succeeds if actual is a string or stringer of XML that matches
+// MatchXML succeeds if actual is a string, []byte, fmt.Stringer or json.RawMessage of XML that matches
 // the expected XML.  The XMLs are decoded and the resulting objects are compared via
 // reflect.DeepEqual so things like whitespaces shouldn't matter.
 // Namespace prefixes are ignored: element and attribute names are compared by
@@ -310,7 +330,7 @@ func MatchXML(xml any) types.GomegaMatcher {
 	}
 }
 
-// MatchYAML succeeds if actual is a string or stringer of YAML that matches
+// MatchYAML succeeds if actual is a string, []byte, fmt.Stringer or json.RawMessage of YAML that matches
 // the expected YAML.  The YAML's are decoded and the resulting objects are compared via
 // reflect.DeepEqual so things like key-ordering and whitespace shouldn't matter.
 // Multi-document YAML streams are compared document by document; empty documents
