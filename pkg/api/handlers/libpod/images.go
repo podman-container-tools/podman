@@ -155,7 +155,7 @@ func PruneImages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	libpodFilters := []string{}
+	var libpodFilters []string
 	if _, found := r.URL.Query()["filters"]; found {
 		dangling := (*filterMap)["all"]
 		if len(dangling) > 0 {
@@ -167,11 +167,7 @@ func PruneImages(w http.ResponseWriter, r *http.Request) {
 		}
 		// dangling is special and not implemented in the libpod side of things
 		delete(*filterMap, "dangling")
-		for k, values := range *filterMap {
-			for _, value := range values {
-				libpodFilters = append(libpodFilters, k+"="+value)
-			}
-		}
+		libpodFilters = domainUtils.ToLibpodFilters(*filterMap)
 	}
 
 	imageEngine := abi.ImageEngine{Libpod: runtime}

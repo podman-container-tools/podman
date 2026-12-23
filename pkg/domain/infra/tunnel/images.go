@@ -38,15 +38,7 @@ func (ir *ImageEngine) Remove(_ context.Context, imagesArg []string, opts entiti
 }
 
 func (ir *ImageEngine) List(_ context.Context, opts entities.ImageListOptions) ([]*entities.ImageSummary, error) {
-	filters := make(map[string][]string, len(opts.Filter))
-	for _, filter := range opts.Filter {
-		f := strings.SplitN(filter, "=", 2)
-		if len(f) > 1 {
-			filters[f[0]] = append(filters[f[0]], f[1])
-		} else {
-			filters[f[0]] = append(filters[f[0]], "")
-		}
-	}
+	filters := utils.ToURLValues(opts.Filter)
 	options := new(images.ListOptions).WithAll(opts.All).WithFilters(filters)
 	psImages, err := images.List(ir.ClientCtx, options)
 	if err != nil {
@@ -100,15 +92,7 @@ func (ir *ImageEngine) History(_ context.Context, nameOrID string, _ entities.Im
 }
 
 func (ir *ImageEngine) Prune(_ context.Context, opts entities.ImagePruneOptions) ([]*reports.PruneReport, error) {
-	filters := make(map[string][]string, len(opts.Filter))
-	for _, filter := range opts.Filter {
-		f := strings.SplitN(filter, "=", 2)
-		if len(f) > 1 {
-			filters[f[0]] = append(filters[f[0]], f[1])
-		} else {
-			filters[f[0]] = append(filters[f[0]], "")
-		}
-	}
+	filters := utils.ToURLValues(opts.Filter)
 	options := new(images.PruneOptions).WithAll(opts.All).WithFilters(filters).WithExternal(opts.External).WithBuildCache(opts.BuildCache)
 	if opts.ReservedSpace != 0 {
 		options.WithReservedSpace(opts.ReservedSpace)

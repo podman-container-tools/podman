@@ -16,6 +16,7 @@ import (
 	"go.podman.io/podman/v6/libpod/define"
 	"go.podman.io/podman/v6/pkg/domain/entities"
 	"go.podman.io/podman/v6/pkg/domain/entities/reports"
+	domainUtils "go.podman.io/podman/v6/pkg/domain/utils"
 	"go.podman.io/podman/v6/pkg/emulation"
 	"go.podman.io/podman/v6/pkg/util"
 	"go.podman.io/storage"
@@ -80,12 +81,7 @@ func (ic *ContainerEngine) SystemPrune(ctx context.Context, options entities.Sys
 		return systemPruneReport, nil
 	}
 
-	filters := []string{}
-	for k, values := range options.Filters {
-		for _, value := range values {
-			filters = append(filters, k+"="+value)
-		}
-	}
+	imageFilters := domainUtils.ToLibpodFilters(options.Filters)
 	reclaimedSpace := uint64(0)
 
 	// Prune Build Containers
@@ -129,7 +125,7 @@ func (ic *ContainerEngine) SystemPrune(ctx context.Context, options entities.Sys
 		// Remove all unused images.
 		imagePruneOptions := entities.ImagePruneOptions{
 			All:    options.All,
-			Filter: filters,
+			Filter: imageFilters,
 		}
 
 		imageEngine := ImageEngine{Libpod: ic.Libpod}
