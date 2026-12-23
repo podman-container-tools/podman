@@ -518,6 +518,21 @@ RUN > file2
 		Expect(result.OutputToStringArray()).To(HaveLen(1))
 	})
 
+	It("podman image prune --filter honors repeated labels", func() {
+		onlyA := podmanTest.BuildImage("FROM scratch\nLABEL a=1\n", "", "false")
+		onlyB := podmanTest.BuildImage("FROM scratch\nLABEL b=1\n", "", "false")
+		both := podmanTest.BuildImage("FROM scratch\nLABEL a=1 b=1\n", "", "false")
+
+		result := podmanTest.PodmanExitCleanly("image", "prune", "--force", "--filter", "label=a", "--filter", "label=b")
+		Expect(result.OutputToStringArray()).To(ConsistOf(both))
+
+		neither := podmanTest.BuildImage("FROM scratch\nLABEL c=1\n", "", "false")
+		result = podmanTest.PodmanExitCleanly("image", "prune", "--force", "--filter", "label!=a", "--filter", "label!=b")
+		Expect(result.OutputToStringArray()).To(ConsistOf(neither))
+		podmanTest.PodmanExitCleanly("image", "exists", onlyA)
+		podmanTest.PodmanExitCleanly("image", "exists", onlyB)
+	})
+
 	It("podman builder prune", func() {
 		dockerfile := `FROM quay.io/libpod/alpine:latest
 RUN > file
