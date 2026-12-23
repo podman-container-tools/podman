@@ -42,18 +42,19 @@ var (
 	tablesOnce     sync.Once
 
 	// strictWidthLUT is mostly built lazily on the first width lookup so
-	// that importing the package costs neither the build time nor the 2 MB
-	// of resident memory; see issue #104. Only the entries below
-	// strictWidthLUTLimit are valid: init fills the first 0x300 entries of
-	// both planes, and the lazy build fills the rest — never rewriting the
-	// low region, so readers of it cannot race with the build. The limit
-	// is loaded with acquire semantics, which makes the non-atomic reads
-	// of the high region safe once it reports 0x110000. Keeping the whole
-	// check down to one compare-and-branch matters: RuneWidth is only a
-	// dozen instructions long.
-	strictWidthLUT      [2][0x110000]byte
-	strictWidthLUTLimit atomic.Int32
-	strictWidthLUTOnce  sync.Once
+	// that importing the package costs neither the build time nor the
+	// resident memory; see issue #104. It has a plane for each value of
+	// EastAsianWidth, of 1.1 MB each, and a plane is built only on the
+	// first lookup of a condition that reads it: a program measures text
+	// in one locale, and would otherwise hold a plane it never reads. Only
+	// the entries of a plane below its limit are valid: init fills the
+	// first 0x300 entries of both planes, and the lazy build fills the
+	// rest — never rewriting the low region, so readers of it cannot race
+	// with the build. The limit is loaded with acquire semantics, which
+	// makes the non-atomic reads of the high region safe once it reports
+	// 0x110000. Keeping the whole check down to one compare-and-branch
+	// matters: RuneWidth is only a dozen instructions long.
+	strictWidthLUT [2]strictLUT
 
 	// joinerBits is the joiner table as a bitmap over
 	// [joinerBase, 0x10000), the range where the per-rune test has to be
@@ -65,6 +66,16 @@ var (
 	joinerBits [(0x10000 - joinerBase) / 8]byte
 )
 
+// strictLUT is a plane of strictWidthLUT: the widths of every rune for one
+// value of EastAsianWidth, of which those below limit are valid. The limit
+// and the widths are side by side so that RuneWidth finds both from one
+// address.
+type strictLUT struct {
+	limit atomic.Int32
+	width [0x110000]byte
+	once  sync.Once
+}
+
 // joinerBase is the lowest rune in the joiner table. CR is the only rune
 // below it that can form a multi-rune cluster, by pairing with LF.
 const joinerBase = 0x300
@@ -72,7 +83,8 @@ const joinerBase = 0x300
 func init() {
 	initStrictWidthLUTLow()
 	fillJoinerBits()
-	strictWidthLUTLimit.Store(0x300)
+	strictWidthLUT[0].limit.Store(0x300)
+	strictWidthLUT[1].limit.Store(0x300)
 	handleEnv()
 }
 
@@ -86,10 +98,10 @@ func initStrictWidthLUTLow() {
 		if r < 0x20 || (r >= 0x7F && r <= 0x9F) || r == 0xAD { // nonprint
 			w = 0
 		}
-		strictWidthLUT[0][i] = w
+		strictWidthLUT[0].width[i] = w
 	}
 
-	ea := strictWidthLUT[1][:0x300]
+	ea := strictWidthLUT[1].width[:0x300]
 	fillBytes(ea, 1)
 	paint := func(t table, w byte) {
 		for _, iv := range t {
@@ -288,7 +300,7 @@ func runeWidthNoLUT(r rune, eastAsian, strictEmojiNeutral bool) int {
 	}
 
 	if r < 0x300 {
-		return int(strictWidthLUT[1][r])
+		return int(strictWidthLUT[1].width[r])
 	}
 	if w, ok := inWidthTable(r, eastAsianWidth); ok {
 		return w
@@ -312,14 +324,23 @@ func fillBytes(b []byte, v byte) {
 	}
 }
 
-// buildStrictWidthLUT builds the strict-width lookup table above 0x300
-// exactly once. It paints whole intervals instead of computing every rune
-// through the binary searches in runeWidthNoLUT. It must not write below
-// 0x300: that region was filled by init and may be read concurrently. The
-// result must stay identical to runeWidthNoLUT(r, eastAsian, true), which
-// TestStrictWidthLUT verifies.
-func buildStrictWidthLUT() {
-	strictWidthLUTOnce.Do(func() {
+// lutPlane is the plane of strictWidthLUT for eastAsian.
+func lutPlane(eastAsian bool) int {
+	if eastAsian {
+		return 1
+	}
+	return 0
+}
+
+// buildStrictWidthLUT builds the plane of the strict-width lookup table
+// for eastAsian above 0x300, exactly once. It paints whole intervals
+// instead of computing every rune through the binary searches in
+// runeWidthNoLUT. It must not write below 0x300: that region was filled by
+// init and may be read concurrently. The result must stay identical to
+// runeWidthNoLUT(r, eastAsian, true), which TestStrictWidthLUT verifies.
+func buildStrictWidthLUT(eastAsian bool) {
+	plane := &strictWidthLUT[lutPlane(eastAsian)]
+	plane.once.Do(func() {
 		tablesOnce.Do(initTables)
 
 		// paintHigh fills lut with w over each interval, clipped to 0x300+.
@@ -333,25 +354,24 @@ func buildStrictWidthLUT() {
 			fillBytes(lut[first:last+1], w)
 		}
 
-		// EastAsianWidth=false, StrictEmojiNeutral=true
-		lut := strictWidthLUT[0][:]
+		lut := plane.width[:]
 		fillBytes(lut[0x300:], 1)
-		for _, iv := range doublewidth {
-			paintHigh(lut, iv.first, iv.last, 2)
-		}
-		// zerowidth is checked before doublewidth, so it wins on overlap.
-		for _, iv := range zerowidth {
-			paintHigh(lut, iv.first, iv.last, 0)
+		if eastAsian {
+			for _, iv := range eastAsianWidth {
+				paintHigh(lut, iv.first, iv.last, iv.width)
+			}
+		} else {
+			for _, iv := range doublewidth {
+				paintHigh(lut, iv.first, iv.last, 2)
+			}
+			// zerowidth is checked before doublewidth, so it wins on
+			// overlap.
+			for _, iv := range zerowidth {
+				paintHigh(lut, iv.first, iv.last, 0)
+			}
 		}
 
-		// EastAsianWidth=true, StrictEmojiNeutral=true
-		lut = strictWidthLUT[1][:]
-		fillBytes(lut[0x300:], 1)
-		for _, iv := range eastAsianWidth {
-			paintHigh(lut, iv.first, iv.last, iv.width)
-		}
-
-		strictWidthLUTLimit.Store(0x110000)
+		plane.limit.Store(0x110000)
 	})
 }
 
@@ -397,41 +417,50 @@ func NewCondition() *Condition {
 
 // RuneWidth returns the number of cells in r.
 // See http://www.unicode.org/reports/tr11/
+//
+// It measures r alone. StringWidth measures each grapheme cluster, so it can
+// differ from the sum of RuneWidth over the runes of a string. For example,
+// RuneWidth is 1 for U+2764 and 0 for U+FE0F, but StringWidth of the pair
+// U+2764 U+FE0F is 2.
 func (c *Condition) RuneWidth(r rune) int {
-	// This one compare doubles as the range check and the lazy-LUT check:
-	// out-of-range runes and runes above the built portion of
-	// strictWidthLUT both take the slow path. Once the LUT is fully built
-	// the limit is 0x110000 and only invalid runes go slow.
-	if uint32(r) >= uint32(strictWidthLUTLimit.Load()) {
-		return c.runeWidthSlow(r)
-	}
+	// combinedLut covers every valid rune, so it needs no plane of
+	// strictWidthLUT and its bounds check is also the range check.
 	if len(c.combinedLut) > 0 {
-		return int(c.combinedLut[r>>1]>>(uint(r&1)*4)) & 3
+		if i := uint32(r) >> 1; int(i) < len(c.combinedLut) {
+			return int(c.combinedLut[i]>>(uint(r&1)*4)) & 3
+		}
+		return 0
 	}
+	// The compare with the limit doubles as the range check and the
+	// lazy-LUT check: once a plane is fully built its limit is 0x110000 and
+	// only invalid runes go slow. The planes are read in separate branches
+	// so that each is at a constant address: selecting the plane first makes
+	// every lookup wait for the selection.
 	if c.StrictEmojiNeutral {
 		if c.EastAsianWidth {
-			return int(strictWidthLUT[1][r])
+			if uint32(r) < uint32(strictWidthLUT[1].limit.Load()) {
+				return int(strictWidthLUT[1].width[r])
+			}
+		} else if uint32(r) < uint32(strictWidthLUT[0].limit.Load()) {
+			return int(strictWidthLUT[0].width[r])
 		}
-		return int(strictWidthLUT[0][r])
+		return runeWidthSlow(r, c.EastAsianWidth)
 	}
-	return runeWidthNoLUT(r, c.EastAsianWidth, c.StrictEmojiNeutral)
+	if uint32(r) > 0x10FFFF {
+		return 0
+	}
+	return runeWidthNoLUT(r, c.EastAsianWidth, false)
 }
 
-func (c *Condition) runeWidthSlow(r rune) int {
+// runeWidthSlow handles the runes that are not in the built portion of the
+// plane of strictWidthLUT for eastAsian. Only a condition that reads the
+// plane gets here, so it is the one that builds it.
+func runeWidthSlow(r rune, eastAsian bool) int {
 	if r < 0 || r > 0x10FFFF {
 		return 0
 	}
-	buildStrictWidthLUT()
-	if len(c.combinedLut) > 0 {
-		return int(c.combinedLut[r>>1]>>(uint(r&1)*4)) & 3
-	}
-	if c.StrictEmojiNeutral {
-		if c.EastAsianWidth {
-			return int(strictWidthLUT[1][r])
-		}
-		return int(strictWidthLUT[0][r])
-	}
-	return runeWidthNoLUT(r, c.EastAsianWidth, c.StrictEmojiNeutral)
+	buildStrictWidthLUT(eastAsian)
+	return int(strictWidthLUT[lutPlane(eastAsian)].width[r])
 }
 
 // CreateLUT will create an in-memory lookup table of 557056 bytes for faster operation.
@@ -439,18 +468,16 @@ func (c *Condition) runeWidthSlow(r rune) int {
 // If options in c is changed, CreateLUT should be called again.
 func (c *Condition) CreateLUT() {
 	const max = 0x110000
-	lut := c.combinedLut
-	if len(c.combinedLut) != 0 {
-		if c.lutEastAsianWidth == c.EastAsianWidth && c.lutStrictEmojiNeutral == c.StrictEmojiNeutral {
-			// The table still matches the flags, so rebuilding it
-			// would produce the same bytes.
-			return
-		}
-		// Remove so we don't use it.
-		c.combinedLut = nil
-	} else {
-		lut = make([]byte, max/2)
+	if len(c.combinedLut) != 0 &&
+		c.lutEastAsianWidth == c.EastAsianWidth &&
+		c.lutStrictEmojiNeutral == c.StrictEmojiNeutral {
+		return
 	}
+
+	// A copy of c may still use the old table. Build a new one without
+	// consulting or overwriting the old entries.
+	c.combinedLut = nil
+	lut := make([]byte, max/2)
 	for i := range lut {
 		i32 := int32(i * 2)
 		x0 := c.RuneWidth(i32)
@@ -555,8 +582,21 @@ func endsShort(s string) bool {
 // as a Prepend rune, and a cluster with no such rune, like a letter with a
 // skin tone modifier after it, are shown rune by rune and summed.
 func (c *Condition) graphemeWidth(cluster string) int {
-	if r, size := utf8.DecodeRuneInString(cluster); size == len(cluster) {
+	r, size := utf8.DecodeRuneInString(cluster)
+	if size == len(cluster) {
 		return c.RuneWidth(r) // one rune, never over the cap
+	}
+	// An emoji presentation sequence, a rune followed by U+FE0F, and a
+	// keycap sequence, such as 1 U+FE0F U+20E3, are drawn as one emoji two
+	// cells wide, even when the rune alone is narrow, such as U+2764.
+	//
+	// A digit, # or * followed by U+FE0F and no U+20E3, such as 1 U+FE0F, is
+	// 2 cells too. This is on purpose: emoji-variation-sequences.txt lists
+	// these runes with an emoji form, as it lists U+2764. A terminal can
+	// still draw such a pair as a plain digit, one cell wide, because the
+	// keycap glyph needs the U+20E3.
+	if next, _ := utf8.DecodeRuneInString(cluster[size:]); next == 0xFE0F && inTable(r, emojiForm) {
+		return 2
 	}
 	width, glyph := 0, -1
 	for _, r := range cluster {
@@ -651,9 +691,46 @@ func (c *Condition) runeWidthSum(s string) (int, bool) {
 	return width, true
 }
 
+// fits reports whether StringWidth(s) <= w. A string longer than w bytes is
+// measured only until the width passes w: widths are never negative, so the
+// rest of s cannot bring it back.
+func (c *Condition) fits(s string, w int) bool {
+	if c == nil || len(s) <= w {
+		// A nil c keeps to what StringWidth does with it, and a string this
+		// short has little to gain from stopping early.
+		return c.StringWidth(s) <= w
+	}
+	// ASCII first, by the rule of the fast path of StringWidth.
+	width, i := 0, 0
+	for ; i < len(s) && s[i] < utf8.RuneSelf; i++ {
+		if b := s[i]; b >= 0x20 && b != 0x7F {
+			if width++; width > w {
+				return false
+			}
+		}
+	}
+	for _, r := range s[i:] {
+		if isJoiner(r) {
+			// Runes stop being clusters: measure s again by clusters.
+			width = 0
+			g := graphemes.FromString(clusterText(s))
+			for g.Next() && g.Start() < len(s) {
+				if width += c.graphemeWidth(g.Value()); width > w {
+					return false
+				}
+			}
+			return true
+		}
+		if width += c.RuneWidth(r); width > w {
+			return false
+		}
+	}
+	return width <= w
+}
+
 // Truncate return string truncated with w cells
 func (c *Condition) Truncate(s string, w int, tail string) string {
-	if c.StringWidth(s) <= w {
+	if c.fits(s, w) {
 		return s
 	}
 	w -= c.StringWidth(tail)
@@ -705,6 +782,9 @@ func endsCluster(s string, i int) bool {
 
 // TruncateLeft cuts w cells from the beginning of the `s`.
 func (c *Condition) TruncateLeft(s string, w int, prefix string) string {
+	if w == 0 {
+		return prefix + s
+	}
 	if c.StringWidth(s) <= w {
 		return prefix
 	}
@@ -765,13 +845,12 @@ func (c *Condition) truncateLeftRunes(s string, w int) (pos, pad int, ok bool) {
 
 // TruncatePrefix cuts the beginning of `s` so the result fits in w cells, with prefix prepended
 func (c *Condition) TruncatePrefix(s string, w int, prefix string) string {
-	if c.StringWidth(prefix) >= w {
-		return prefix
-	}
-
 	sw := c.StringWidth(s)
 	if sw <= w {
 		return s
+	}
+	if c.StringWidth(prefix) >= w {
+		return prefix
 	}
 	w -= c.StringWidth(prefix)
 	if pos, ok := c.truncatePrefixRunes(s, sw, w); ok {
@@ -829,7 +908,7 @@ func (c *Condition) wrapRunes(s string, w int) (string, bool) {
 			width = 0
 			continue
 		}
-		if width+cw > w {
+		if cw > 0 && width > 0 && width+cw > w {
 			out.WriteByte('\n')
 			width = 0
 		}
@@ -843,11 +922,14 @@ func (c *Condition) wrapRunes(s string, w int) (string, bool) {
 func (c *Condition) Wrap(s string, w int) string {
 	// ASCII fast path: no grapheme clustering needed for pure ASCII
 	if isASCII(s) {
+		if len(s) <= w {
+			return s
+		}
 		width := 0
 		var out strings.Builder
 		// max keeps the capacity hint from dividing by zero when w is 0;
-		// a non-positive width breaks before every cluster, as it always
-		// has.
+		// a non-positive width puts every visible cluster on a line of its
+		// own.
 		out.Grow(len(s) + len(s)/max(w, 1) + 1)
 		for i := 0; i < len(s); i++ {
 			b := s[i]
@@ -870,7 +952,7 @@ func (c *Condition) Wrap(s string, w int) string {
 			if b >= 0x20 && b != 0x7F {
 				cw = 1
 			}
-			if width+cw > w {
+			if cw > 0 && width > 0 && width+cw > w {
 				out.WriteByte('\n')
 				width = 0
 			}
@@ -879,6 +961,13 @@ func (c *Condition) Wrap(s string, w int) string {
 		}
 		return out.String()
 	}
+	// In valid UTF-8, ASCII takes at most one cell and a wider rune
+	// takes at least two bytes. An invalid byte, however, can decode
+	// to U+FFFD and take two cells in East Asian mode.
+	if len(s) <= w && c != nil && utf8.ValidString(s) {
+		return s
+	}
+
 	// Runes first, as in StringWidth. Reaching a rune that can join a
 	// cluster throws the wrapped text away and starts over on the
 	// segmenter, which is the uncommon case.
@@ -898,7 +987,7 @@ func (c *Condition) Wrap(s string, w int) string {
 			continue
 		}
 		cw := c.graphemeWidth(cluster)
-		if width+cw > w {
+		if cw > 0 && width > 0 && width+cw > w {
 			out.WriteByte('\n')
 			width = 0
 		}
@@ -911,9 +1000,8 @@ func (c *Condition) Wrap(s string, w int) string {
 // FillLeft return string filled in left by spaces in w cells
 func (c *Condition) FillLeft(s string, w int) string {
 	width := c.StringWidth(s)
-	count := w - width
-	if count > 0 {
-		return strings.Repeat(" ", count) + s
+	if w > width {
+		return strings.Repeat(" ", w-width) + s
 	}
 	return s
 }
@@ -921,15 +1009,19 @@ func (c *Condition) FillLeft(s string, w int) string {
 // FillRight return string filled in left by spaces in w cells
 func (c *Condition) FillRight(s string, w int) string {
 	width := c.StringWidth(s)
-	count := w - width
-	if count > 0 {
-		return s + strings.Repeat(" ", count)
+	if w > width {
+		return s + strings.Repeat(" ", w-width)
 	}
 	return s
 }
 
 // RuneWidth returns the number of cells in r.
 // See http://www.unicode.org/reports/tr11/
+//
+// It measures r alone. StringWidth measures each grapheme cluster, so it can
+// differ from the sum of RuneWidth over the runes of a string. For example,
+// RuneWidth is 1 for U+2764 and 0 for U+FE0F, but StringWidth of the pair
+// U+2764 U+FE0F is 2.
 func RuneWidth(r rune) int {
 	return DefaultCondition.RuneWidth(r)
 }
