@@ -45,10 +45,7 @@ func requestMachinePorts(expose bool, ports []types.PortMapping) error {
 		},
 	}
 	url := "http://" + machineGvproxyEndpoint + "/services/forwarder/"
-	if expose {
-		return exposePorts(context.Background(), client, url, machinePorts(ports))
-	}
-	return unexposePorts(context.Background(), client, url, machinePorts(ports))
+	return forwardPorts(context.Background(), client, url, expose, machinePorts(ports))
 }
 
 // machinePorts returns one entry per host port and protocol, gvproxy has no notion of port ranges.
@@ -58,7 +55,8 @@ func machinePorts(ports []types.PortMapping) []machineExpose {
 		for protocol := range strings.SplitSeq(port.Protocol, ",") {
 			for i := uint16(0); i < port.Range; i++ {
 				result = append(result, machineExpose{
-					Local:    net.JoinHostPort(port.HostIP, strconv.FormatInt(int64(port.HostPort+i), 10)),
+					Local: net.JoinHostPort(port.HostIP, strconv.FormatInt(int64(port.HostPort+i), 10)),
+					// only set the remote port, the ip will automatically be set by gvproxy
 					Remote:   ":" + strconv.FormatInt(int64(port.HostPort+i), 10),
 					Protocol: protocol,
 				})
@@ -68,28 +66,30 @@ func machinePorts(ports []types.PortMapping) []machineExpose {
 	return result
 }
 
-func exposePorts(ctx context.Context, client *http.Client, url string, ports []machineExpose) error {
+// forwardPorts exposes or unexposes the given ports.
+// Expose stops at the first error and frees the ports which were already exposed.
+// Unexpose tries all ports even if some of them fail, otherwise they stay blocked on the host.
+func forwardPorts(ctx context.Context, client *http.Client, url string, expose bool, ports []machineExpose) error {
+	action := "unexpose"
+	if expose {
+		action = "expose"
+	}
+	var errs []error
 	for i, port := range ports {
-		// only the remote port is set, the ip will automatically be set by gvproxy
-		if err := makeMachineRequest(ctx, client, url+"expose", port); err != nil {
-			// in case of an error make sure to unexpose the ports which were already exposed
-			if cerr := unexposePorts(ctx, client, url, ports[:i]); cerr != nil {
+		if !expose {
+			port.Remote = ""
+		}
+		err := makeMachineRequest(ctx, client, url+action, port)
+		if err == nil {
+			continue
+		}
+		if expose {
+			if cerr := forwardPorts(ctx, client, url, false, ports[:i]); cerr != nil {
 				logrus.Errorf("failed to free gvproxy machine ports: %v", cerr)
 			}
 			return err
 		}
-	}
-	return nil
-}
-
-// unexposePorts tries to free all ports even if some of them fail, otherwise they stay blocked on the host.
-func unexposePorts(ctx context.Context, client *http.Client, url string, ports []machineExpose) error {
-	var errs []error
-	for _, port := range ports {
-		port.Remote = ""
-		if err := makeMachineRequest(ctx, client, url+"unexpose", port); err != nil {
-			errs = append(errs, err)
-		}
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }

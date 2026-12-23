@@ -60,7 +60,7 @@ func TestExposePortsFreesPortsOnError(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			exposed := map[string]bool{}
 			url := fakeGvproxy(t, exposed, tt.busy)
-			err := exposePorts(t.Context(), http.DefaultClient, url, machinePorts(tt.ports))
+			err := forwardPorts(t.Context(), http.DefaultClient, url, true, machinePorts(tt.ports))
 			require.ErrorContains(t, err, "address already in use")
 			assert.Empty(t, exposed)
 		})
@@ -71,11 +71,11 @@ func TestUnexposePortsContinuesOnError(t *testing.T) {
 	exposed := map[string]bool{}
 	url := fakeGvproxy(t, exposed)
 	ports := machinePorts([]types.PortMapping{{HostIP: "127.0.0.1", HostPort: 8000, Range: 3, Protocol: "tcp"}})
-	require.NoError(t, exposePorts(t.Context(), http.DefaultClient, url, ports))
+	require.NoError(t, forwardPorts(t.Context(), http.DefaultClient, url, true, ports))
 	require.Len(t, exposed, 3)
 
 	delete(exposed, "127.0.0.1:8000/tcp")
-	require.ErrorContains(t, unexposePorts(t.Context(), http.DefaultClient, url, ports), "proxy not found")
+	require.ErrorContains(t, forwardPorts(t.Context(), http.DefaultClient, url, false, ports), "proxy not found")
 	assert.Empty(t, exposed)
 }
 
