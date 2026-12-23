@@ -149,7 +149,7 @@ func shareNetworkRunDir(runRoot string) (string, error) {
 		return "", fmt.Errorf("finding mount for network run directory %s: %w", networkRunDir, err)
 	}
 	if filepath.Clean(mount.Mountpoint) != filepath.Clean(networkRunDir) {
-		if err := unix.Mount(networkRunDir, networkRunDir, "", unix.MS_BIND, ""); err != nil {
+		if err := unix.Mount(networkRunDir, networkRunDir, "", unix.MS_BIND|unix.MS_REC, ""); err != nil {
 			return "", fmt.Errorf("bind-mounting network run directory %s: %w", networkRunDir, err)
 		}
 	}
