@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/sirupsen/logrus"
@@ -233,7 +234,9 @@ func add(cmd *cobra.Command, args []string) error {
 				cfg.Farm.Default = cOpts.Farm
 			}
 			if val, ok := cfg.Farm.List[cOpts.Farm]; ok {
-				cfg.Farm.List[cOpts.Farm] = append(val, connection)
+				if !slices.Contains(val, connection) {
+					cfg.Farm.List[cOpts.Farm] = append(val, connection)
+				}
 			} else {
 				cfg.Farm.List[cOpts.Farm] = []string{connection}
 			}

@@ -72,10 +72,7 @@ func rm(_ *cobra.Command, args []string) error {
 
 		// If there are existing farm, remove the deleted connection that might be part of a farm
 		for k, v := range cfg.Farm.List {
-			index := slices.Index(v, args[0])
-			if index > -1 {
-				cfg.Farm.List[k] = append(v[:index], v[index+1:]...)
-			}
+			cfg.Farm.List[k] = slices.DeleteFunc(v, func(c string) bool { return c == args[0] })
 		}
 
 		return nil
