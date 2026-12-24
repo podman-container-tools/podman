@@ -4,6 +4,7 @@ package integration
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -163,6 +164,20 @@ RUN mkdir -p /vol-target && chown 70:71 /vol-target && chmod 750 /vol-target && 
 		session = podmanTest.Podman([]string{"volume", "export", "notfound"})
 		session.WaitWithDefaultTimeout()
 		Expect(session).To(ExitWithError(125, "no volume with name \"notfound\" found"))
+	})
+
+	It("podman volume export keeps existing file on error", func() {
+		outfile := filepath.Join(podmanTest.TempDir, "existing.tar")
+		err := os.WriteFile(outfile, []byte("old content"), 0o600)
+		Expect(err).ToNot(HaveOccurred())
+
+		session := podmanTest.Podman([]string{"volume", "export", "-o", outfile, "notfound"})
+		session.WaitWithDefaultTimeout()
+		Expect(session).Should(ExitWithError(125, "no such volume"))
+
+		content, err := os.ReadFile(outfile)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(string(content)).To(Equal("old content"))
 	})
 
 	It("podman create volume with bad volume option", func() {

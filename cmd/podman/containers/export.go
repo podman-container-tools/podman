@@ -11,6 +11,7 @@ import (
 	"go.podman.io/podman/v6/cmd/podman/parse"
 	"go.podman.io/podman/v6/cmd/podman/registry"
 	"go.podman.io/podman/v6/pkg/domain/entities"
+	"go.podman.io/podman/v6/pkg/util"
 	"golang.org/x/term"
 )
 
@@ -78,12 +79,7 @@ func export(cmd *cobra.Command, args []string) error {
 		if err := parse.ValidateFileName(outputFile); err != nil {
 			return err
 		}
-		// open file here with O_WRONLY since on MacOS it can fail to open /dev/stderr in read mode for example
-		// https://github.com/containers/podman/issues/16870
-		file, err := os.OpenFile(outputFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
-		if err != nil {
-			return err
-		}
+		file := util.NewLazyFile(outputFile)
 		defer file.Close()
 		exportOpts.Output = file
 	}
