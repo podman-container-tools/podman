@@ -364,5 +364,34 @@ farm2 [QA] false true
 			session := podmanTest.PodmanExitCleanly("farm", "list", "--format", "{{.Name}} {{.Default}}")
 			Expect(session.OutputToStringArray()).To(Equal([]string{"farm1 false", "farm2 false"}))
 		})
+
+		It("updating a farm keeps the order of its connections", func() {
+			podmanTest.PodmanExitCleanly("system", "connection", "add", "QC", "ssh://root@podman.test:4444/run/podman/podman.sock")
+			podmanTest.PodmanExitCleanly("farm", "create", "farm1", "QA", "QB", "QC")
+			listFarms := []string{"farm", "list", "--format", "{{.Name}} {{.Connections}}"}
+
+			// The order used to be random, so check it more than once
+			for range 5 {
+				podmanTest.PodmanExitCleanly("farm", "update", "--default=true", "farm1")
+				session := podmanTest.PodmanExitCleanly(listFarms...)
+				Expect(session.OutputToString()).To(Equal("farm1 [QA QB QC]"))
+			}
+
+			podmanTest.PodmanExitCleanly("farm", "update", "--remove", "QA", "farm1")
+			podmanTest.PodmanExitCleanly("farm", "update", "--add", "QA", "farm1")
+			session := podmanTest.PodmanExitCleanly(listFarms...)
+			Expect(session.OutputToString()).To(Equal("farm1 [QB QC QA]"))
+		})
+
+		It("updating a farm removes duplicate connections", func() {
+			// Write the file directly, the commands should not create duplicates
+			connections := `{"connection":{"default":"QA","connections":{"QA":{"uri":"ssh://root@podman.test:2222/run/podman/podman.sock"},"QB":{"uri":"ssh://root@podman.test:3333/run/podman/podman.sock"},"QC":{"uri":"ssh://root@podman.test:4444/run/podman/podman.sock"}}},"farm":{"default":"farm1","list":{"farm1":["QA","QC","QC"]}}}`
+			err := os.WriteFile(os.Getenv("PODMAN_CONNECTIONS_CONF"), []byte(connections), 0o600)
+			Expect(err).ToNot(HaveOccurred())
+
+			podmanTest.PodmanExitCleanly("farm", "update", "--add", "QB", "farm1")
+			session := podmanTest.PodmanExitCleanly("farm", "list", "--format", "{{.Name}} {{.Connections}}")
+			Expect(session.OutputToString()).To(Equal("farm1 [QA QC QB]"))
+		})
 	})
 })
