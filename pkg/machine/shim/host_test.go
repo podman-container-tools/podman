@@ -47,6 +47,26 @@ func Test_validateDestinationPaths(t *testing.T) {
 			dest:    "/foobar",
 			wantErr: false,
 		},
+		{
+			name:    "/var/lib should fail",
+			dest:    "/var/lib",
+			wantErr: true,
+		},
+		{
+			name:    "/var/lib/containers should fail",
+			dest:    "/var/lib/containers",
+			wantErr: true,
+		},
+		{
+			name:    "/var/lib/containers/storage/ should fail",
+			dest:    "/var/lib/containers/storage/",
+			wantErr: true,
+		},
+		{
+			name:    "/var/lib/containers/storage should fail",
+			dest:    "/var/lib/containers/storage",
+			wantErr: true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

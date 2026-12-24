@@ -1019,21 +1019,26 @@ func Reset(mps []vmconfigs.VMProvider, _ machine.ResetOptions) error {
 }
 
 func validateDestinationPaths(dest string) error {
-	// illegalMounts are locations at the / level of the podman machine where we do want users mounting directly over
+	// illegalMounts are locations in the podman machine where we do not want users mounting directly over.
+	// This includes the container storage path and its parents, as mounting over them hides the storage.
+	// Only exact matches are rejected, as subdirectories are allowed.
 	illegalMounts := map[string]struct{}{
-		"/bin":  {},
-		"/boot": {},
-		"/dev":  {},
-		"/etc":  {},
-		"/home": {},
-		"/proc": {},
-		"/root": {},
-		"/run":  {},
-		"/sbin": {},
-		"/sys":  {},
-		"/tmp":  {},
-		"/usr":  {},
-		"/var":  {},
+		"/bin":                        {},
+		"/boot":                       {},
+		"/dev":                        {},
+		"/etc":                        {},
+		"/home":                       {},
+		"/proc":                       {},
+		"/root":                       {},
+		"/run":                        {},
+		"/sbin":                       {},
+		"/sys":                        {},
+		"/tmp":                        {},
+		"/usr":                        {},
+		"/var":                        {},
+		"/var/lib":                    {},
+		"/var/lib/containers":         {},
+		"/var/lib/containers/storage": {},
 	}
 	mountTarget := path.Clean(dest)
 	if _, ok := illegalMounts[mountTarget]; ok {
