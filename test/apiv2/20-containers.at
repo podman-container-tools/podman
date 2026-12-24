@@ -539,6 +539,19 @@ t GET containers/json?filters='{"status":["dead"],"bogusfilter":["x"]}' 500 \
     .cause="bogusfilter is an invalid filter"
 podman rm statusfilter-exited
 
+# A killed "podman rm" can leave a container behind without its storage, or only
+# without its layer. It must not break the list of all other containers #30581
+podman create --name norecord $IMAGE
+podman create --name nolayer $IMAGE
+ctrs_json=$(echo $WORKDIR/server_root/*-containers/containers.json)
+cp $ctrs_json $WORKDIR/containers.json
+jq 'map(select(.names != ["norecord"])) | (.[] | select(.names == ["nolayer"]) | .layer) = "gone"' \
+    $WORKDIR/containers.json >$ctrs_json
+t GET containers/json?filters='{"name":["labelcontainer","norecord","nolayer"]}&all=1' 200 length=2
+# Put the storage back, so that rm really removes it
+cp $WORKDIR/containers.json $ctrs_json
+podman rm norecord nolayer
+
 #libpod api list containers sanity checks
 t GET libpod/containers/json?filters='{"status":["removing"]}' 200 length=0
 t GET libpod/containers/json?filters='{"status":["bogus"]}' 500 \
