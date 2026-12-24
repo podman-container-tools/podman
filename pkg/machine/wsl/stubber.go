@@ -203,23 +203,52 @@ func (w WSLStubber) RequireExclusiveActive() bool {
 	return false
 }
 
-func (w WSLStubber) PostStartNetworking(mc *vmconfigs.MachineConfig, noInfo bool) error {
+func winProxyOpts(mc *vmconfigs.MachineConfig, vmtype define.VMType) (machine.WinProxyOpts, error) {
 	socket, err := mc.APISocket()
 	if err != nil {
-		return err
+		return machine.WinProxyOpts{}, err
 	}
-	winProxyOpts := machine.WinProxyOpts{
+	return machine.WinProxyOpts{
 		Name:           mc.Name,
 		IdentityPath:   mc.SSH.IdentityPath,
 		Port:           mc.SSH.Port,
 		RemoteUsername: mc.SSH.RemoteUsername,
 		Rootful:        mc.HostUser.Rootful,
-		VMType:         w.VMType(),
+		VMType:         vmtype,
 		Socket:         socket,
+	}, nil
+}
+
+func (w WSLStubber) PostStartNetworking(mc *vmconfigs.MachineConfig, noInfo bool) error {
+	opts, err := winProxyOpts(mc, w.VMType())
+	if err != nil {
+		return err
 	}
-	machine.LaunchWinProxy(winProxyOpts, noInfo)
+	machine.LaunchWinProxy(opts, noInfo)
 
 	return nil
+}
+
+// RecoverAPIForwarding restarts win-sshproxy when the machine's API named
+// pipe is no longer served while the WSL VM is still running, for example
+// after an upgrade replaced the binary under a running machine.
+func (w WSLStubber) RecoverAPIForwarding(mc *vmconfigs.MachineConfig) error {
+	// PipeNameAvailable reports whether the pipe name is free, so a false
+	// result means the machine's API pipe is still being served and the
+	// proxy is healthy.
+	if !machine.PipeNameAvailable(env.WithPodmanPrefix(mc.Name), 0) {
+		return nil
+	}
+
+	// The recorded proxy already exited, so its pid/tid state may be
+	// stale and the pid may even have been reused by an unrelated process.
+	// Do not attempt to stop it; win-sshproxy rewrites its own state when
+	// it starts.
+	opts, err := winProxyOpts(mc, w.VMType())
+	if err != nil {
+		return err
+	}
+	return machine.EnsureWinProxy(opts)
 }
 
 func (w WSLStubber) StartVM(mc *vmconfigs.MachineConfig) (func() error, func() error, error) {
