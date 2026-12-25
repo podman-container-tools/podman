@@ -1480,7 +1480,7 @@ func generateKubeSecurityContext(c *Container) (*v1.SecurityContext, bool, error
 		}
 
 		var mountpoint protectedroot.PathRoot
-		if c.state.Mounted {
+		if c.state.Mounted() {
 			mountpoint = *c.state.Mountpoint
 		} else {
 			var err error

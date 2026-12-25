@@ -41,7 +41,7 @@ func (c *Container) copyFromArchive(ctx context.Context, path string, chown, noO
 	}
 
 	// Optimization: only mount if the container is not already.
-	if c.state.Mounted {
+	if c.state.Mounted() {
 		mountPoint = *c.state.Mountpoint
 		unmount = func() {}
 	} else {
@@ -252,7 +252,7 @@ func (c *Container) copyToArchive(ctx context.Context, path string, writer io.Wr
 	)
 
 	// Optimization: only mount if the container is not already.
-	if c.state.Mounted {
+	if c.state.Mounted() {
 		mountPoint = *c.state.Mountpoint
 		unmount = func() {}
 	} else {
