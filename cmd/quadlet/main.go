@@ -559,11 +559,11 @@ func process() bool {
 
 	var units []*parser.UnitFile
 	for _, d := range sourcePathsMap {
-		if result, err := loadUnitsFromDir(d); err != nil {
+		result, err := loadUnitsFromDir(d)
+		if err != nil {
 			reportError(err)
-		} else {
-			units = append(units, result...)
 		}
+		units = append(units, result...)
 	}
 
 	if len(units) == 0 {
