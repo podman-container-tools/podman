@@ -162,9 +162,10 @@ func (p *Progress) New(total int64, builder BarFillerBuilder, options ...BarOpti
 	return bar
 }
 
-// Add creates a bar which renders itself by provided BarFiller.
-// If `total <= 0` triggering complete event by increment methods is disabled.
-// Returns (0, ErrDone[*Progress]) if called after (*Progress).Wait.
+// Add creates a bar which renders itself by provided BarFiller. If `total <= 0`
+// triggering complete event by increment methods of the bar is disabled until
+// (*Bar).EnableTriggerComplete is called. Returns (nil, ErrDone[*Progress]) if
+// called after (*Progress).Wait.
 func (p *Progress) Add(total int64, filler BarFiller, options ...BarOption) (*Bar, error) {
 	if filler == nil {
 		filler = NopStyle().Build()
