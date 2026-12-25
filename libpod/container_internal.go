@@ -2273,7 +2273,8 @@ func (c *Container) cleanup(ctx context.Context) error {
 				if lock, err := lockfile.GetLockFile(hoststFile); err == nil {
 					lock.Lock()
 					// make sure to ignore ENOENT error in case the netns container was cleaned up before this one
-					if err := etchosts.Remove(hoststFile, getLocalhostHostEntry(c)); err != nil && !errors.Is(err, os.ErrNotExist) {
+					// Match the container name only. Another entry may use the same hostname.
+					if err := etchosts.Remove(hoststFile, getLocalhostHostEntry(c.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
 						// this error is not fatal we still want to do proper cleanup
 						logrus.Errorf("failed to remove hosts entry from the netns containers /etc/hosts: %v", err)
 					}

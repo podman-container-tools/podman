@@ -2236,7 +2236,11 @@ func (c *Container) makeBindMounts() error {
 
 				// add the newly added container to the hosts file
 				// we always use 127.0.0.1 as ip since they have the same netns
-				err = etchosts.Add(hostsPath, getLocalhostHostEntry(c))
+				names := []string{c.Name()}
+				if hostname := c.config.Spec.Hostname; c.config.UTSNsCtr == "" && hostname != "" && hostname != c.Name() {
+					names = []string{hostname, c.Name()}
+				}
+				err = etchosts.Add(hostsPath, getLocalhostHostEntry(names...))
 				lock.Unlock()
 				if err != nil {
 					return fmt.Errorf("creating hosts file for container %s which depends on container %s: %w", c.ID(), depCtr.ID(), err)
@@ -2567,8 +2571,8 @@ func (c *Container) removeNameserver(ips []string) error {
 	return nil
 }
 
-func getLocalhostHostEntry(c *Container) etchosts.HostEntries {
-	return etchosts.HostEntries{{IP: "127.0.0.1", Names: []string{c.config.Name}}}
+func getLocalhostHostEntry(names ...string) etchosts.HostEntries {
+	return etchosts.HostEntries{{IP: "127.0.0.1", Names: names}}
 }
 
 // getHostsEntries returns the container ip host entries for the correct netmode
