@@ -8,16 +8,31 @@ prepare:
     - how: shell
       script: modprobe null_blk nr_devices=1
       order: 5
-    - when: distro == centos-stream or distro == rhel
+    - when: initiator == packit and distro == centos-stream,rhel
+      # TODO: This should use how=feature epel instead. Might not work as expected between centos-rhel
+      #  https://tmt.readthedocs.io/en/stable/plugins/prepare.html#feature
       how: shell
       script: |
         dnf -y install https://dl.fedoraproject.org/pub/epel/epel-release-latest-$(rpm --eval '%{?rhel}').noarch.rpm
         dnf -y config-manager --set-enabled epel
-      order: 10
-    - when: initiator == packit
-      how: shell
-      script: bash $TMT_TREE/contrib/packit-tmt/update-deps.sh
-      order: 20
+      order: 35
+
+    # TODO: This will not be needed after https://github.com/teemtee/tmt/pull/5362
+    - how: artifact
+      order: 35
+      provide: copr.repository:rhcontainerbot/podman-next
+      # Higher priority value than the default 50 from the testing-farm artifacts
+      default-repository-priority: 75
+      when: initiator == packit
+
+    # TODO: It's questionable if this upgrade is actually needed
+    - how: shell
+      script: |
+        dnf -y upgrade --setopt=allow_vendor_change=1  --allowerasing
+      # Right after the other artifacts are configured, but before testing-farm artifacts
+      # are included
+      order: 36
+      when: initiator == packit
 
 adjust+:
     - enabled: false
