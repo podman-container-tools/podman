@@ -2,7 +2,6 @@ package utils
 
 import (
 	"net/url"
-	"sort"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -15,7 +14,6 @@ func TestToLibpodFilters(t *testing.T) {
 	good.Set("banana", "yellow")
 	good.Set("pear", "")
 	goodResult := []string{"apple=red", "banana=yellow", "pear="}
-	sort.Strings(goodResult)
 
 	empty := url.Values{}
 	type args struct {
@@ -34,6 +32,27 @@ func TestToLibpodFilters(t *testing.T) {
 			wantFilters: goodResult,
 		},
 		{
+			name: "RepeatedFilters",
+			args: args{
+				f: url.Values{"label": {"a", "version=1.0"}, "label!": {"keep1", "keep2"}},
+			},
+			wantFilters: []string{"label=a", "label=version=1.0", "label!=keep1", "label!=keep2"},
+		},
+		{
+			name: "EmptyValueList",
+			args: args{
+				f: url.Values{"label": {}, "label!": {""}},
+			},
+			wantFilters: []string{"label!="},
+		},
+		{
+			name: "Nil",
+			args: args{
+				f: nil,
+			},
+			wantFilters: nil,
+		},
+		{
 			name: "Empty",
 			args: args{
 				f: empty,
@@ -43,9 +62,14 @@ func TestToLibpodFilters(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.ElementsMatchf(t, ToLibpodFilters(tt.args.f), tt.wantFilters, "ToLibpodFilters() = %v, want %v", ToLibpodFilters(tt.args.f), tt.wantFilters)
+			assert.ElementsMatch(t, tt.wantFilters, ToLibpodFilters(tt.args.f))
 		})
 	}
+}
+
+func TestToLibpodFiltersValueOrder(t *testing.T) {
+	filters := url.Values{"label": {"b", "a", "b", "c"}}
+	assert.Equal(t, []string{"label=b", "label=a", "label=b", "label=c"}, ToLibpodFilters(filters))
 }
 
 func TestToURLValues(t *testing.T) {
@@ -64,14 +88,37 @@ func TestToURLValues(t *testing.T) {
 		wantFilters url.Values
 	}{
 		{
+			name:        "Nil",
+			args:        args{nil},
+			wantFilters: url.Values{},
+		},
+		{
+			name:        "Empty",
+			args:        args{[]string{}},
+			wantFilters: url.Values{},
+		},
+		{
 			name:        "Good",
 			args:        args{goodResult},
 			wantFilters: good,
 		},
+		{
+			name: "RepeatedFilters",
+			args: args{[]string{"label=a", "label!=keep", "label=version=1.0", "label=a", "label=z"}},
+			wantFilters: url.Values{
+				"label":  {"a", "version=1.0", "a", "z"},
+				"label!": {"keep"},
+			},
+		},
+		{
+			name:        "MissingAndEmptyValues",
+			args:        args{[]string{"dangling", "label=", "", "=val"}},
+			wantFilters: url.Values{"dangling": {""}, "label": {""}, "": {"", "val"}},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.EqualValuesf(t, ToURLValues(tt.args.f), tt.wantFilters, "ToURLValues() = %v, want %v", ToURLValues(tt.args.f), tt.wantFilters)
+			assert.Equal(t, tt.wantFilters, ToURLValues(tt.args.f))
 		})
 	}
 }
