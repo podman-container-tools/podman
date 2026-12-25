@@ -1238,6 +1238,10 @@ func (c *Container) CopyFromArchive(ctx context.Context, containerPath string, c
 		}
 	}
 
+	if c.useExecForCopy() {
+		return c.copyFromArchiveViaExec(containerPath, chown, noOverwriteDirNonDir, rename, tarStream)
+	}
+
 	return c.copyFromArchive(ctx, containerPath, chown, noOverwriteDirNonDir, rename, tarStream)
 }
 
@@ -1253,6 +1257,10 @@ func (c *Container) CopyToArchive(ctx context.Context, containerPath string, tar
 		}
 	}
 
+	if c.useExecForCopy() {
+		return c.copyToArchiveViaExec(containerPath, tarStream)
+	}
+
 	return c.copyToArchive(ctx, containerPath, tarStream)
 }
 
@@ -1265,6 +1273,19 @@ func (c *Container) Stat(ctx context.Context, containerPath string) (*define.Fil
 		if err := c.syncContainer(); err != nil {
 			return nil, err
 		}
+	}
+
+	if c.useExecForCopy() {
+		absPath := c.pathAbs(containerPath)
+		name := c.Name()
+		if !c.batched {
+			c.lock.Unlock()
+		}
+		info, err := c.statViaExec(containerPath, absPath, name)
+		if !c.batched {
+			c.lock.Lock()
+		}
+		return info, err
 	}
 
 	var mountPoint protectedroot.PathRoot
