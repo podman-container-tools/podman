@@ -609,7 +609,6 @@ func resetContainerState(state *ContainerState) {
 	state.PID = 0
 	state.ConmonPID = 0
 	state.Mountpoint = nil
-	state.Mounted = false
 	// Reset state.
 	// Almost all states are reset to either Configured or Exited,
 	// except ContainerStateRemoving which is preserved.
@@ -766,7 +765,7 @@ func (c *Container) removeConmonFiles() error {
 
 func (c *Container) export(out io.Writer) error {
 	var mountPoint protectedroot.PathRoot
-	if c.state.Mounted {
+	if c.state.Mounted() {
 		mountPoint = *c.state.Mountpoint
 	} else {
 		containerMount, err := c.runtime.store.Mount(c.ID(), c.config.MountLabel)
@@ -1755,7 +1754,7 @@ func (c *Container) restartWithTimeout(ctx context.Context, timeout uint) (retEr
 func (c *Container) mountStorage(ctx context.Context) (_ protectedroot.PathRoot, deferredErr error) {
 	var err error
 	// Container already mounted, nothing to do
-	if c.state.Mounted {
+	if c.state.Mounted() {
 		mounted := true
 		if c.ensureState(define.ContainerStateExited) {
 			mounted, _ = mount.Mounted(c.state.Mountpoint.PathWithoutProtectionDeferred())
@@ -2089,7 +2088,7 @@ func (c *Container) mountNamedVolume(ctx context.Context, v *ContainerNamedVolum
 
 // cleanupStorage unmounts and cleans up the container's root filesystem
 func (c *Container) cleanupStorage() error {
-	if !c.state.Mounted {
+	if !c.state.Mounted() {
 		// Already unmounted, do nothing
 		logrus.Debugf("Container %s storage is already unmounted, skipping...", c.ID())
 		return nil
@@ -2107,7 +2106,6 @@ func (c *Container) cleanupStorage() error {
 
 	markUnmounted := func() {
 		c.state.Mountpoint = nil
-		c.state.Mounted = false
 
 		if c.valid {
 			if err := c.save(); err != nil {

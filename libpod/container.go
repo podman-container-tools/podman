@@ -149,9 +149,6 @@ type ContainerState struct {
 	ConfigPath string `json:"configPath,omitempty"`
 	// RunDir is a per-boot directory for container content
 	RunDir string `json:"runDir,omitempty"`
-	// Mounted indicates whether the container's storage has been mounted
-	// for use
-	Mounted bool `json:"mounted,omitempty"`
 	// Mountpoint contains the path to the container's mounted storage as given
 	// by containers/storage.
 	Mountpoint *protectedroot.PathRoot `json:"mountPoint,omitempty"`
@@ -243,6 +240,11 @@ type ContainerState struct {
 	CheckpointPath   string    `json:"checkpointPath,omitempty"`
 	RestoreLog       string    `json:"restoreLog,omitempty"`
 	Restored         bool      `json:"restored,omitempty"`
+}
+
+// Mounted indicates whether the container's storage has been mounted for use.
+func (cs *ContainerState) Mounted() bool {
+	return cs.Mountpoint != nil
 }
 
 // ContainerNamedVolume is a named volume that will be mounted into the

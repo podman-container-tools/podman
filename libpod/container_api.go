@@ -520,7 +520,7 @@ func (c *Container) Unmount(force bool) error {
 			return err
 		}
 	}
-	if c.state.Mounted {
+	if c.state.Mounted() {
 		mounted, err := c.runtime.storageService.MountedContainerImage(c.ID())
 		if err != nil {
 			return fmt.Errorf("can't determine how many times %s is mounted, refusing to unmount: %w", c.ID(), err)
@@ -1269,7 +1269,7 @@ func (c *Container) Stat(ctx context.Context, containerPath string) (*define.Fil
 
 	var mountPoint protectedroot.PathRoot
 	var err error
-	if c.state.Mounted {
+	if c.state.Mounted() {
 		mountPoint = *c.state.Mountpoint
 	} else {
 		mountPoint, err = c.mount()
