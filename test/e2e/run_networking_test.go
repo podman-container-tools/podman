@@ -1463,6 +1463,16 @@ EXPOSE 2004-2005/tcp`, ALPINE)
 		podmanTest.PodmanExitCleanly("rm", "-f", "srcip-pasta-ctr")
 	})
 
+	// https://github.com/containers/podman/issues/30545
+	It("podman run -p succeeds while the host port has connections in TIME_WAIT", func() {
+		port := GetPort()
+		createTimeWait(port)
+
+		session := podmanTest.Podman([]string{"run", "--rm", "-p", fmt.Sprintf("127.0.0.1:%d:%d", port, port), ALPINE, "true"})
+		session.WaitWithDefaultTimeout()
+		Expect(session).Should(ExitCleanly())
+	})
+
 	It("Rootless podman run with --net=bridge works and connects to default network", func() {
 		// This is harmless when run as root, so we'll just let it run.
 		ctrName := "testctr"
@@ -1877,6 +1887,36 @@ options ndots:1
 		})
 	}
 })
+
+// createTimeWait leaves a connection in TIME_WAIT on 127.0.0.1:port, like a
+// service that closed its side first and then exited. Binding the port
+// without SO_REUSEADDR fails afterwards until the kernel drops the entry.
+func createTimeWait(port int) {
+	GinkgoHelper()
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
+
+	l, err := net.Listen("tcp", addr)
+	Expect(err).ToNot(HaveOccurred())
+	defer l.Close()
+	client, err := net.Dial("tcp", addr)
+	Expect(err).ToNot(HaveOccurred())
+	defer client.Close()
+	server, err := l.Accept()
+	Expect(err).ToNot(HaveOccurred())
+
+	// The side that closes first, here the one on the port, ends up in TIME_WAIT.
+	Expect(server.Close()).To(Succeed())
+	client.SetReadDeadline(time.Now().Add(5 * time.Second)) //nolint:errcheck
+	_, err = client.Read(make([]byte, 1))
+	Expect(err).To(MatchError(io.EOF))
+
+	// Guard against passing vacuously: a plain bind must be refused now.
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	Expect(err).ToNot(HaveOccurred())
+	defer syscall.Close(fd)
+	err = syscall.Bind(fd, &syscall.SockaddrInet4{Port: port, Addr: [4]byte{127, 0, 0, 1}})
+	Expect(err).To(MatchError(syscall.EADDRINUSE), "port %d should be blocked by TIME_WAIT", port)
+}
 
 // sendMessageToAddr sends a message to the given tcp address (host:port).
 // For IPv6 addresses, it retries several times with a delay to allow
