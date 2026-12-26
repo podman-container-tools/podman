@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	neturl "net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -32,13 +33,6 @@ type machineExpose struct {
 }
 
 func requestMachinePorts(expose bool, ports []types.PortMapping) error {
-	url := "http://" + machineGvproxyEndpoint + "/services/forwarder/"
-	if expose {
-		url += "expose"
-	} else {
-		url += "unexpose"
-	}
-	ctx := context.Background()
 	client := &http.Client{
 		Transport: &http.Transport{
 			// make sure to not set a proxy here so explicitly ignore the proxy
@@ -51,48 +45,66 @@ func requestMachinePorts(expose bool, ports []types.PortMapping) error {
 			ExpectContinueTimeout: 1 * time.Second,
 		},
 	}
-	buf := new(bytes.Buffer)
-	for num, port := range ports {
-		protocols := strings.SplitSeq(port.Protocol, ",")
-		for protocol := range protocols {
-			for i := uint16(0); i < port.Range; i++ {
-				machinePort := machineExpose{
-					Local:    net.JoinHostPort(port.HostIP, strconv.FormatInt(int64(port.HostPort+i), 10)),
-					Protocol: protocol,
-				}
-				if expose {
-					// only set the remote port the ip will be automatically be set by gvproxy
-					machinePort.Remote = ":" + strconv.FormatInt(int64(port.HostPort+i), 10)
-				}
+	url := "http://" + machineGvproxyEndpoint + "/services/forwarder/"
+	return forwardPorts(context.Background(), client, url, expose, machinePorts(ports))
+}
 
-				// post request
-				if err := json.NewEncoder(buf).Encode(machinePort); err != nil {
-					if expose {
-						// in case of an error make sure to unexpose the other ports
-						if cerr := requestMachinePorts(false, ports[:num]); cerr != nil {
-							logrus.Errorf("failed to free gvproxy machine ports: %v", cerr)
-						}
-					}
-					return err
-				}
-				if err := makeMachineRequest(ctx, client, url, buf, machinePort); err != nil {
-					if expose {
-						// in case of an error make sure to unexpose the other ports
-						if cerr := requestMachinePorts(false, ports[:num]); cerr != nil {
-							logrus.Errorf("failed to free gvproxy machine ports: %v", cerr)
-						}
-					}
-					return err
-				}
-				buf.Reset()
+// machinePorts returns one entry per host port and protocol, gvproxy has no notion of port ranges.
+func machinePorts(ports []types.PortMapping) []machineExpose {
+	var result []machineExpose
+	for _, port := range ports {
+		for protocol := range strings.SplitSeq(port.Protocol, ",") {
+			for i := uint16(0); i < port.Range; i++ {
+				result = append(result, machineExpose{
+					Local: net.JoinHostPort(port.HostIP, strconv.FormatInt(int64(port.HostPort+i), 10)),
+					// only set the remote port, the ip will automatically be set by gvproxy
+					Remote:   ":" + strconv.FormatInt(int64(port.HostPort+i), 10),
+					Protocol: protocol,
+				})
 			}
 		}
 	}
-	return nil
+	return result
 }
 
-func makeMachineRequest(ctx context.Context, client *http.Client, url string, buf io.Reader, port machineExpose) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, buf)
+// forwardPorts exposes or unexposes the given ports.
+// Expose stops at the first error and frees the ports which were already exposed.
+// Unexpose tries all ports even if gvproxy rejects some of them, otherwise they stay blocked on the host.
+func forwardPorts(ctx context.Context, client *http.Client, url string, expose bool, ports []machineExpose) error {
+	action := "unexpose"
+	if expose {
+		action = "expose"
+	}
+	var errs []error
+	for i, port := range ports {
+		if !expose {
+			port.Remote = ""
+		}
+		err := makeMachineRequest(ctx, client, url+action, port)
+		if err == nil {
+			continue
+		}
+		if expose {
+			if cerr := forwardPorts(ctx, client, url, false, ports[:i]); cerr != nil {
+				logrus.Errorf("failed to free gvproxy machine ports: %v", cerr)
+			}
+			return err
+		}
+		errs = append(errs, err)
+		// gvproxy cannot be reached, the other ports would fail the same way
+		if _, ok := errors.AsType[*neturl.Error](err); ok {
+			break
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func makeMachineRequest(ctx context.Context, client *http.Client, url string, port machineExpose) error {
+	body, err := json.Marshal(port)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
