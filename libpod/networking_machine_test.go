@@ -3,6 +3,7 @@
 package libpod
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -77,6 +78,24 @@ func TestUnexposePortsContinuesOnError(t *testing.T) {
 	delete(exposed, "127.0.0.1:8000/tcp")
 	require.ErrorContains(t, forwardPorts(t.Context(), http.DefaultClient, url, false, ports), "proxy not found")
 	assert.Empty(t, exposed)
+}
+
+// failingTransport counts the requests which never reach gvproxy.
+type failingTransport struct{ requests int }
+
+func (f *failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	f.requests++
+	return nil, errors.New("connection refused")
+}
+
+func TestForwardPortsStopsWhenUnreachable(t *testing.T) {
+	ports := machinePorts([]types.PortMapping{{HostIP: "127.0.0.1", HostPort: 8000, Range: 3, Protocol: "tcp"}})
+	for _, expose := range []bool{true, false} {
+		transport := &failingTransport{}
+		err := forwardPorts(t.Context(), &http.Client{Transport: transport}, "http://gvproxy.invalid/", expose, ports)
+		require.ErrorContains(t, err, "connection refused")
+		assert.Equal(t, 1, transport.requests)
+	}
 }
 
 func TestAnnotateGvproxyResponseError(t *testing.T) {

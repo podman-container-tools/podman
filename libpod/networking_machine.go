@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	neturl "net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -68,7 +69,7 @@ func machinePorts(ports []types.PortMapping) []machineExpose {
 
 // forwardPorts exposes or unexposes the given ports.
 // Expose stops at the first error and frees the ports which were already exposed.
-// Unexpose tries all ports even if some of them fail, otherwise they stay blocked on the host.
+// Unexpose tries all ports even if gvproxy rejects some of them, otherwise they stay blocked on the host.
 func forwardPorts(ctx context.Context, client *http.Client, url string, expose bool, ports []machineExpose) error {
 	action := "unexpose"
 	if expose {
@@ -90,6 +91,10 @@ func forwardPorts(ctx context.Context, client *http.Client, url string, expose b
 			return err
 		}
 		errs = append(errs, err)
+		// gvproxy cannot be reached, the other ports would fail the same way
+		if _, ok := errors.AsType[*neturl.Error](err); ok {
+			break
+		}
 	}
 	return errors.Join(errs...)
 }
