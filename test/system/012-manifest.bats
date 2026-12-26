@@ -25,7 +25,9 @@ function teardown() {
     # Enumerate every one of the manifest names used everywhere below
     echo "[ teardown - ignore 'image not known' errors below ]"
     run_podman '?' manifest rm "m-$(safename):1.0" \
-               localhost:${PODMAN_LOGIN_REGISTRY_PORT}/"m-$(safename):1.0"
+               localhost:${PODMAN_LOGIN_REGISTRY_PORT}/"m-$(safename):1.0" \
+               "localhost/m1-$(safename)" \
+               "localhost/m2-$(safename)"
 
     basic_teardown
 }
@@ -359,5 +361,62 @@ function manifestListAddArtifactOnce() {
     for titleFlag in "" "--artifact-exclude-titles" ; do
         manifestListAddArtifactOnce
     done
+}
+
+@test "podman manifest list / ls subcommand" {
+    run_podman 125 manifest list extra-arg
+    assert "$output" =~ "takes no arguments" "rejects positional args"
+
+    run_podman 125 manifest list -q --format json
+    assert "$output" =~ "quiet and format flags cannot be used together" "rejects -q with --format"
+
+    local m1="localhost/m1-$(safename)"
+    local m2="localhost/m2-$(safename)"
+
+    run_podman manifest create $m1
+    local id1="$output"
+    run_podman manifest add $m1 $IMAGE
+
+    run_podman manifest create $m2
+    local id2="$output"
+
+    run_podman manifest list
+    is "${lines[0]}" "REPOSITORY *TAG *IMAGE ID *CREATED *SIZE" "default header line printed"
+    assert "$output" =~ "$m1[[:space:]]+latest[[:space:]]+${id1:0:12}" "default output includes $m1"
+    assert "$output" =~ "$m2[[:space:]]+latest[[:space:]]+${id2:0:12}" "default output includes $m2"
+
+    run_podman manifest list --format json
+    local ids
+    ids=$(jq -r '.[].Id' <<<"$output")
+    assert "$ids" =~ "$id1" "JSON output includes $m1"
+    assert "$ids" =~ "$id2" "JSON output includes $m2"
+
+    run_podman manifest ls -q
+    assert "$output" =~ "${id1:0:12}" "ls -q includes truncated $m1"
+    assert "$output" =~ "${id2:0:12}" "ls -q includes truncated $m2"
+
+    run_podman manifest list -q --no-trunc
+    assert "$output" =~ "sha256:$id1" "--no-trunc outputs sha256-prefixed id1"
+    assert "$output" =~ "sha256:$id2" "--no-trunc outputs sha256-prefixed id2"
+
+    run_podman manifest list --format "{{.Repository}} {{.Tag}} {{.ID}}"
+    assert "${lines[0]}" !~ "^REPOSITORY[[:space:]]" "no header without 'table' prefix"
+    assert "$output" =~ "$m1 latest ${id1:0:12}" "template output includes $m1"
+    assert "$output" =~ "$m2 latest ${id2:0:12}" "template output includes $m2"
+
+    run_podman manifest list --format "table {{.Repository}}\t{{.Tag}}\t{{.ID}}"
+    is "${lines[0]}" "REPOSITORY *TAG *IMAGE ID" "header line printed"
+    assert "$output" =~ "$m1[[:space:]]+latest[[:space:]]+${id1:0:12}" "table output includes $m1"
+    assert "$output" =~ "$m2[[:space:]]+latest[[:space:]]+${id2:0:12}" "table output includes $m2"
+
+    run_podman manifest list --noheading --format "table {{.ID}}"
+    assert "${lines[0]}" !~ "^IMAGE ID" "--noheading suppresses header row"
+    assert "$output" =~ "${id1:0:12}" "--noheading output includes $m1"
+    assert "$output" =~ "${id2:0:12}" "--noheading output includes $m2"
+
+    run_podman manifest rm $m1 $m2
+    run_podman manifest list -q
+    assert "$output" !~ "${id1:0:12}" "$m1 removed from manifest list"
+    assert "$output" !~ "${id2:0:12}" "$m2 removed from manifest list"
 }
 # vim: filetype=sh
