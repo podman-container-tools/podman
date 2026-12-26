@@ -128,6 +128,7 @@ const (
 	KeyIPRange               = "IPRange"
 	KeyIPv6                  = "IPv6"
 	KeyKubeDownForce         = "KubeDownForce"
+	KeyKubeReplaceVolumes    = "KubeReplaceVolumes"
 	KeyLabel                 = "Label"
 	KeyLogDriver             = "LogDriver"
 	KeyLogOpt                = "LogOpt"
@@ -407,6 +408,7 @@ var (
 				KeyExitCodePropagation:  true,
 				KeyGlobalArgs:           true,
 				KeyKubeDownForce:        true,
+				KeyKubeReplaceVolumes:   true,
 				KeyLogDriver:            true,
 				KeyLogOpt:               true,
 				KeyNetwork:              true,
@@ -1335,6 +1337,10 @@ func ConvertKube(kube *parser.UnitFile, unitsInfoMap map[string]*UnitInfo, isUse
 		// Use a service container
 		"--service-container=true",
 	)
+
+	if replaceVolumes, ok := kube.LookupBoolean(KubeGroup, KeyKubeReplaceVolumes); ok {
+		execStart.addBool("--replace-volumes", replaceVolumes)
+	}
 
 	if ecp, ok := kube.Lookup(KubeGroup, KeyExitCodePropagation); ok && len(ecp) > 0 {
 		execStart.addf("--service-exit-code-propagation=%s", ecp)

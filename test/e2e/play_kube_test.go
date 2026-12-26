@@ -5280,6 +5280,48 @@ metadata:
 		Expect(newContainerLen.OutputToString()).NotTo(Equal(containerLen.OutputToString()))
 	})
 
+	It("replace volumes", func() {
+		volName := RandomString(12)
+		oldVolOpts := "nodev,noexec"
+		newVolOpts := "nodev,nosuid"
+
+		ctr := getCtr(withVolumeMount("/data", "", false))
+		pod := getPod(withVolume(getPersistentVolumeClaimVolume(volName)), withCtr(ctr))
+		podYaml, err := getKubeYaml("pod", pod)
+		Expect(err).ToNot(HaveOccurred())
+
+		writeKubeYaml := func(volOpts string) {
+			pvc := getPVC(withPVCName(volName),
+				withPVCAnnotations(util.VolumeDeviceAnnotation, define.TypeTmpfs),
+				withPVCAnnotations(util.VolumeTypeAnnotation, define.TypeTmpfs),
+				withPVCAnnotations(util.VolumeMountOptsAnnotation, volOpts))
+			pvcYaml, err := getKubeYaml("persistentVolumeClaim", pvc)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(generateMultiDocKubeYaml([]string{pvcYaml, podYaml}, kubeYaml)).To(Succeed())
+		}
+		writeKubeYaml(oldVolOpts)
+
+		invalid := podmanTest.Podman([]string{"kube", "play", "--replace-volumes", kubeYaml})
+		invalid.WaitWithDefaultTimeout()
+		Expect(invalid).To(ExitWithError(125, "--replace-volumes may be specified only with --replace"))
+
+		podmanTest.PodmanExitCleanly("kube", "play", kubeYaml)
+		mount := podmanTest.PodmanExitCleanly("container", "inspect", getCtrNameInPod(pod), "--format", "{{ (index .Mounts 0).Name }}")
+		Expect(mount.OutputToString()).To(Equal(volName))
+		inspect := podmanTest.PodmanExitCleanly("volume", "inspect", volName, "--format", "{{ .Options.o }}")
+		Expect(inspect.OutputToString()).To(Equal(oldVolOpts))
+
+		writeKubeYaml(newVolOpts)
+
+		podmanTest.PodmanExitCleanly("kube", "play", "--replace", kubeYaml)
+		inspect = podmanTest.PodmanExitCleanly("volume", "inspect", volName, "--format", "{{ .Options.o }}")
+		Expect(inspect.OutputToString()).To(Equal(oldVolOpts))
+
+		podmanTest.PodmanExitCleanly("kube", "play", "--replace", "--replace-volumes", kubeYaml)
+		inspect = podmanTest.PodmanExitCleanly("volume", "inspect", volName, "--format", "{{ .Options.o }}")
+		Expect(inspect.OutputToString()).To(Equal(newVolOpts))
+	})
+
 	It("replace non-existing pod", func() {
 		pod := getPod()
 		err := generateKubeYaml("pod", pod, kubeYaml)
