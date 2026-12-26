@@ -4,9 +4,13 @@ package compat
 
 import (
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"testing"
 
+	"github.com/gorilla/mux"
+	dockerNetwork "github.com/moby/moby/api/types/network"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	nettypes "go.podman.io/common/libnetwork/types"
@@ -202,4 +206,435 @@ func TestConvertLibpodNetworkWithoutGateway(t *testing.T) {
 	require.Len(t, report.IPAM.Config, 1)
 	assert.Equal(t, netip.MustParsePrefix("10.89.0.0/24"), report.IPAM.Config[0].Subnet)
 	assert.False(t, report.IPAM.Config[0].Gateway.IsValid())
+	assert.True(t, report.EnableIPv4)
+	assert.False(t, report.EnableIPv6)
+}
+
+func TestConvertLibpodNetworkEnableIPv4(t *testing.T) {
+	mustSubnet := func(cidr string) nettypes.Subnet {
+		t.Helper()
+		sub, err := nettypes.ParseCIDR(cidr)
+		require.NoError(t, err)
+		return nettypes.Subnet{Subnet: sub}
+	}
+
+	_, v4In6Net, err := net.ParseCIDR("10.89.1.0/24")
+	require.NoError(t, err)
+	v4In6Net.IP = v4In6Net.IP.To16()
+
+	tests := []struct {
+		name     string
+		network  nettypes.Network
+		wantIPv4 bool
+		wantIPv6 bool
+	}{
+		{
+			name: "IPv4-only bridge",
+			network: nettypes.Network{
+				Name:        "v4",
+				Driver:      nettypes.BridgeNetworkDriver,
+				Subnets:     []nettypes.Subnet{mustSubnet("10.89.0.0/24")},
+				IPAMOptions: map[string]string{nettypes.Driver: nettypes.HostLocalIPAMDriver},
+			},
+			wantIPv4: true,
+			wantIPv6: false,
+		},
+		{
+			name: "dual-stack bridge",
+			network: nettypes.Network{
+				Name:        "dual",
+				Driver:      nettypes.BridgeNetworkDriver,
+				IPv6Enabled: true,
+				Subnets:     []nettypes.Subnet{mustSubnet("10.89.0.0/24"), mustSubnet("fd00:1::/64")},
+				IPAMOptions: map[string]string{nettypes.Driver: nettypes.HostLocalIPAMDriver},
+			},
+			wantIPv4: true,
+			wantIPv6: true,
+		},
+		{
+			name: "IPv6-only bridge",
+			network: nettypes.Network{
+				Name:        "v6",
+				Driver:      nettypes.BridgeNetworkDriver,
+				IPv6Enabled: true,
+				Subnets:     []nettypes.Subnet{mustSubnet("fd00:2::/64")},
+				IPAMOptions: map[string]string{nettypes.Driver: nettypes.HostLocalIPAMDriver},
+			},
+			wantIPv4: false,
+			wantIPv6: true,
+		},
+		{
+			name: "4-in-6 encoded IPv4 subnet",
+			network: nettypes.Network{
+				Name:    "v4in6",
+				Driver:  nettypes.BridgeNetworkDriver,
+				Subnets: []nettypes.Subnet{{Subnet: nettypes.IPNet{IPNet: *v4In6Net}}},
+			},
+			wantIPv4: true,
+			wantIPv6: false,
+		},
+		{
+			name: "IPAM driver none has no IPv4 or IPv6",
+			network: nettypes.Network{
+				Name:        "noipam",
+				Driver:      nettypes.MacVLANNetworkDriver,
+				IPAMOptions: map[string]string{nettypes.Driver: nettypes.NoneIPAMDriver},
+			},
+			wantIPv4: false,
+			wantIPv6: false,
+		},
+		{
+			name: "IPAM driver dhcp enables IPv4 without static subnets",
+			network: nettypes.Network{
+				Name:        "dhcp",
+				Driver:      nettypes.MacVLANNetworkDriver,
+				IPAMOptions: map[string]string{nettypes.Driver: nettypes.DHCPIPAMDriver},
+			},
+			wantIPv4: true,
+			wantIPv6: false,
+		},
+		{
+			name: "no subnets and no IPAM options",
+			network: nettypes.Network{
+				Name:   "empty",
+				Driver: nettypes.BridgeNetworkDriver,
+			},
+			wantIPv4: false,
+			wantIPv6: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			report, err := convertLibpodNetworktoDockerNetwork(nil, nil, &tc.network, false)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantIPv4, report.EnableIPv4)
+			assert.Equal(t, tc.wantIPv6, report.EnableIPv6)
+		})
+	}
+}
+
+func TestBuildNetworkFromCreateRequestEnableIPv4(t *testing.T) {
+	stubV6Sub, err := nettypes.ParseCIDR("fd12:3456:789a:bcde::/64")
+	require.NoError(t, err)
+	stubV6 := nettypes.Subnet{Subnet: stubV6Sub}
+
+	newReq := func(version string) *http.Request {
+		path := "/networks/create"
+		if version != "" {
+			path = "/v" + version + path
+		}
+		req := httptest.NewRequest(http.MethodPost, path, nil)
+		if version != "" {
+			req = mux.SetURLVars(req, map[string]string{"version": version})
+		}
+		return req
+	}
+
+	tests := []struct {
+		name            string
+		version         string
+		req             dockerNetwork.CreateRequest
+		wantStatus      int
+		wantErr         string
+		wantWarning     string
+		wantIPv6Enabled bool
+		wantSubnets     []string
+		wantIPAMDriver  string
+		wantAllocCalled bool
+	}{
+		{
+			name:    "default enables IPv4 only",
+			version: "1.48",
+			req:     dockerNetwork.CreateRequest{Name: "default-net"},
+		},
+		{
+			name:    "explicit EnableIPv4 true and EnableIPv6 true creates dual-stack",
+			version: "1.48",
+			req: dockerNetwork.CreateRequest{
+				Name:       "dual-net",
+				EnableIPv4: new(true),
+				EnableIPv6: new(true),
+			},
+			wantIPv6Enabled: true,
+		},
+		{
+			name:    "EnableIPv4 false with EnableIPv6 true and explicit IPv6 subnet",
+			version: "1.48",
+			req: dockerNetwork.CreateRequest{
+				Name:       "v6-explicit",
+				EnableIPv4: new(false),
+				EnableIPv6: new(true),
+				IPAM: &dockerNetwork.IPAM{
+					Config: []dockerNetwork.IPAMConfig{
+						{
+							Subnet:  netip.MustParsePrefix("fd00:1::/64"),
+							Gateway: netip.MustParseAddr("fd00:1::1"),
+						},
+					},
+				},
+			},
+			wantIPv6Enabled: false,
+			wantSubnets:     []string{"fd00:1::/64"},
+		},
+		{
+			name:    "EnableIPv4 false with EnableIPv6 true and no IPAM auto-allocates IPv6",
+			version: "1.48",
+			req: dockerNetwork.CreateRequest{
+				Name:       "v6-auto",
+				EnableIPv4: new(false),
+				EnableIPv6: new(true),
+			},
+			wantIPv6Enabled: false,
+			wantSubnets:     []string{"fd12:3456:789a:bcde::/64"},
+			wantAllocCalled: true,
+		},
+		{
+			name:    "unversioned request honors EnableIPv4 false",
+			version: "",
+			req: dockerNetwork.CreateRequest{
+				Name:       "v6-unversioned",
+				EnableIPv4: new(false),
+				EnableIPv6: new(true),
+			},
+			wantIPv6Enabled: false,
+			wantSubnets:     []string{"fd12:3456:789a:bcde::/64"},
+			wantAllocCalled: true,
+		},
+		{
+			name:    "EnableIPv4 false skips IPv4 IPAM config and keeps IPv6",
+			version: "1.48",
+			req: dockerNetwork.CreateRequest{
+				Name:       "v6-filter-v4",
+				EnableIPv4: new(false),
+				EnableIPv6: new(true),
+				IPAM: &dockerNetwork.IPAM{
+					Config: []dockerNetwork.IPAMConfig{
+						{Subnet: netip.MustParsePrefix("10.10.0.0/24"), Gateway: netip.MustParseAddr("10.10.0.1")},
+						{Subnet: netip.MustParsePrefix("fd00:2::/64"), Gateway: netip.MustParseAddr("fd00:2::1")},
+					},
+				},
+			},
+			wantIPv6Enabled: false,
+			wantSubnets:     []string{"fd00:2::/64"},
+		},
+		{
+			name:    "EnableIPv4 false skips IPv4 Gateway-only and IPRange-only IPAM entries",
+			version: "1.48",
+			req: dockerNetwork.CreateRequest{
+				Name:       "v6-filter-v4-partial",
+				EnableIPv4: new(false),
+				EnableIPv6: new(true),
+				IPAM: &dockerNetwork.IPAM{
+					Config: []dockerNetwork.IPAMConfig{
+						{Gateway: netip.MustParseAddr("10.10.0.1")},
+						{IPRange: netip.MustParsePrefix("10.10.0.128/25")},
+						{Subnet: netip.MustParsePrefix("fd00:4::/64")},
+					},
+				},
+			},
+			wantIPv6Enabled: false,
+			wantSubnets:     []string{"fd00:4::/64"},
+		},
+		{
+			name:    "EnableIPv4 false with only IPv4 IPAM config skips it and auto-allocates IPv6",
+			version: "1.48",
+			req: dockerNetwork.CreateRequest{
+				Name:       "v6-only-v4-ipam",
+				EnableIPv4: new(false),
+				EnableIPv6: new(true),
+				IPAM: &dockerNetwork.IPAM{
+					Config: []dockerNetwork.IPAMConfig{
+						{Subnet: netip.MustParsePrefix("10.10.0.0/24")},
+					},
+				},
+			},
+			wantIPv6Enabled: false,
+			wantSubnets:     []string{"fd12:3456:789a:bcde::/64"},
+			wantAllocCalled: true,
+		},
+		{
+			name:    "bridge rejects EnableIPv4 false with EnableIPv6 false",
+			version: "1.48",
+			req: dockerNetwork.CreateRequest{
+				Name:       "bridge-none",
+				EnableIPv4: new(false),
+				EnableIPv6: new(false),
+			},
+			wantStatus: http.StatusBadRequest,
+			wantErr:    "IPv4 or IPv6 must be enabled",
+		},
+		{
+			name:    "bridge rejects EnableIPv4 false with EnableIPv6 omitted",
+			version: "",
+			req: dockerNetwork.CreateRequest{
+				Name:       "bridge-no-v6",
+				EnableIPv4: new(false),
+			},
+			wantStatus: http.StatusBadRequest,
+			wantErr:    "IPv4 or IPv6 must be enabled",
+		},
+		{
+			name:    "bridge rejects com.docker.network.enable_ipv4=false without EnableIPv6",
+			version: "1.48",
+			req: dockerNetwork.CreateRequest{
+				Name:    "bridge-opt-no-v6",
+				Options: map[string]string{"com.docker.network.enable_ipv4": "false"},
+			},
+			wantStatus: http.StatusBadRequest,
+			wantErr:    "IPv4 or IPv6 must be enabled",
+		},
+		{
+			name:    "macvlan allows EnableIPv4 false and EnableIPv6 false with IPAM none",
+			version: "1.48",
+			req: dockerNetwork.CreateRequest{
+				Name:       "macvlan-noipam",
+				Driver:     nettypes.MacVLANNetworkDriver,
+				EnableIPv4: new(false),
+				EnableIPv6: new(false),
+				IPAM: &dockerNetwork.IPAM{
+					Config: []dockerNetwork.IPAMConfig{
+						{Subnet: netip.MustParsePrefix("10.10.0.0/24")},
+						{Subnet: netip.MustParsePrefix("fd00:3::/64")},
+					},
+				},
+			},
+			wantIPAMDriver: nettypes.NoneIPAMDriver,
+		},
+		{
+			name:    "ipvlan allows EnableIPv4 false and EnableIPv6 false with IPAM none",
+			version: "1.48",
+			req: dockerNetwork.CreateRequest{
+				Name:       "ipvlan-noipam",
+				Driver:     nettypes.IPVLANNetworkDriver,
+				EnableIPv4: new(false),
+				EnableIPv6: new(false),
+			},
+			wantIPAMDriver: nettypes.NoneIPAMDriver,
+		},
+		{
+			name:    "API < 1.48 ignores EnableIPv4 false and keeps dual-stack",
+			version: "1.47",
+			req: dockerNetwork.CreateRequest{
+				Name:       "old-api-dual",
+				EnableIPv4: new(false),
+				EnableIPv6: new(true),
+			},
+			wantIPv6Enabled: true,
+		},
+		{
+			name:    "API < 1.48 ignores EnableIPv4 false on bridge without EnableIPv6",
+			version: "1.47",
+			req: dockerNetwork.CreateRequest{
+				Name:       "old-api-v4",
+				EnableIPv4: new(false),
+			},
+		},
+		{
+			name:    "driver option com.docker.network.enable_ipv4=false disables IPv4",
+			version: "1.48",
+			req: dockerNetwork.CreateRequest{
+				Name:       "opt-disable-v4",
+				EnableIPv6: new(true),
+				Options:    map[string]string{"com.docker.network.enable_ipv4": "false"},
+			},
+			wantSubnets:     []string{"fd12:3456:789a:bcde::/64"},
+			wantAllocCalled: true,
+		},
+		{
+			name:    "top-level EnableIPv4 overrides com.docker.network.enable_ipv4 option",
+			version: "1.48",
+			req: dockerNetwork.CreateRequest{
+				Name:       "override-opt",
+				EnableIPv4: new(true),
+				EnableIPv6: new(true),
+				Options:    map[string]string{"com.docker.network.enable_ipv4": "false"},
+			},
+			wantIPv6Enabled: true,
+		},
+		{
+			name:    "invalid com.docker.network.enable_ipv4 option returns 400",
+			version: "1.48",
+			req: dockerNetwork.CreateRequest{
+				Name:    "bad-opt",
+				Options: map[string]string{"com.docker.network.enable_ipv4": "notabool"},
+			},
+			wantStatus: http.StatusBadRequest,
+			wantErr:    `driver-opt "com.docker.network.enable_ipv4" is not a valid bool`,
+		},
+		{
+			name:    "API < 1.48 still honors com.docker.network.enable_ipv4 driver option",
+			version: "1.47",
+			req: dockerNetwork.CreateRequest{
+				Name:       "old-api-opt",
+				EnableIPv4: new(true),
+				EnableIPv6: new(true),
+				Options:    map[string]string{"com.docker.network.enable_ipv4": "false"},
+			},
+			wantSubnets:     []string{"fd12:3456:789a:bcde::/64"},
+			wantAllocCalled: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			allocCalled := false
+			allocFn := func() (nettypes.Subnet, error) {
+				allocCalled = true
+				return stubV6, nil
+			}
+			origOptCount := len(tc.req.Options)
+
+			got, warning, status, err := buildNetworkFromCreateRequest(newReq(tc.version), tc.req, allocFn)
+			assert.Len(t, tc.req.Options, origOptCount)
+			if tc.wantErr != "" {
+				require.Error(t, err)
+				assert.Equal(t, tc.wantStatus, status)
+				assert.EqualError(t, err, tc.wantErr)
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantWarning, warning)
+			assert.Equal(t, tc.wantIPv6Enabled, got.IPv6Enabled)
+			assert.Equal(t, tc.wantAllocCalled, allocCalled)
+			assert.NotContains(t, got.Options, "com.docker.network.enable_ipv4")
+			if tc.wantIPAMDriver != "" {
+				assert.Equal(t, tc.wantIPAMDriver, got.IPAMOptions[nettypes.Driver])
+			} else {
+				assert.Empty(t, got.IPAMOptions)
+			}
+
+			gotSubnets := make([]string, len(got.Subnets))
+			for i, s := range got.Subnets {
+				gotSubnets[i] = s.Subnet.String()
+			}
+			if len(tc.wantSubnets) == 0 {
+				assert.Empty(t, gotSubnets)
+			} else {
+				assert.Equal(t, tc.wantSubnets, gotSubnets)
+			}
+		})
+	}
+}
+
+func TestAllocateFreeIPv6Subnet(t *testing.T) {
+	_, existing, err := net.ParseCIDR("fd00:1234::/64")
+	require.NoError(t, err)
+
+	sub, err := allocateFreeIPv6Subnet([]*net.IPNet{existing})
+	require.NoError(t, err)
+
+	assert.True(t, netutil.IsIPv6(sub.Subnet.IP))
+	ones, bits := sub.Subnet.Mask.Size()
+	assert.Equal(t, 64, ones)
+	assert.Equal(t, 128, bits)
+	assert.Equal(t, byte(0xfd), sub.Subnet.IP[0])
+	assert.False(t, subnetsIntersect(&sub.Subnet.IPNet, []*net.IPNet{existing}))
+
+	// Exhaustive collision with the entire fd00::/8 ULA block must return an error.
+	_, allULA, err := net.ParseCIDR("fd00::/8")
+	require.NoError(t, err)
+	_, err = allocateFreeIPv6Subnet([]*net.IPNet{allULA})
+	require.Error(t, err)
 }
