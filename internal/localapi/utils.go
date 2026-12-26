@@ -296,3 +296,85 @@ func ValidatePathForLocalAPI(path string) error {
 	}
 	return nil
 }
+
+// TranslateSpecgenHostPathsForMachine rewrites bind/overlay mount sources in s from
+// client paths to guest paths when talking to a machine (LocalAPI Source->Target).
+// Needed when machine mounts remap destinations (e.g. bootc /Users -> /var/mnt/Users)
+// so `podman run -v $PWD:/app` still resolves on the guest.
+//
+// Known gap: podman kube play hostPath volumes are sent as YAML to the server and
+// are not remapped here; use guest paths or bind via podman run/create instead.
+func TranslateSpecgenHostPathsForMachine(ctx context.Context, s *specgen.SpecGenerator) {
+	if s == nil {
+		return
+	}
+	if machineMode := bindings.GetMachineMode(ctx); !machineMode {
+		return
+	}
+
+	conn, err := bindings.GetClient(ctx)
+	if err != nil {
+		logrus.Warnf("machine volume path translation skipped: no client connection: %v", err)
+		return
+	}
+
+	mounts, vmType, err := getMachineMountsAndVMType(conn.URI.String(), conn.URI)
+	if err != nil {
+		logrus.Warnf("machine volume path translation skipped: %v", err)
+		return
+	}
+
+	TranslateSpecgenHostPaths(mounts, vmType, s)
+}
+
+// TranslateSpecgenHostPaths remaps bind and overlay volume sources using the
+// machine mount table. Named volumes are left unchanged.
+func TranslateSpecgenHostPaths(mounts []*vmconfigs.Mount, vmType define.VMType, s *specgen.SpecGenerator) {
+	if s == nil {
+		return
+	}
+
+	for i := range s.Mounts {
+		m := &s.Mounts[i]
+		// Only host bind mounts; tmpfs/named/image mounts have no client path.
+		if m.Type != "" && m.Type != "bind" && m.Type != "nullfs" {
+			continue
+		}
+		if m.Source == "" {
+			continue
+		}
+		mapping, found := IsPathAvailableOnMachine(mounts, vmType, m.Source)
+		if !found {
+			warnUnmappedMachineBindSource(m.Source)
+			continue
+		}
+		logrus.Debugf("Translated bind mount source %q -> %q", m.Source, mapping.RemotePath)
+		m.Source = mapping.RemotePath
+	}
+
+	for i := range s.OverlayVolumes {
+		ov := s.OverlayVolumes[i]
+		if ov == nil || ov.Source == "" {
+			continue
+		}
+		mapping, found := IsPathAvailableOnMachine(mounts, vmType, ov.Source)
+		if !found {
+			warnUnmappedMachineBindSource(ov.Source)
+			continue
+		}
+		logrus.Debugf("Translated overlay volume source %q -> %q", ov.Source, mapping.RemotePath)
+		ov.Source = mapping.RemotePath
+	}
+}
+
+// warnUnmappedMachineBindSource logs when a client-side absolute path will be
+// sent to the guest unchanged (not under any machine mount).
+func warnUnmappedMachineBindSource(src string) {
+	if !filepath.IsAbs(src) {
+		return
+	}
+	if err := fileutils.Exists(src); err != nil {
+		return
+	}
+	logrus.Debugf("path %q is not under a machine mount; using it as a guest path (bind may fail if missing in the VM)", src)
+}

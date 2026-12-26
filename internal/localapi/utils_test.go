@@ -5,10 +5,12 @@ package localapi
 import (
 	"testing"
 
+	spec "github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.podman.io/podman/v6/pkg/machine/define"
 	"go.podman.io/podman/v6/pkg/machine/vmconfigs"
+	"go.podman.io/podman/v6/pkg/specgen"
 )
 
 func TestIsPathAvailableOnMachine_Unix(t *testing.T) {
@@ -167,4 +169,36 @@ func TestIsPathAvailableOnMachine_Unix(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTranslateSpecgenHostPaths_BootcRemap(t *testing.T) {
+	mounts := []*vmconfigs.Mount{
+		{Source: "/Users", Target: "/var/mnt/Users"},
+		{Source: "/private", Target: "/var/mnt/private"},
+	}
+
+	s := &specgen.SpecGenerator{
+		ContainerBasicConfig: specgen.ContainerBasicConfig{},
+		ContainerStorageConfig: specgen.ContainerStorageConfig{
+			Mounts: []spec.Mount{
+				{Type: "bind", Source: "/Users/me/proj", Destination: "/app"},
+				{Type: "tmpfs", Source: "tmpfs", Destination: "/tmp/x"},
+				{Type: "bind", Source: "/not/mounted/here", Destination: "/other"},
+			},
+			OverlayVolumes: []*specgen.OverlayVolume{
+				{Source: "/Users/me/lower", Destination: "/ovl"},
+			},
+			Volumes: []*specgen.NamedVolume{
+				{Name: "myvol", Dest: "/data"},
+			},
+		},
+	}
+
+	TranslateSpecgenHostPaths(mounts, define.AppleHvVirt, s)
+
+	assert.Equal(t, "/var/mnt/Users/me/proj", s.Mounts[0].Source)
+	assert.Equal(t, "tmpfs", s.Mounts[1].Source, "tmpfs source must stay")
+	assert.Equal(t, "/not/mounted/here", s.Mounts[2].Source, "unmapped bind left as-is")
+	assert.Equal(t, "/var/mnt/Users/me/lower", s.OverlayVolumes[0].Source)
+	assert.Equal(t, "myvol", s.Volumes[0].Name, "named volume unchanged")
 }

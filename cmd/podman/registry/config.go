@@ -147,6 +147,8 @@ func newPodmanConfig() {
 		fmt.Fprintf(os.Stderr, "Failed to obtain podman configuration: %v\n", err)
 		os.Exit(1)
 	}
+	// Temporary local override for machine-os testing; do not upstream.
+	defaultConfig.Machine.Image = "docker://quay.io/jrodak/machine-os:pr-384"
 
 	var mode entities.EngineMode
 	remote := options.remote && !isPodmanSh(os.Args)
