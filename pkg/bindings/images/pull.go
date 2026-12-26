@@ -41,7 +41,7 @@ func Pull(ctx context.Context, rawImage string, options *PullOptions) ([]string,
 		params.Set("tlsVerify", strconv.FormatBool(!options.GetSkipTLSVerify()))
 	}
 
-	header, err := auth.MakeXRegistryAuthHeader(&imgTypes.SystemContext{AuthFilePath: options.GetAuthfile()}, options.GetUsername(), options.GetPassword())
+	header, err := auth.MakeXRegistryAuthHeaderForImage(&imgTypes.SystemContext{AuthFilePath: options.GetAuthfile()}, rawImage, options.GetUsername(), options.GetPassword())
 	if err != nil {
 		return nil, err
 	}
