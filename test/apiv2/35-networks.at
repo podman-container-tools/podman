@@ -214,9 +214,56 @@ t GET libpod/networks/nogw-net/json 200 \
 t GET networks/nogw-net 200 \
   .Name=nogw-net \
   .Internal=true \
+  .EnableIPv4=true \
+  .EnableIPv6=false \
   .IPAM.Config[0].Subnet~[0-9]
 t GET networks 200
 t DELETE networks/nogw-net 204
+
+# EnableIPv4 on POST /networks/create and GET /networks (Docker API v1.48)
+# IPv6-only network with explicit IPv6 subnet
+t POST /v1.48/networks/create Name=ipv6only-explicit EnableIPv4=false EnableIPv6=true \
+  IPAM='{"Config":[{"Subnet":"fd00:48:1::/64","Gateway":"fd00:48:1::1"}]}' 201 \
+  .Id~[0-9a-f]\\{64\\}
+t GET networks/ipv6only-explicit 200 \
+  .Name=ipv6only-explicit \
+  .EnableIPv4=false \
+  .EnableIPv6=true \
+  '.IPAM.Config|length=1' \
+  .IPAM.Config[0].Subnet=fd00:48:1::/64 \
+  .IPAM.Config[0].Gateway=fd00:48:1::1
+t GET networks?filters='{"name":["ipv6only-explicit"]}' 200 \
+  length=1 \
+  .[0].EnableIPv4=false \
+  .[0].EnableIPv6=true
+t DELETE networks/ipv6only-explicit 204
+
+# IPv6-only network with auto-allocated IPv6 subnet (no IPAM config)
+t POST /v1.48/networks/create Name=ipv6only-auto EnableIPv4=false EnableIPv6=true 201 \
+  .Id~[0-9a-f]\\{64\\}
+t GET networks/ipv6only-auto 200 \
+  .Name=ipv6only-auto \
+  .EnableIPv4=false \
+  .EnableIPv6=true \
+  '.IPAM.Config|length=1' \
+  .IPAM.Config[0].Subnet~fd.*::/64$
+t DELETE networks/ipv6only-auto 204
+
+# Bridge network rejects disabling both IPv4 and IPv6
+t POST /v1.48/networks/create Name=bridge-neither EnableIPv4=false EnableIPv6=false 400 \
+  .message="IPv4 or IPv6 must be enabled"
+t POST /networks/create Name=bridge-no-v6 EnableIPv4=false 400 \
+  .message="IPv4 or IPv6 must be enabled"
+
+# API < 1.48 ignores EnableIPv4=false and keeps IPv4 enabled (dual-stack)
+t POST /v1.47/networks/create Name=oldapi-dual EnableIPv4=false EnableIPv6=true 201 \
+  .Id~[0-9a-f]\\{64\\}
+t GET networks/oldapi-dual 200 \
+  .Name=oldapi-dual \
+  .EnableIPv4=true \
+  .EnableIPv6=true \
+  '.IPAM.Config|length=2'
+t DELETE networks/oldapi-dual 204
 
 #
 # test networks with containers
