@@ -83,33 +83,28 @@ func farmUpdate(cmd *cobra.Command, args []string) error {
 		}
 
 		if val, ok := cfg.Farm.List[farmName]; ok {
-			cMap := make(map[string]int)
-			for _, c := range val {
-				cMap[c] = 0
-			}
-
 			for _, cRemove := range updateOpts.Remove {
-				connections := cfg.Farm.List[farmName]
-				if slices.Contains(connections, cRemove) {
-					delete(cMap, cRemove)
-				} else {
+				if !slices.Contains(val, cRemove) {
 					return fmt.Errorf("cannot remove from farm, %q is not a connection in the farm", cRemove)
 				}
 			}
 
-			for _, cAdd := range updateOpts.Add {
-				if _, ok := cfg.Connection.Connections[cAdd]; ok {
-					if _, ok := cMap[cAdd]; !ok {
-						cMap[cAdd] = 0
-					}
-				} else {
-					return fmt.Errorf("cannot add to farm, %q is not a system connection", cAdd)
+			// Keep the order of the farm's connections: drop the removed
+			// ones and append the added ones.
+			updatedConnections := make([]string, 0, len(val)+len(updateOpts.Add))
+			for _, c := range val {
+				if !slices.Contains(updateOpts.Remove, c) && !slices.Contains(updatedConnections, c) {
+					updatedConnections = append(updatedConnections, c)
 				}
 			}
 
-			updatedConnections := []string{}
-			for k := range cMap {
-				updatedConnections = append(updatedConnections, k)
+			for _, cAdd := range updateOpts.Add {
+				if _, ok := cfg.Connection.Connections[cAdd]; !ok {
+					return fmt.Errorf("cannot add to farm, %q is not a system connection", cAdd)
+				}
+				if !slices.Contains(updatedConnections, cAdd) {
+					updatedConnections = append(updatedConnections, cAdd)
+				}
 			}
 			cfg.Farm.List[farmName] = updatedConnections
 		}

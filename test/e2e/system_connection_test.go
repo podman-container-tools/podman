@@ -344,6 +344,26 @@ QA-UDS1 unix:///run/user/podman/podman.sock  false true
 			Expect(session.OutputToString()).To(Equal("farm1 [] true true"))
 		})
 
+		It("adding a connection to a farm again does not duplicate it", func() {
+			const uri = "tcp://localhost:8888"
+			podmanTest.PodmanExitCleanly("system", "connection", "add", "--farm", "farm1", "QA", uri)
+			podmanTest.PodmanExitCleanly("system", "connection", "add", "--farm", "farm1", "QA", uri)
+
+			session := podmanTest.PodmanExitCleanly(farmListCmd...)
+			Expect(session.OutputToString()).To(Equal("farm1 [QA] true true"))
+		})
+
+		It("removing a connection that is in a farm twice removes it from the farm", func() {
+			// Write the file directly, the commands should not create duplicates
+			connections := `{"connection":{"default":"QA","connections":{"QA":{"uri":"ssh://root@podman.test:2222/run/podman/podman.sock"}}},"farm":{"default":"farm1","list":{"farm1":["QA","QA"]}}}`
+			err := os.WriteFile(os.Getenv("PODMAN_CONNECTIONS_CONF"), []byte(connections), 0o600)
+			Expect(err).ToNot(HaveOccurred())
+
+			podmanTest.PodmanExitCleanly("system", "connection", "remove", "QA")
+			session := podmanTest.PodmanExitCleanly(farmListCmd...)
+			Expect(session.OutputToString()).To(Equal("farm1 [] true true"))
+		})
+
 		It("remove", func() {
 			session := podmanTest.Podman([]string{
 				"system", "connection", "add",
