@@ -104,6 +104,20 @@ and other data will be preserved." />
 			Condition="(SKIP_CONFIG_FILE_CREATION = 1) OR (MACHINE_PROVIDER_CONFIG_FILE_PATH) OR (MAIN_EXECUTABLE_FILE_PATH)" />
 
 		<CustomAction Id="OpenGuide" DllEntry="WixShellExec" Impersonate="yes" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" />
+		<!--
+			An upgrade may terminate win-sshproxy (via Restart Manager) while the
+			WSL machine keeps running, breaking API forwarding. Use WixQuietExec
+			to silently restore forwarding after the new binaries are installed.
+			The command is a no-op when no machines need recovery, and Return="ignore"
+			keeps a recovery failure from failing the installation.
+		-->
+		<SetProperty Id="EnsureAPIForwarding" Value="&quot;[#MainExecutableFile]&quot; system ensure-api-forwarding"
+				Before="EnsureAPIForwarding" Sequence="execute" Condition="WIX_UPGRADE_DETECTED AND NOT REMOVE~=&quot;ALL&quot;" />
+		<CustomAction Id="EnsureAPIForwarding" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec"
+					Execute="deferred" Impersonate="yes" Return="ignore" />
+		<InstallExecuteSequence>
+			<Custom Action="EnsureAPIForwarding" Before="InstallFinalize" Condition="WIX_UPGRADE_DETECTED AND NOT REMOVE~=&quot;ALL&quot;" />
+		</InstallExecuteSequence>
 		<util:BroadcastEnvironmentChange />
 		<Feature Id="Complete" Level="1">
 			<ComponentRef Id="INSTALLDIR_Component" />
