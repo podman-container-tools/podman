@@ -31,6 +31,7 @@ import (
 	"go.podman.io/podman/v6/pkg/util"
 	"go.podman.io/storage"
 	"go.podman.io/storage/pkg/stringid"
+	storageTypes "go.podman.io/storage/types"
 )
 
 // Contains the public Runtime API for containers
@@ -1471,4 +1472,16 @@ func (r *Runtime) StorageContainers() ([]storage.Container, error) {
 
 func (r *Runtime) IsBuildahContainer(id string) (bool, error) {
 	return buildah.IsContainer(id, r.store)
+}
+
+// BuildahContainerLabels returns the labels configured on a Buildah container.
+func (r *Runtime) BuildahContainerLabels(id string) (map[string]string, error) {
+	builder, err := buildah.OpenBuilder(r.store, id)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, storageTypes.ErrContainerUnknown
+		}
+		return nil, err
+	}
+	return builder.Labels(), nil
 }
