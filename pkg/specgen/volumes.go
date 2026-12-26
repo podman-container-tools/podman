@@ -109,8 +109,8 @@ func GenVolumeMounts(volumeFlag []string) (map[string]spec.Mount, map[string]*Na
 
 		src = splitVol[0]
 
-		// Support relative paths beginning with ./
-		if strings.HasPrefix(src, "./") {
+		// Support relative paths beginning with .
+		if strings.HasPrefix(src, ".") {
 			path, err := filepath.EvalSymlinks(src)
 			if err != nil {
 				return nil, nil, nil, err
@@ -144,7 +144,7 @@ func GenVolumeMounts(volumeFlag []string) (map[string]spec.Mount, map[string]*Na
 			}
 		}
 
-		if strings.HasPrefix(src, "/") || strings.HasPrefix(src, ".") || IsHostWinPath(src) {
+		if strings.HasPrefix(src, "/") || IsHostWinPath(src) {
 			// This is not a named volume
 			overlayFlag := false
 			upperDirFlag := false
