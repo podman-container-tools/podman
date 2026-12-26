@@ -566,4 +566,73 @@ _EOF
     run_podman rmi -f $imgname
 }
 
+@test "podman update - reschedule the active startup healthcheck" {
+    run_podman run -d --network=none --health-cmd=true --health-interval=1h \
+               --health-startup-cmd=false --health-startup-interval=1m \
+               "$IMAGE" /home/podman/pause
+    local cid="$output"
+
+    run_podman update --health-startup-interval=25s "$cid"
+    run -0 systemctl show --property=TimersMonotonic "libpod-healthcheck-$cid-startup-*.timer"
+    assert "$output" =~ "OnUnitInactiveUSec=25s" "updated startup healthcheck interval"
+
+    run_podman rm -t 0 -f "$cid"
+}
+
+@test "podman update - healthcheck timer follows the updated healthcheck" {
+    local ctrname="c-h-update-$(safename)"
+
+    # A healthcheck that is enabled in two steps gets its timer with the command.
+    run_podman run -d --name $ctrname --network=none --no-healthcheck $IMAGE /home/podman/pause
+    cid="$output"
+    run_podman update --health-interval 1h $ctrname
+    run_podman update --health-cmd "echo regular" $ctrname
+
+    run -0 systemctl list-units --all --plain --no-legend "libpod-healthcheck-$cid*.timer"
+    assert "$output" =~ "libpod-healthcheck-$cid-[0-9a-f]+\.timer " "timer of the newly enabled healthcheck"
+
+    run_podman rm -f -t0 $ctrname
+
+    # A pending startup healthcheck that is removed hands over to the regular one.
+    run_podman run -d --name $ctrname --network=none \
+               --health-cmd "echo regular"           \
+               --health-interval 1h                  \
+               --health-startup-cmd false            \
+               --health-startup-interval 1s          \
+               $IMAGE /home/podman/pause
+    cid="$output"
+    run_podman update --health-startup-cmd none $ctrname
+
+    run -0 systemctl list-units --all --plain --no-legend "libpod-healthcheck-$cid*.timer"
+    assert "$output" =~ "libpod-healthcheck-$cid-[0-9a-f]+\.timer " "timer of the regular healthcheck"
+    assert "$output" !~ "-startup-" "timer of the removed startup healthcheck"
+
+    # A startup healthcheck that gets its command back is used from the next start.
+    run_podman update --health-startup-cmd false $ctrname
+    run_podman healthcheck run $ctrname
+
+    run_podman rm -f -t0 $ctrname
+
+    run -0 systemctl list-units --all --plain --no-legend "libpod-healthcheck-$cid*"
+    assert "$output" == "" "no healthcheck units leaked"
+
+    # An initialized container still starts after the same two updates.
+    run_podman create --name $ctrname --network=none \
+               --health-cmd "echo regular"           \
+               --health-interval disable             \
+               --health-startup-cmd false            \
+               --health-startup-interval 1h          \
+               --health-startup-success 2            \
+               $IMAGE /home/podman/pause
+    run_podman init $ctrname
+    run_podman update --health-startup-cmd none $ctrname
+    run_podman update --health-startup-cmd "printf startup" $ctrname
+    local since
+    since=$(date --iso-8601=ns)
+    run_podman start $ctrname
+    _check_health $ctrname "First check after init" 'Log[0].Output | "startup"' "$since" "healthy"
+
+    run_podman rm -f -t0 $ctrname
+}
+
 # vim: filetype=sh

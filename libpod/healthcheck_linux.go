@@ -117,6 +117,15 @@ func (c *Container) removeTransientFiles(ctx context.Context, isStartup bool, un
 	if c.disableHealthCheckSystemd(isStartup) {
 		return nil
 	}
+	if unitName == "" {
+		unitName = c.hcUnitName(isStartup, true)
+	}
+	return removeHealthCheckUnit(ctx, unitName)
+}
+
+// removeHealthCheckUnit removes the named systemd timer and service even if
+// the healthcheck that created them is no longer configured.
+func removeHealthCheckUnit(ctx context.Context, unitName string) error {
 	conn, err := systemd.ConnectToDBUS()
 	if err != nil {
 		return fmt.Errorf("unable to get systemd connection to remove healthchecks: %w", err)
@@ -127,9 +136,6 @@ func (c *Container) removeTransientFiles(ctx context.Context, isStartup bool, un
 	// clean up as much as possible.
 	stopErrors := []error{}
 
-	if unitName == "" {
-		unitName = c.hcUnitName(isStartup, true)
-	}
 	// Stop the timer before the service to make sure the timer does not
 	// fire after the service is stopped.
 	timerChan := make(chan string)

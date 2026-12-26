@@ -233,70 +233,6 @@ func (u *UpdateHealthCheckConfig) IsHealthCheckCommandSet(healthCheck *manifest.
 	return healthCheck == nil && !containsStartupHealthCheckCmd && containsFlags
 }
 
-func (u *UpdateHealthCheckConfig) SetNewStartupHealthCheckConfigTo(healthCheckOptions *HealthCheckOptions) bool {
-	changed := false
-
-	if u.HealthStartupCmd != nil {
-		healthCheckOptions.Cmd = *u.HealthStartupCmd
-		changed = true
-	}
-
-	if u.HealthStartupInterval != nil {
-		healthCheckOptions.Interval = *u.HealthStartupInterval
-		changed = true
-	}
-
-	if u.HealthStartupRetries != nil {
-		healthCheckOptions.Retries = int(*u.HealthStartupRetries)
-		changed = true
-	}
-
-	if u.HealthStartupTimeout != nil {
-		healthCheckOptions.Timeout = *u.HealthStartupTimeout
-		changed = true
-	}
-
-	if u.HealthStartupSuccess != nil {
-		healthCheckOptions.Successes = int(*u.HealthStartupSuccess)
-		changed = true
-	}
-
-	healthCheckOptions.StartPeriod = "1s"
-
-	return changed
-}
-
-func (u *UpdateHealthCheckConfig) SetNewHealthCheckConfigTo(healthCheckOptions *HealthCheckOptions) bool {
-	changed := false
-
-	if u.HealthCmd != nil {
-		healthCheckOptions.Cmd = *u.HealthCmd
-		changed = true
-	}
-
-	if u.HealthInterval != nil {
-		healthCheckOptions.Interval = *u.HealthInterval
-		changed = true
-	}
-
-	if u.HealthRetries != nil {
-		healthCheckOptions.Retries = int(*u.HealthRetries)
-		changed = true
-	}
-
-	if u.HealthTimeout != nil {
-		healthCheckOptions.Timeout = *u.HealthTimeout
-		changed = true
-	}
-
-	if u.HealthStartPeriod != nil {
-		healthCheckOptions.StartPeriod = *u.HealthStartPeriod
-		changed = true
-	}
-
-	return changed
-}
-
 func GetValidHealthCheckDestination(destination string) (string, error) {
 	if destination == HealthCheckEventsLoggerDestination || destination == DefaultHealthCheckLocalDestination {
 		return destination, nil
@@ -344,15 +280,6 @@ func (u *UpdateHealthCheckConfig) GetNewGlobalHealthCheck() (GlobalHealthCheckOp
 	}
 
 	return globalOptions, nil
-}
-
-type HealthCheckOptions struct {
-	Cmd         string
-	Interval    string
-	Retries     int
-	Timeout     string
-	StartPeriod string
-	Successes   int
 }
 
 type GlobalHealthCheckOptions struct {
