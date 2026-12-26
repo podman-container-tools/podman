@@ -290,4 +290,33 @@ load helpers
     run_podman pod rm -t 0 -f $rand_value
 }
 
+@test "podman ps --external with label filters" {
+    local suffix=$(random_string 8)
+    local keep_ctr="label-keep-${suffix}"
+    local other_ctr="label-other-${suffix}"
+
+    run buildah from --name "$keep_ctr" scratch
+    assert "$status" -eq 0 "buildah from $keep_ctr"
+    run buildah config --label keep=true "$keep_ctr"
+    assert "$status" -eq 0 "buildah config --label on $keep_ctr"
+
+    run buildah from --name "$other_ctr" scratch
+    assert "$status" -eq 0 "buildah from $other_ctr"
+
+    run_podman ps -a --external --filter "name=^label-.*-${suffix}$" --filter 'label=keep' --format '{{.Names}}'
+    is "$output" "$keep_ctr" "label=keep matches labeled buildah container"
+
+    run_podman ps -a --external --filter "name=^label-.*-${suffix}$" --filter 'label=keep=true' --format '{{.Names}}'
+    is "$output" "$keep_ctr" "label=keep=true matches labeled buildah container"
+
+    run_podman ps -a --external --filter "name=^label-.*-${suffix}$" --filter 'label!=keep' --format '{{.Names}}'
+    is "$output" "$other_ctr" "label!=keep excludes labeled buildah container"
+
+    run_podman ps -a --external --filter "name=^${keep_ctr}$" --format '{{.Labels}}'
+    assert "$output" =~ "keep=true" ".Labels includes buildah container label"
+
+    run buildah rm "$keep_ctr" "$other_ctr"
+    assert "$status" -eq 0 "cleanup buildah containers"
+}
+
 # vim: filetype=sh

@@ -346,6 +346,11 @@ func ListStorageContainer(rt *libpod.Runtime, ctr storage.Container) (entities.L
 
 	if buildahCtr {
 		ps.Command = []string{"buildah"}
+		labels, err := rt.BuildahContainerLabels(ctr.ID)
+		if err != nil {
+			return ps, fmt.Errorf("getting buildah container labels for container %s: %w", ctr.ID, err)
+		}
+		ps.Labels = labels
 	} else {
 		ps.Command = []string{"storage"}
 	}
