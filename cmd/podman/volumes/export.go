@@ -2,7 +2,6 @@ package volumes
 
 import (
 	"errors"
-	"fmt"
 	"os"
 
 	"github.com/spf13/cobra"
@@ -10,6 +9,7 @@ import (
 	"go.podman.io/podman/v6/cmd/podman/common"
 	"go.podman.io/podman/v6/cmd/podman/registry"
 	"go.podman.io/podman/v6/pkg/domain/entities"
+	"go.podman.io/podman/v6/pkg/util"
 	"golang.org/x/term"
 )
 
@@ -47,10 +47,7 @@ func export(cmd *cobra.Command, args []string) error {
 	exportOpts := entities.VolumeExportOptions{}
 
 	if targetPath != "" {
-		targetFile, err := os.Create(targetPath)
-		if err != nil {
-			return fmt.Errorf("unable to create target file path %q: %w", targetPath, err)
-		}
+		targetFile := util.NewLazyFile(targetPath)
 		defer targetFile.Close()
 		exportOpts.Output = targetFile
 	} else {
