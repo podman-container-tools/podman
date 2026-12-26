@@ -626,6 +626,10 @@ func (r *Runtime) setupContainer(ctx context.Context, ctr *Container) (_ *Contai
 		ctr.config.Mounts = append(ctr.config.Mounts, ctr.config.ShmDir)
 	}
 
+	if ctr.config.RootfsImageID != "" && ctr.config.RootfsImageManifestDescriptor == nil {
+		ctr.config.RootfsImageManifestDescriptor = r.ImageManifestDescriptor(ctx, ctr.config.RootfsImageID)
+	}
+
 	// Add the container to the state
 	// TODO: May be worth looking into recovering from name/ID collisions here
 	if ctr.config.Pod != "" {

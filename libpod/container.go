@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	spec "github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/sirupsen/logrus"
 	"go.podman.io/common/libnetwork/pasta"
@@ -453,6 +454,23 @@ func (c *Container) Namespace() string {
 // Image returns the ID and name of the image used as the container's rootfs.
 func (c *Container) Image() (string, string) {
 	return c.config.RootfsImageID, c.config.RootfsImageName
+}
+
+// ImageManifestDescriptor returns a copy of the OCI descriptor for the
+// platform-specific image manifest recorded when the container was created.
+func (c *Container) ImageManifestDescriptor() *ocispec.Descriptor {
+	if c.config.RootfsImageManifestDescriptor == nil {
+		return nil
+	}
+	desc := *c.config.RootfsImageManifestDescriptor
+	if desc.Platform != nil {
+		plat := *desc.Platform
+		desc.Platform = &plat
+	}
+	if len(desc.Annotations) > 0 {
+		desc.Annotations = maps.Clone(desc.Annotations)
+	}
+	return &desc
 }
 
 // RawImageName returns the unprocessed and not-normalized user-specified image
