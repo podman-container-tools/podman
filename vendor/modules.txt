@@ -498,7 +498,7 @@ github.com/nxadm/tail/ratelimiter
 github.com/nxadm/tail/util
 github.com/nxadm/tail/watch
 github.com/nxadm/tail/winfile
-# github.com/onsi/ginkgo/v2 v2.39.0
+# github.com/onsi/ginkgo/v2 v2.39.1
 ## explicit; go 1.26.7
 github.com/onsi/ginkgo/v2
 github.com/onsi/ginkgo/v2/config
@@ -814,8 +814,8 @@ go.podman.io/buildah/pkg/tmpdir
 go.podman.io/buildah/pkg/util
 go.podman.io/buildah/pkg/volumes
 go.podman.io/buildah/util
-# go.podman.io/common v0.70.1-0.20261212231600-cdca706393d0
-## explicit; go 1.26.0
+# go.podman.io/common v0.70.1-0.20261212231600-cdca706393d0 => github.com/dklima/container-libs/common v0.0.0-20261223235432-fae27046faec
+## explicit; go 1.26.7
 go.podman.io/common/internal
 go.podman.io/common/libimage
 go.podman.io/common/libimage/define
@@ -881,8 +881,8 @@ go.podman.io/common/pkg/umask
 go.podman.io/common/pkg/util
 go.podman.io/common/pkg/version
 go.podman.io/common/version
-# go.podman.io/image/v5 v5.42.2-0.20261212231600-cdca706393d0
-## explicit; go 1.26.0
+# go.podman.io/image/v5 v5.42.2-0.20261212231600-cdca706393d0 => github.com/dklima/container-libs/image/v5 v5.0.0-20261223235432-fae27046faec
+## explicit; go 1.26.7
 go.podman.io/image/v5/copy
 go.podman.io/image/v5/directory
 go.podman.io/image/v5/directory/explicitfilepath
@@ -959,8 +959,8 @@ go.podman.io/image/v5/transports
 go.podman.io/image/v5/transports/alltransports
 go.podman.io/image/v5/types
 go.podman.io/image/v5/version
-# go.podman.io/storage v1.65.2-0.20261212231600-cdca706393d0
-## explicit; go 1.26.0
+# go.podman.io/storage v1.65.2-0.20261212231600-cdca706393d0 => github.com/dklima/container-libs/storage v0.0.0-20261223235432-fae27046faec
+## explicit; go 1.26.7
 go.podman.io/storage
 go.podman.io/storage/drivers
 go.podman.io/storage/drivers/btrfs
@@ -1276,3 +1276,6 @@ tags.cncf.io/container-device-interface/pkg/parser
 # tags.cncf.io/container-device-interface/specs-go v1.1.1
 ## explicit; go 1.19
 tags.cncf.io/container-device-interface/specs-go
+# go.podman.io/common => github.com/dklima/container-libs/common v0.0.0-20261223235432-fae27046faec
+# go.podman.io/image/v5 => github.com/dklima/container-libs/image/v5 v5.0.0-20261223235432-fae27046faec
+# go.podman.io/storage => github.com/dklima/container-libs/storage v0.0.0-20261223235432-fae27046faec

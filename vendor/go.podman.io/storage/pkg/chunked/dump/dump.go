@@ -106,17 +106,24 @@ func getStMode(mode uint32, typ string) (uint32, error) {
 	return mode, nil
 }
 
-func dumpNode(out io.Writer, added map[string]*minimal.FileMetadata, links map[string]int, verityDigests map[string]string, entry *minimal.FileMetadata) error {
+// dumpNode writes entry, and any missing parent directory, to out.
+// dirs maps the cleaned path of every directory present in the TOC to its entry; it is used so
+// that a directory listed after its children is emitted with its real metadata, instead of
+// a synthesized one, when it is created implicitly as a parent.
+func dumpNode(out io.Writer, added map[string]*minimal.FileMetadata, dirs map[string]*minimal.FileMetadata, links map[string]int, verityDigests map[string]string, entry *minimal.FileMetadata) error {
 	path := createpath.CleanAbsPath(entry.Name)
 
 	parent := filepath.Dir(path)
 	if _, found := added[parent]; !found && path != "/" {
-		parentEntry := &minimal.FileMetadata{
-			Name: parent,
-			Type: minimal.TypeDir,
-			Mode: 0o755,
+		parentEntry, ok := dirs[parent]
+		if !ok {
+			parentEntry = &minimal.FileMetadata{
+				Name: parent,
+				Type: minimal.TypeDir,
+				Mode: 0o755,
+			}
 		}
-		if err := dumpNode(out, added, links, verityDigests, parentEntry); err != nil {
+		if err := dumpNode(out, added, dirs, links, verityDigests, parentEntry); err != nil {
 			return err
 		}
 
@@ -237,6 +244,12 @@ func GenerateDump(tocI any, verityDigests map[string]string) (io.Reader, error) 
 
 		links := make(map[string]int)
 		added := make(map[string]*minimal.FileMetadata)
+		dirs := make(map[string]*minimal.FileMetadata)
+		for i := range toc.Entries {
+			if e := &toc.Entries[i]; e.Type == minimal.TypeDir {
+				dirs[createpath.CleanAbsPath(e.Name)] = e
+			}
+		}
 		for _, e := range toc.Entries {
 			if e.Linkname == "" {
 				continue
@@ -254,7 +267,7 @@ func GenerateDump(tocI any, verityDigests map[string]string) (io.Reader, error) 
 				Mode: 0o755,
 			}
 
-			if err := dumpNode(w, added, links, verityDigests, root); err != nil {
+			if err := dumpNode(w, added, dirs, links, verityDigests, root); err != nil {
 				pipeW.CloseWithError(err)
 				closed = true
 				return
@@ -265,7 +278,7 @@ func GenerateDump(tocI any, verityDigests map[string]string) (io.Reader, error) 
 			if e.Type == minimal.TypeChunk {
 				continue
 			}
-			if err := dumpNode(w, added, links, verityDigests, &e); err != nil {
+			if err := dumpNode(w, added, dirs, links, verityDigests, &e); err != nil {
 				pipeW.CloseWithError(err)
 				closed = true
 				return

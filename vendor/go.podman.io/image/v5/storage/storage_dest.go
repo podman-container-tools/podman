@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -52,6 +53,11 @@ var (
 	// with an expected size that doesn't match the reader.
 	ErrBlobSizeMismatch = errors.New("blob size mismatch")
 )
+
+// buildahTemporaryRepo matches the name that Buildah gives to an image without a tag
+// during the commit, and removes after it. Such a name must not get a digest record,
+// because the record would stay until the image is deleted.
+var buildahTemporaryRepo = regexp.MustCompile(`^docker\.io/library/[0-9a-f]{64}-tmp$`)
 
 type storageImageDestination struct {
 	impl.Compat
@@ -1506,19 +1512,20 @@ func (s *storageImageDestination) CommitWithOptions(ctx context.Context, options
 	}
 	// Set up to save the options.UnparsedToplevel's manifest if it differs from
 	// the per-platform one, which is saved below.
+	var toplevelManifestDigest digest.Digest
 	if !bytes.Equal(toplevelManifest, s.manifest) {
-		manifestDigest, err := manifest.Digest(toplevelManifest)
+		toplevelManifestDigest, err = manifest.Digest(toplevelManifest)
 		if err != nil {
 			return fmt.Errorf("digesting top-level manifest: %w", err)
 		}
-		key, err := manifestBigDataKey(manifestDigest)
+		key, err := manifestBigDataKey(toplevelManifestDigest)
 		if err != nil {
 			return err
 		}
 		imgOptions.BigData = append(imgOptions.BigData, storage.ImageBigDataOption{
 			Key:    key,
 			Data:   toplevelManifest,
-			Digest: manifestDigest,
+			Digest: toplevelManifestDigest,
 		})
 	}
 	// Set up to save the image's manifest.  Allow looking it up by digest by using the key convention defined by the Store.
@@ -1626,11 +1633,19 @@ func (s *storageImageDestination) CommitWithOptions(ctx context.Context, options
 		}
 	}()
 
-	// Add the reference's name on the image.  We don't need to worry about avoiding duplicate
-	// values because AddNames() will deduplicate the list that we pass to it.
 	if name := s.imageRef.DockerReference(); name != nil {
-		if err := s.imageRef.transport.store.AddNames(img.ID, []string{name.String()}); err != nil {
-			return fmt.Errorf("adding names %v to image %q: %w", name, img.ID, err)
+		if buildahTemporaryRepo.MatchString(name.Name()) {
+			if err := s.imageRef.transport.store.AddNames(img.ID, []string{name.String()}); err != nil {
+				return fmt.Errorf("adding name %q to image %q: %w", name.String(), img.ID, err)
+			}
+		} else {
+			digests := []digest.Digest{s.manifestDigest}
+			if toplevelManifestDigest != "" {
+				digests = append(digests, toplevelManifestDigest)
+			}
+			if err := s.imageRef.transport.store.AddImageNameWithDigests(img.ID, name.String(), digests); err != nil {
+				return fmt.Errorf("adding name %q to image %q: %w", name.String(), img.ID, err)
+			}
 		}
 		logrus.Debugf("added name %q to image %q", name, img.ID)
 	}
