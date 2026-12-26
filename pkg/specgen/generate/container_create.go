@@ -128,11 +128,7 @@ func MakeContainer(ctx context.Context, rt *libpod.Runtime, s *specgen.SpecGener
 			return nil, nil, nil, err
 		}
 		s.UserNS = defaultNS
-		value := string(s.UserNS.NSMode)
-		if s.UserNS.Value != "" {
-			value = value + ":" + s.UserNS.Value
-		}
-		mappings, err := util.ParseIDMapping(namespaces.UsernsMode(value), nil, nil, "", "")
+		mappings, err := util.ParseIDMapping(namespaces.UsernsMode(s.UserNS.String()), nil, nil, "", "")
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -238,10 +234,13 @@ func MakeContainer(ctx context.Context, rt *libpod.Runtime, s *specgen.SpecGener
 		if s.Annotations == nil {
 			s.Annotations = make(map[string]string)
 		}
-		s.Annotations[define.UserNsAnnotation] = string(s.UserNS.NSMode)
+		// Store the full userns setting (e.g. "auto:size=30"), not just the
+		// mode, so we can display the correct values when inspecting (and
+		// use them when generating K8S YAML)
+		s.Annotations[define.UserNsAnnotation] = s.UserNS.String()
 
 		if s.IDMappings == nil {
-			mappings, err := util.ParseIDMapping(namespaces.UsernsMode(s.UserNS.NSMode), nil, nil, "", "")
+			mappings, err := util.ParseIDMapping(namespaces.UsernsMode(s.UserNS.String()), nil, nil, "", "")
 			if err != nil {
 				return nil, nil, nil, err
 			}
