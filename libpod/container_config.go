@@ -213,6 +213,14 @@ type ContainerSecurityConfig struct {
 	// Can be specified by name or UID/GID.
 	// If unset, this will default to UID and GID 0 (root).
 	User string `json:"user,omitempty"`
+	// UserSetByKeepID is true when the user field was filled in by
+	// --userns=keep-id instead of by the user. In that case the "uid:gid"
+	// form does not mean a group was explicitly requested.
+	UserSetByKeepID bool `json:"userSetByKeepID,omitempty"`
+	// KeepIDImageUser is the USER set in the image when keep-id picked the
+	// container user. Supplementary groups follow this user, like they did
+	// before keep-id started overriding the image USER.
+	KeepIDImageUser string `json:"keepIDImageUser,omitempty"`
 	// Groups are additional groups to add the container's user to. These
 	// are resolved within the container using the container's /etc/passwd.
 	Groups []string `json:"groups,omitempty"`

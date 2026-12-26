@@ -218,6 +218,66 @@ var _ = Describe("Podman UserNS support", func() {
 		Expect(session.OutputToString()).To(Equal("1001"))
 	})
 
+	It("podman --userns=keep-id keeps supplementary groups of the image user", func() {
+		// Regression test for https://github.com/podman-container-tools/podman/issues/30530
+		base := "FROM quay.io/libpod/alpine:latest\nRUN adduser -D -u 1234 alice && addgroup alice wheel && adduser -D -u 2345 bob && addgroup bob wheel\n"
+		images := map[string]string{
+			"test-keepid-nouser":   base,
+			"test-keepid-alice":    base + "USER alice\n",
+			"test-keepid-alicegrp": base + "USER alice:alice\n",
+			"test-keepid-bob":      base + "USER bob\n",
+		}
+		for name, dockerfile := range images {
+			podmanTest.BuildImage(dockerfile, name, "false", "--network=none")
+		}
+
+		hasWheel := func(args ...string) {
+			session := podmanTest.Podman(append([]string{"run", "--rm", "--network=none"}, args...))
+			session.WaitWithDefaultTimeout()
+			Expect(session).Should(ExitCleanly())
+			Expect(strings.Fields(session.OutputToString())).To(ContainElement("wheel"), strings.Join(args, " "))
+		}
+		noWheel := func(args ...string) {
+			session := podmanTest.Podman(append([]string{"run", "--rm", "--network=none"}, args...))
+			session.WaitWithDefaultTimeout()
+			Expect(session).Should(ExitCleanly())
+			Expect(strings.Fields(session.OutputToString())).ToNot(ContainElement("wheel"), strings.Join(args, " "))
+		}
+
+		// USER alice without a group keeps its supplementary groups when keep-id maps to the same uid
+		hasWheel("--userns=keep-id:uid=1234,gid=1234", "test-keepid-alice", "id", "-nG")
+		if os.Geteuid() == 1234 {
+			hasWheel("--userns=keep-id", "test-keepid-alice", "id", "-nG")
+		}
+
+		// An image without USER ran as root before, so it gets no supplementary groups
+		noWheel("--userns=keep-id:uid=1234,gid=1234", "test-keepid-nouser", "id", "-nG")
+
+		// An image USER with an explicit group drops supplementary groups
+		noWheel("--userns=keep-id:uid=1234,gid=1234", "test-keepid-alicegrp", "id", "-nG")
+
+		// When keep-id maps to a different uid than the image user, the image user's groups are not added
+		noWheel("--userns=keep-id:uid=2345,gid=2345", "test-keepid-alice", "id", "-nG")
+		noWheel("--userns=keep-id:uid=1234,gid=1234", "test-keepid-bob", "id", "-nG")
+		// USER bob keeps its groups when keep-id maps to bob's uid
+		hasWheel("--userns=keep-id:uid=2345,gid=2345", "test-keepid-bob", "id", "-nG")
+
+		// An explicit --user with a group must still drop supplementary groups
+		noWheel("--userns=keep-id:uid=1234,gid=1234", "--user", "alice:alice", "test-keepid-alice", "id", "-nG")
+		// An explicit --user without a group still adds them
+		hasWheel("--userns=keep-id:uid=1234,gid=1234", "--user", "alice", "test-keepid-nouser", "id", "-nG")
+
+		// podman exec inherits the same groups as the container process
+		session := podmanTest.Podman([]string{"run", "-d", "--network=none", "--userns=keep-id:uid=1234,gid=1234", "test-keepid-alice", "top"})
+		session.WaitWithDefaultTimeout()
+		Expect(session).Should(ExitCleanly())
+		cid := session.OutputToString()
+		session = podmanTest.Podman([]string{"exec", cid, "id", "-nG"})
+		session.WaitWithDefaultTimeout()
+		Expect(session).Should(ExitCleanly())
+		Expect(strings.Fields(session.OutputToString())).To(ContainElement("wheel"))
+	})
+
 	It("podman --userns=auto", func() {
 		u, err := user.Current()
 		Expect(err).ToNot(HaveOccurred())

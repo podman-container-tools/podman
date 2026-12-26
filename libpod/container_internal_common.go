@@ -709,7 +709,7 @@ func (c *Container) generateSpec(ctx context.Context) (s *spec.Spec, cleanupFunc
 	}
 
 	// Look up and add groups the user belongs to, if a group wasn't directly specified
-	if !strings.Contains(c.config.User, ":") {
+	if !strings.Contains(c.config.User, ":") || c.config.UserSetByKeepID {
 		// the gidMappings that are present inside the container user namespace
 		var gidMappings []idtools.IDMap
 
@@ -734,7 +734,8 @@ func (c *Container) generateSpec(ctx context.Context) (s *spec.Spec, cleanupFunc
 				Size:        math.MaxInt32,
 			}}
 		}
-		for _, gid := range execUser.Sgids {
+		sgids := c.supplementaryGroups(execUser, overrides)
+		for _, gid := range sgids {
 			isGIDAvailable := false
 			for _, m := range gidMappings {
 				if gid >= m.ContainerID && gid < m.ContainerID+m.Size {
@@ -979,6 +980,32 @@ func (c *Container) resolveWorkDir() error {
 	}
 
 	return nil
+}
+
+// supplementaryGroups returns the supplementary groups of the container user.
+// When keep-id picked the user, config.User is stored as "uid:gid", and the
+// user lookup treats the gid as explicitly requested and returns no
+// supplementary groups. Use the groups of the image USER instead, but only
+// when it did not name a group and resolves to the uid keep-id runs as.
+func (c *Container) supplementaryGroups(execUser *runcuser.ExecUser, overrides *lookup.Overrides) []int {
+	if c.config.UserSetByKeepID {
+		imageUser := c.config.KeepIDImageUser
+		if imageUser == "" || strings.Contains(imageUser, ":") {
+			return nil
+		}
+		u, err := lookup.GetUserGroupInfo(*c.state.Mountpoint, imageUser, overrides)
+		if err != nil {
+			// keep-id overrides the image USER, so a missing image user
+			// does not stop the container. It just has no groups to add.
+			logrus.Debugf("Looking up image user %s for supplementary groups: %v", imageUser, err)
+			return nil
+		}
+		if u.Uid != execUser.Uid {
+			return nil
+		}
+		return u.Sgids
+	}
+	return execUser.Sgids
 }
 
 func (c *Container) getUserOverrides() *lookup.Overrides {

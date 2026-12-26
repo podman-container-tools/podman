@@ -828,6 +828,20 @@ func WithPIDNSFrom(nsCtr *Container) CtrCreateOption {
 	}
 }
 
+// WithUserSetByKeepID records that the container user was chosen by
+// --userns=keep-id and not given explicitly with --user.
+func WithUserSetByKeepID(imageUser string) CtrCreateOption {
+	return func(ctr *Container) error {
+		if ctr.valid {
+			return define.ErrCtrFinalized
+		}
+
+		ctr.config.UserSetByKeepID = true
+		ctr.config.KeepIDImageUser = imageUser
+		return nil
+	}
+}
+
 // WithAddCurrentUserPasswdEntry indicates that container should add current
 // user entry to /etc/passwd, since the UID will be mapped into the container,
 // via user namespace
