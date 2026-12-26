@@ -145,7 +145,8 @@ func GetContainer(w http.ResponseWriter, r *http.Request) {
 	}
 	data, err := container.Inspect(query.Size)
 	if err != nil {
-		utils.InternalServerError(w, err)
+		// the container may have been removed since the lookup
+		utils.ContainerNotFound(w, name, err)
 		return
 	}
 	// if client request old v4 payload we should return v4 compatible json
