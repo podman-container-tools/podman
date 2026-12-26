@@ -47,9 +47,17 @@ func (s *APIServer) registerQuadletHandlers(r *mux.Router) error {
 	//    type: string
 	//    required: true
 	//    description: the name of the quadlet with extension (e.g., "myapp.container")
+	//  - in: query
+	//    name: application
+	//    type: string
+	//    description: |
+	//      Only print the quadlet that belongs to the specified application.
+	//      Use it to disambiguate a quadlet name that matches multiple quadlet files.
 	// responses:
 	//   200:
 	//     $ref: "#/responses/quadletFileResponse"
+	//   400:
+	//     description: the quadlet name is ambiguous and no application was specified
 	//   404:
 	//     $ref: "#/responses/quadletNotFound"
 	//   500:
@@ -134,6 +142,11 @@ func (s *APIServer) registerQuadletHandlers(r *mux.Router) error {
 	//           additionalProperties:
 	//             type: string
 	//           description: Map of source path to error message for failed installations
+	//         Warnings:
+	//           type: array
+	//           items:
+	//             type: string
+	//           description: Non-fatal warnings about the installation, e.g. when an installed Quadlet is shadowed by another Quadlet with the same name
 	//   400:
 	//     $ref: "#/responses/badParamError"
 	//   500:
@@ -176,6 +189,13 @@ func (s *APIServer) registerQuadletHandlers(r *mux.Router) error {
 	//    type: boolean
 	//    default: true
 	//    description: Reload systemd after removing quadlets
+	//  - in: query
+	//    name: application
+	//    type: string
+	//    description: |
+	//      Only remove the quadlets that belong to the specified application.
+	//      Use it to disambiguate a quadlet name that matches multiple quadlet files.
+	//      May not be combined with all=true.
 	// responses:
 	//   200:
 	//     $ref: "#/responses/quadletRemoveResponse"
@@ -214,6 +234,12 @@ func (s *APIServer) registerQuadletHandlers(r *mux.Router) error {
 	//    type: boolean
 	//    default: true
 	//    description: Reload systemd after removing the quadlet
+	//  - in: query
+	//    name: application
+	//    type: string
+	//    description: |
+	//      Only remove the quadlet that belongs to the specified application.
+	//      Use it to disambiguate a quadlet name that matches multiple quadlet files.
 	// responses:
 	//   200:
 	//     $ref: "#/responses/quadletRemoveResponse"

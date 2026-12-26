@@ -243,3 +243,43 @@ func TestUnitDirs(t *testing.T) {
 		assert.Contains(t, unitDirs, distroUidDir, "rootless should contain the distro directory for its UID")
 	}
 }
+
+func TestGetUnitFilesInDir(t *testing.T) {
+	dir := t.TempDir()
+
+	writeFile := func(path string) {
+		t.Helper()
+		assert.NoError(t, os.WriteFile(path, []byte("[Container]\nImage=foo\n"), 0o644))
+	}
+	mkdir := func(path string) {
+		t.Helper()
+		assert.NoError(t, os.MkdirAll(path, 0o755))
+	}
+
+	writeFile(filepath.Join(dir, "b.container"))
+	writeFile(filepath.Join(dir, "a.pod"))
+	writeFile(filepath.Join(dir, "ignored.txt"))
+	mkdir(filepath.Join(dir, "myapp"))
+	writeFile(filepath.Join(dir, "myapp", "nested.container"))
+	// Directories, even with a Quadlet extension, are not Quadlet files.
+	mkdir(filepath.Join(dir, "z.container"))
+	// Files inside drop-in directories are not returned; the directory
+	// itself is a subdirectory and gets skipped as well.
+	mkdir(filepath.Join(dir, "b.container.d"))
+	writeFile(filepath.Join(dir, "b.container.d", "dropin.container"))
+
+	files, err := GetUnitFilesInDir(dir)
+	assert.NoError(t, err)
+	// Only files directly inside dir with a supported extension, in
+	// lexical order.
+	assert.Equal(t, []string{
+		filepath.Join(dir, "a.pod"),
+		filepath.Join(dir, "b.container"),
+	}, files)
+
+	// The error policy for missing directories belongs to the caller;
+	// the function faithfully reports the ReadDir error.
+	files, err = GetUnitFilesInDir(filepath.Join(dir, "does-not-exist"))
+	assert.ErrorIs(t, err, os.ErrNotExist)
+	assert.Empty(t, files)
+}

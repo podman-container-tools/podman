@@ -94,7 +94,7 @@ var seen = make(map[string]struct{})
 
 func loadUnitsFromDir(sourcePath string) ([]*parser.UnitFile, error) {
 	var prevError error
-	files, err := os.ReadDir(sourcePath)
+	files, err := quadlet.GetUnitFilesInDir(sourcePath)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			return nil, err
@@ -105,14 +105,12 @@ func loadUnitsFromDir(sourcePath string) ([]*parser.UnitFile, error) {
 	var units []*parser.UnitFile
 
 	for _, file := range files {
-		name := file.Name()
-		if _, ok := seen[name]; !ok && quadlet.IsExtSupported(name) {
-			path := filepath.Join(sourcePath, name)
+		name := filepath.Base(file)
+		if _, ok := seen[name]; !ok {
+			Debugf("Loading source unit file %s", file)
 
-			Debugf("Loading source unit file %s", path)
-
-			if f, err := parser.ParseUnitFile(path); err != nil {
-				err = fmt.Errorf("error loading %q, %w", path, err)
+			if f, err := parser.ParseUnitFile(file); err != nil {
+				err = fmt.Errorf("error loading %q, %w", file, err)
 				if prevError == nil {
 					prevError = err
 				} else {

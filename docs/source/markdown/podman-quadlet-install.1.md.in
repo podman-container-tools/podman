@@ -16,7 +16,7 @@ This command allows you to:
 
 * Specify a directory containing multiple Quadlet files and other non-Quadlet files for installation (for example a config file for a quadlet container).
 
-* Install multiple Quadlets from a single file with the `.quadlets` extension, where each Quadlet is separated by a `---` delimiter. When using multiple quadlets in a single `.quadlets` file, each quadlet section must include a `# FileName=<name>` comment to specify the name for that quadlet.
+* Install multiple Quadlets from a single file with the `.quadlets` extension, where each Quadlet is separated by a `---` delimiter. When using multiple quadlets in a single `.quadlets` file, each quadlet section must include a `# FileName=<name>` comment to specify the name for that quadlet. The `FileName` values must be unique within the file.
 
 Note: An application is a collection of files, quadlet and non-quadlet, that
 need to live together. As such, removing a quadlet that is part of an
@@ -27,6 +27,15 @@ quadlet and non-quadlet files—are considered part of a single application.
 Note: When multiple quadlets are installed from a single `.quadlets` file,
 they are all considered part of the same application only when an application
 name is provided using the `--application` option.
+
+Note: Quadlet files are identified by their file name. If a Quadlet file with
+the same name as the installed Quadlet already exists in a location that the
+Quadlet generator searches first (for example in a different search directory
+or in a lexicographically earlier application subdirectory), the generator
+will use that file and ignore the newly installed one. `podman quadlet
+install` prints a warning to standard error in this case. See
+**podman-systemd.unit(5)** for details on how duplicate Quadlet names are
+resolved.
 
 ## OPTIONS
 
@@ -41,9 +50,9 @@ as a suffix. For example `foo.container` isn't a valid application name.
 
 #### **--replace**, **-r**
 
-Replace the Quadlet installation even if the generated unit file already exists (default false).
+Replace the Quadlet installation even if a Quadlet file with the same name already exists in the installation directory (default false).
 In order to enable it, users need to manually set the value
-of this flag to `true`. This flag is used primarily to update an existing unit.
+of this flag to `true`. This flag is used primarily to update an existing Quadlet.
 
 ## EXAMPLES
 
