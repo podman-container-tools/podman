@@ -90,11 +90,31 @@ func TestJoin(t *testing.T) {
 			},
 			want: firstMap,
 		},
+		{
+			name: "EmptyBaseNilOverride",
+			args: args{
+				base:     make(map[string]string),
+				override: nil,
+			},
+			want: make(map[string]string),
+		},
+		{
+			name: "NilBaseNilOverride",
+			args: args{
+				base:     nil,
+				override: nil,
+			},
+			want: nil,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := Join(tt.args.base, tt.args.override)
 			assert.EqualValuesf(t, got, tt.want, "Join() = %v, want %v", got, tt.want)
+			if tt.name == "EmptyBaseNilOverride" {
+				assert.NotNil(t, got)
+				got["TERM"] = "xterm"
+			}
 		})
 	}
 }
