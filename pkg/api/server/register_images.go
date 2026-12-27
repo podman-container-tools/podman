@@ -202,7 +202,7 @@ func (s *APIServer) registerImagesHandlers(r *mux.Router) error {
 	//    type: string
 	//    description: |
 	//        JSON-encoded string containing filters as a `map[string][]string` to process on the images list. Available filters:
-	//        - `is-automated=(true|false)`
+	//        - `is-automated=(true|false)` (deprecated since API v1.45; `true` yields no results, `false` is a no-op)
 	//        - `is-official=(true|false)`
 	//        - `stars=<number>` Matches images that have at least 'number' stars.
 	//  - in: query
@@ -1398,7 +1398,7 @@ func (s *APIServer) registerImagesHandlers(r *mux.Router) error {
 	//    type: string
 	//    description: |
 	//        JSON-encoded string containing filters as a `map[string][]string` to process on the images list. Available filters:
-	//        - `is-automated=(true|false)`
+	//        - `is-automated=(true|false)` (deprecated by Docker; no longer populated on Docker Hub)
 	//        - `is-official=(true|false)`
 	//        - `stars=<number>` Matches images that have at least 'number' stars.
 	//  - in: query

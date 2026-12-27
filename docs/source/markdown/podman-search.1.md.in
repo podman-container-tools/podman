@@ -36,8 +36,8 @@ Further note that searching without a search term only works for registries that
 
 #### **--compatible**
 
-After the name and the description, also show the stars, official and automated descriptors as Docker does.
-Podman does not show these descriptors by default since they are not supported by most public container registries.
+After the name and the description, also show the stars, official, and automated descriptors for compatibility with legacy Docker output.
+Podman does not show these descriptors by default since they are not supported by most public container registries, and Docker has deprecated the automated descriptor.
 
 @@option creds
 
@@ -49,15 +49,15 @@ Change the output format to a Go template
 
 Valid placeholders for the Go template are listed below:
 
-| **Placeholder** | **Description**              |
-| --------------- | ---------------------------- |
-| .Automated      | "[OK]" if image is automated |
-| .Description    | Image description            |
-| .Index          | Registry                     |
-| .Name           | Image name                   |
-| .Official       | "[OK]" if image is official  |
-| .Stars          | Star count of image          |
-| .Tag            | Repository tag               |
+| **Placeholder** | **Description**                                     |
+| --------------- | --------------------------------------------------- |
+| .Automated      | "[OK]" if image is automated (deprecated by Docker) |
+| .Description    | Image description                                   |
+| .Index          | Registry                                            |
+| .Name           | Image name                                          |
+| .Official       | "[OK]" if image is official                         |
+| .Stars          | Star count of image                                 |
+| .Tag            | Repository tag                                      |
 
 Note: use .Tag only if the --list-tags is set.
 
@@ -102,7 +102,7 @@ quay.io/containerdisks/fedora                  # Fedora Containerdisk Images  <i
 quay.io/fedora/fedora-minimal
 ```
 
-Note that the Stars, Official and Automated descriptors are only available on Docker Hub and are hence not displayed by default.
+Note that the Stars and Official descriptors are only available on Docker Hub (and Automated has been deprecated by Docker), and are hence not displayed by default.
 ```
 $ podman search --format "{{.Name}}\t{{.Stars}}\t{{.Official}}" alpine --limit 3
 docker.io/library/alpine       7956        [OK]
