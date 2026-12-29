@@ -440,3 +440,59 @@ func TestEmptyQuotedWords(t *testing.T) {
 	assert.True(t, ok)
 	assert.Equal(t, `/bin/app --name "" --verbose`, execStart)
 }
+
+func TestParseKeyValuePair(t *testing.T) {
+	tests := []struct {
+		name      string
+		line      string
+		wantKey   string
+		wantValue string
+		wantErr   bool
+	}{
+		{
+			name:      "normal key and value",
+			line:      "Key=value",
+			wantKey:   "Key",
+			wantValue: "value",
+		},
+		{
+			name:      "ASCII whitespace around equals",
+			line:      "Key \t= \tvalue",
+			wantKey:   "Key",
+			wantValue: "value",
+		},
+		{
+			name:      "non-breaking space around equals",
+			line:      "Key = value",
+			wantKey:   "Key",
+			wantValue: "value",
+		},
+		{
+			name:    "NUL byte in key",
+			line:    "Bad\x00Key=value",
+			wantErr: true,
+		},
+		{
+			name:    "invalid UTF-8 in key",
+			line:    "Bad\xffKey=value",
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := NewUnitFile()
+			err := f.Parse("[Service]\n" + tt.line + "\n")
+			if tt.wantErr {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "invalid key name")
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, f.groups, 1)
+			require.Len(t, f.groups[0].lines, 1)
+			assert.Equal(t, tt.wantKey, f.groups[0].lines[0].key)
+			assert.Equal(t, tt.wantValue, f.groups[0].lines[0].value)
+		})
+	}
+}
