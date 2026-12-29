@@ -161,4 +161,30 @@ function teardown() {
 }
 
 
+@test "podman artifact ls shows unnamed artifacts as <none>" {
+    # Issue #30619: an unnamed artifact must not abort the whole listing
+    local testfile1=$(create_test_file)
+    local testfile2=$(create_test_file)
+    run_podman artifact add localhost/test/unnamed-test:v1 "$testfile1"
+    run_podman artifact add localhost/test/named-test:v1 "$testfile2"
+
+    run_podman info --format '{{.Store.GraphRoot}}'
+    local index="$output/artifacts/index.json"
+
+    # Drop the reference name of the first artifact. An empty value is used
+    # because entries with the annotation missing are removed when the store
+    # is opened.
+    jq '(.manifests[] | select(.annotations["org.opencontainers.image.ref.name"] == "localhost/test/unnamed-test:v1") | .annotations["org.opencontainers.image.ref.name"]) = ""' "$index" > "$index.tmp"
+    mv "$index.tmp" "$index"
+
+    run_podman artifact ls --format '{{.Repository}} {{.Tag}}'
+    assert "$output" =~ "<none> <none>" "unnamed artifact is listed as <none>"
+    assert "$output" =~ "localhost/test/named-test v1" "named artifact is still listed"
+
+    # Removing an unnamed artifact only works while it is the only entry in
+    # the store, so remove the named one first.
+    run_podman artifact rm localhost/test/named-test:v1
+    run_podman artifact rm --all
+}
+
 # vim: filetype=sh
