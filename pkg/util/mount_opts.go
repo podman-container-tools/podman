@@ -34,7 +34,7 @@ func ProcessOptions(options []string, isTmpfs bool, sourcePath string) ([]string
 }
 
 func processOptionsInternal(options []string, isTmpfs bool, sourcePath string, getDefaultMountOptions getDefaultMountOptionsFn) ([]string, bool, error) {
-	var foundWrite, foundSize, foundProp, foundMode, foundUID, foundGID, foundExec, foundSuid, foundDev, foundCopyUp, foundBind, foundZ, foundU, foundOverlay, foundIdmap, foundCopy, foundNoSwap, foundNoDereference, foundNoCreate bool
+	var foundWrite, foundSize, foundProp, foundMode, foundUID, foundGID, foundExec, foundSuid, foundDev, foundCopyUp, foundBind, foundZ, foundU, foundOverlay, foundIdmap, foundCopy, foundNoSwap, foundNoDereference, foundNoCreate, foundSrcNoFollow, foundDestNoFollow bool
 
 	recursiveBind := true
 
@@ -208,6 +208,16 @@ func processOptionsInternal(options []string, isTmpfs bool, sourcePath string, g
 			// nocreate is handled separately and not passed to the runtime
 			foundNoCreate = true
 			continue
+		case "src-nofollow":
+			if foundSrcNoFollow {
+				return nil, false, fmt.Errorf("the 'src-nofollow' option can only be set once: %w", ErrDupeMntOption)
+			}
+			foundSrcNoFollow = true
+		case "dest-nofollow":
+			if foundDestNoFollow {
+				return nil, false, fmt.Errorf("the 'dest-nofollow' option can only be set once: %w", ErrDupeMntOption)
+			}
+			foundDestNoFollow = true
 		default:
 			return nil, false, fmt.Errorf("unknown mount option %q: %w", opt, ErrBadMntOption)
 		}
