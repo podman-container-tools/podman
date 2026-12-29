@@ -51,6 +51,11 @@ func Map(slice []string) map[string]string {
 // Join joins the two environment maps with override overriding base.
 func Join(base map[string]string, override map[string]string) map[string]string {
 	if len(base) == 0 {
+		if override == nil {
+			// maps.Clone(nil) returns nil; Join must always return an
+			// initialized, writable map.
+			return make(map[string]string)
+		}
 		return maps.Clone(override)
 	}
 	base = maps.Clone(base)
