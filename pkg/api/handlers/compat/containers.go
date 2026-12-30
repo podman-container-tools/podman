@@ -227,7 +227,8 @@ func GetContainer(w http.ResponseWriter, r *http.Request) {
 	}
 	api, err := LibpodToContainerJSON(ctnr, query.Size)
 	if err != nil {
-		utils.InternalServerError(w, err)
+		// the container may have been removed since the lookup
+		utils.ContainerNotFound(w, name, err)
 		return
 	}
 	if _, err := utils.SupportedVersion(r, ">=1.52.0"); err == nil || errors.Is(err, apiutil.ErrVersionNotGiven) {

@@ -42,7 +42,7 @@ func VolumeNotFound(w http.ResponseWriter, _ string, err error) {
 }
 
 func ContainerNotFound(w http.ResponseWriter, _ string, err error) {
-	if errors.Is(err, define.ErrNoSuchCtr) || errors.Is(err, define.ErrCtrExists) {
+	if errors.Is(err, define.ErrNoSuchCtr) || errors.Is(err, define.ErrCtrExists) || errors.Is(err, define.ErrCtrRemoved) {
 		Error(w, http.StatusNotFound, err)
 		return
 	}
