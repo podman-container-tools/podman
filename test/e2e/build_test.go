@@ -4,6 +4,7 @@ package integration
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -20,6 +21,194 @@ import (
 )
 
 var _ = Describe("Podman build", func() {
+	It("does not compress layers by default", func() {
+		SkipIfRemote("Checking local build layer compression behavior")
+
+		contextDir := filepath.Join(podmanTest.TempDir, "compression-default")
+		Expect(os.Mkdir(contextDir, 0o755)).To(Succeed())
+		Expect(os.WriteFile(filepath.Join(contextDir, "Containerfile"), []byte("FROM scratch\nCOPY payload /payload\n"), 0o644)).To(Succeed())
+		Expect(os.WriteFile(filepath.Join(contextDir, "payload"), bytes.Repeat([]byte{0}, 1024*1024), 0o644)).To(Succeed())
+		configPath := filepath.Join(contextDir, "containers.conf")
+		Expect(os.WriteFile(configPath, []byte("[engine]\ncompression_format=\"gzip\"\n"), 0o644)).To(Succeed())
+		GinkgoT().Setenv("CONTAINERS_CONF_OVERRIDE", configPath)
+
+		// Buildah only forwards format, level, and force settings to non-local
+		// outputs. Confirm --force-compression is accepted on the local path.
+		podmanTest.PodmanExitCleanly("build", "--no-cache", "--pull-never", "--force-compression", contextDir)
+		levelContainerfile := filepath.Join(contextDir, "LevelContainerfile")
+		// Keep two layers so the first layer is uncompressed in Buildah's commit
+		// source and the image-copy path applies the requested compression level.
+		Expect(os.WriteFile(levelContainerfile, []byte("FROM scratch\nCOPY payload /payload-level\nCOPY payload /payload-level-2\n"), 0o644)).To(Succeed())
+
+		type layerDescriptor struct {
+			MediaType string `json:"mediaType"`
+			Digest    string `json:"digest"`
+		}
+		assertOutputCompression := func(outputDir, expectedMediaType string) []string {
+			manifestBytes, err := os.ReadFile(filepath.Join(outputDir, "manifest.json"))
+			Expect(err).NotTo(HaveOccurred())
+			manifest := struct {
+				Layers []layerDescriptor `json:"layers"`
+			}{}
+			Expect(json.Unmarshal(manifestBytes, &manifest)).To(Succeed())
+			Expect(manifest.Layers).NotTo(BeEmpty())
+			var layerDigests []string
+			for _, layer := range manifest.Layers {
+				Expect(layer.MediaType).To(Equal(expectedMediaType))
+				layerDigests = append(layerDigests, layer.Digest)
+				_, blobDigest, found := strings.Cut(layer.Digest, ":")
+				Expect(found).To(BeTrue())
+				blob, err := os.ReadFile(filepath.Join(outputDir, blobDigest))
+				Expect(err).NotTo(HaveOccurred())
+				switch expectedMediaType {
+				case "application/vnd.oci.image.layer.v1.tar+gzip":
+					Expect(bytes.HasPrefix(blob, []byte{0x1f, 0x8b})).To(BeTrue())
+				case "application/vnd.oci.image.layer.v1.tar+zstd":
+					Expect(bytes.HasPrefix(blob, []byte{0x28, 0xb5, 0x2f, 0xfd})).To(BeTrue())
+				case "application/vnd.oci.image.layer.v1.tar":
+					Expect(bytes.HasPrefix(blob, []byte{0x1f, 0x8b})).To(BeFalse())
+					Expect(bytes.HasPrefix(blob, []byte{0x28, 0xb5, 0x2f, 0xfd})).To(BeFalse())
+				}
+			}
+			return layerDigests
+		}
+
+		type compressionCase struct {
+			name           string
+			configFormat   string
+			args           []string
+			containerfile  string
+			expectedLayers int
+			expectedFormat string
+		}
+		cases := []compressionCase{
+			{
+				name:           "default build with gzip configured",
+				configFormat:   "gzip",
+				expectedFormat: "application/vnd.oci.image.layer.v1.tar",
+			},
+			{
+				name:           "explicit disable compression",
+				configFormat:   "gzip",
+				args:           []string{"--disable-compression=true"},
+				expectedFormat: "application/vnd.oci.image.layer.v1.tar",
+			},
+			{
+				name:           "explicitly enable compression",
+				configFormat:   "gzip",
+				args:           []string{"--disable-compression=false"},
+				expectedFormat: "application/vnd.oci.image.layer.v1.tar+gzip",
+			},
+			{
+				name:           "explicit zstd compression format",
+				configFormat:   "gzip",
+				args:           []string{"--compression-format=zstd"},
+				expectedFormat: "application/vnd.oci.image.layer.v1.tar+zstd",
+			},
+			{
+				name:           "configured non-gzip compression format",
+				configFormat:   "zstd",
+				expectedFormat: "application/vnd.oci.image.layer.v1.tar+zstd",
+			},
+			{
+				name:           "explicit disable with configured non-gzip format",
+				configFormat:   "zstd",
+				args:           []string{"--disable-compression=true"},
+				expectedFormat: "application/vnd.oci.image.layer.v1.tar",
+			},
+			{
+				name:           "force compression with an explicit format",
+				configFormat:   "gzip",
+				args:           []string{"--compression-format=zstd", "--force-compression"},
+				expectedFormat: "application/vnd.oci.image.layer.v1.tar+zstd",
+			},
+			{
+				name:           "valid default gzip compression level",
+				configFormat:   "gzip",
+				args:           []string{"--layers=true", "--compression-format=gzip", "--compression-level=1"},
+				containerfile:  levelContainerfile,
+				expectedLayers: 2,
+				expectedFormat: "application/vnd.oci.image.layer.v1.tar+gzip",
+			},
+			{
+				name:           "valid alternate gzip compression level",
+				configFormat:   "",
+				args:           []string{"--layers=true", "--compression-format=gzip", "--compression-level=9"},
+				containerfile:  levelContainerfile,
+				expectedLayers: 2,
+				expectedFormat: "application/vnd.oci.image.layer.v1.tar+gzip",
+			},
+			{
+				name:           "compression level ignored with default gzip at level 1",
+				configFormat:   "gzip",
+				args:           []string{"--layers=true", "--disable-compression=false", "--compression-level=1"},
+				containerfile:  levelContainerfile,
+				expectedLayers: 2,
+				expectedFormat: "application/vnd.oci.image.layer.v1.tar+gzip",
+			},
+			{
+				name:           "compression level ignored with default gzip at level 9",
+				configFormat:   "gzip",
+				args:           []string{"--layers=true", "--disable-compression=false", "--compression-level=9"},
+				containerfile:  levelContainerfile,
+				expectedLayers: 2,
+				expectedFormat: "application/vnd.oci.image.layer.v1.tar+gzip",
+			},
+		}
+		layerDigests := make(map[string][]string)
+		for _, tc := range cases {
+			By(tc.name)
+			config := fmt.Sprintf("[engine]\ncompression_format=%q\n", tc.configFormat)
+			Expect(os.WriteFile(configPath, []byte(config), 0o644)).To(Succeed())
+			outputDir := filepath.Join(podmanTest.TempDir, strings.ReplaceAll(tc.name, " ", "-"))
+			args := []string{"build", "--no-cache", "--pull-never", "--format=oci"}
+			args = append(args, tc.args...)
+			containerfile := tc.containerfile
+			if containerfile == "" {
+				containerfile = filepath.Join(contextDir, "Containerfile")
+			}
+			args = append(args, "-t", "dir:"+outputDir, "-f", containerfile, contextDir)
+			podmanTest.PodmanExitCleanly(args...)
+			digests := assertOutputCompression(outputDir, tc.expectedFormat)
+			if tc.expectedLayers > 0 {
+				Expect(digests).To(HaveLen(tc.expectedLayers))
+			}
+			layerDigests[tc.name] = digests
+		}
+		Expect(layerDigests["valid default gzip compression level"]).NotTo(Equal(layerDigests["valid alternate gzip compression level"]))
+		Expect(layerDigests["compression level ignored with default gzip at level 1"]).To(Equal(layerDigests["compression level ignored with default gzip at level 9"]))
+
+		// Buildah leaves the compression format undefined for the default gzip
+		// setting. --force-compression requires a format, so without an explicit
+		// format or a configured non-gzip default the final copy must fail.
+		for _, tc := range []struct{ name, configFormat string }{
+			{name: "configured gzip", configFormat: "gzip"},
+			{name: "no configured format"},
+		} {
+			config := fmt.Sprintf("[engine]\ncompression_format=%q\n", tc.configFormat)
+			Expect(os.WriteFile(configPath, []byte(config), 0o644)).To(Succeed())
+			forceCompressionOutput := filepath.Join(podmanTest.TempDir, "force-compression-without-format-"+strings.ReplaceAll(tc.name, " ", "-"))
+			session := podmanTest.Podman([]string{
+				"build", "--no-cache", "--pull-never", "--format=oci", "--force-compression",
+				"-t", "dir:" + forceCompressionOutput, "-f", filepath.Join(contextDir, "Containerfile"), contextDir,
+			})
+			session.WaitWithDefaultTimeout()
+			Expect(session).Should(ExitWithError(125, "cannot use ForceCompressionFormat with undefined default compression format"))
+		}
+
+		for i, args := range [][]string{
+			{"--disable-compression=true", "--compression-format=zstd"},
+			{"--disable-compression=true", "--force-compression"},
+		} {
+			args = append([]string{"build", "--no-cache", "--pull-never", "--format=oci"}, args...)
+			outputDir := filepath.Join(podmanTest.TempDir, fmt.Sprintf("invalid-compression-flags-%d", i))
+			args = append(args, "-t", "dir:"+outputDir, "-f", filepath.Join(contextDir, "Containerfile"), contextDir)
+			session := podmanTest.Podman(args)
+			session.WaitWithDefaultTimeout()
+			Expect(session).Should(ExitWithError(125, "--disable-compression and"))
+		}
+	})
+
 	// Let's first do the most simple build possible to make sure stuff is
 	// happy and then clean up after ourselves to make sure that works too.
 	It("podman build and remove basic alpine", func() {
