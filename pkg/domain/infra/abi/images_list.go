@@ -13,6 +13,17 @@ import (
 )
 
 func (ir *ImageEngine) List(ctx context.Context, opts entities.ImageListOptions) ([]*entities.ImageSummary, error) {
+	summaries := []*entities.ImageSummary{}
+	if err := ir.listImages(ctx, opts, nil, func(_ *libimage.Image, summary *entities.ImageSummary) error {
+		summaries = append(summaries, summary)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return summaries, nil
+}
+
+func (ir *ImageEngine) listImages(ctx context.Context, opts entities.ImageListOptions, containersByImage map[string][]string, addSummary func(*libimage.Image, *entities.ImageSummary) error) error {
 	listImagesOptions := &libimage.ListImagesOptions{
 		Filters:     opts.Filter,
 		SetListData: true,
@@ -26,10 +37,9 @@ func (ir *ImageEngine) List(ctx context.Context, opts entities.ImageListOptions)
 
 	images, err := ir.Libpod.LibimageRuntime().ListImages(ctx, listImagesOptions)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
-	summaries := []*entities.ImageSummary{}
 	for _, img := range images {
 		summary, err := func() (*entities.ImageSummary, error) {
 			repoDigests, err := img.RepoDigests()
@@ -79,9 +89,12 @@ func (ir *ImageEngine) List(ctx context.Context, opts entities.ImageListOptions)
 				return nil, fmt.Errorf("retrieving label for image %q: you may need to remove the image to resolve the error: %w", img.ID(), err)
 			}
 
-			ctnrs, err := img.Containers()
-			if err != nil {
-				return nil, fmt.Errorf("retrieving containers for image %q: you may need to remove the image to resolve the error: %w", img.ID(), err)
+			ctnrs := containersByImage[img.ID()]
+			if containersByImage == nil {
+				ctnrs, err = img.Containers()
+				if err != nil {
+					return nil, fmt.Errorf("retrieving containers for image %q: you may need to remove the image to resolve the error: %w", img.ID(), err)
+				}
 			}
 			s.Containers = len(ctnrs)
 
@@ -95,14 +108,16 @@ func (ir *ImageEngine) List(ctx context.Context, opts entities.ImageListOptions)
 			s.VirtualSize = sz
 			return s, nil
 		}()
+		if err == nil {
+			err = addSummary(img, summary)
+		}
 		if err != nil {
 			if libimage.ErrorIsImageUnknown(err) {
 				// The image may have been (partially) removed in the meantime
 				continue
 			}
-			return nil, err
+			return err
 		}
-		summaries = append(summaries, summary)
 	}
-	return summaries, nil
+	return nil
 }

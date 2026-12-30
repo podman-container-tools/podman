@@ -18,6 +18,22 @@ import (
 
 // Runtime API
 
+// ContainerIDsByImage returns the IDs of all storage containers grouped by image ID.
+func (r *Runtime) ContainerIDsByImage() (map[string][]string, error) {
+	if r.store == nil {
+		return nil, define.ErrStoreNotInitialized
+	}
+	containers, err := r.store.Containers()
+	if err != nil {
+		return nil, err
+	}
+	byImage := make(map[string][]string)
+	for _, ctr := range containers {
+		byImage[ctr.ImageID] = append(byImage[ctr.ImageID], ctr.ID)
+	}
+	return byImage, nil
+}
+
 // RemoveContainersForImageCallback returns a callback that can be used in
 // `libimage`.  When forcefully removing images, containers using the image
 // should be removed as well unless the request comes from the Docker compat API.
