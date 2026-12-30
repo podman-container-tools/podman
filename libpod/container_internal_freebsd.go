@@ -83,7 +83,6 @@ func (c *Container) prepare(ctx context.Context) error {
 		defer tmpStateLock.Unlock()
 
 		// Finish up mountStorage
-		c.state.Mounted = true
 		c.state.Mountpoint = &mountPoint
 
 		logrus.Debugf("Created root filesystem for container %s at %s", c.ID(), c.state.Mountpoint)

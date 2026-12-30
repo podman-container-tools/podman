@@ -71,7 +71,6 @@ func getTestContainer(id, name string, manager lock.Manager) (*Container, error)
 			State:      define.ContainerStateRunning,
 			ConfigPath: "/does/not/exist/specs/" + id,
 			RunDir:     "/does/not/exist/tmp/",
-			Mounted:    true,
 			Mountpoint: &mountpoint,
 			PID:        1234,
 			ExecSessions: map[string]*ExecSession{
