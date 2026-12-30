@@ -319,6 +319,9 @@ type ExecStartAndAttachOptions struct {
 	// AttachInput is whether to attach to STDIN
 	// If false, stdout will not be attached
 	AttachInput *bool
+	// DisableLocalTerminal skips local raw mode and resize forwarding.
+	// The exec session still uses its configured terminal.
+	DisableLocalTerminal *bool `schema:"-"`
 }
 
 // ExistsOptions are optional options for checking if a container exists

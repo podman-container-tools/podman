@@ -3,18 +3,17 @@ package containers
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"reflect"
 	"strconv"
-	"time"
 
 	"github.com/moby/term"
 	"github.com/sirupsen/logrus"
@@ -416,11 +415,6 @@ func ExecStartAndAttach(ctx context.Context, sessionID string, options *ExecStar
 		return err
 	}
 
-	// TODO: Make this configurable (can't use streams' InputStream as it's
-	// buffered)
-	terminalFile := os.Stdin
-	terminalOutFile := os.Stdout
-
 	logrus.Debugf("Starting & Attaching to exec session ID %q", sessionID)
 
 	// We need to inspect the exec session first to determine whether to use
@@ -440,8 +434,13 @@ func ExecStartAndAttach(ctx context.Context, sessionID string, options *ExecStar
 		isTerm = respStruct.ProcessConfig.Tty
 	}
 
-	// If we are in TTY mode, we need to set raw mode for the terminal.
-	needTTY := terminalFile != nil && terminal.IsTerminal(int(terminalFile.Fd())) && isTerm
+	// InputStream is buffered, so use the process files for local terminal
+	// handling unless the caller manages its own terminal.
+	var terminalFile, terminalOutFile *os.File
+	if isTerm && !options.GetDisableLocalTerminal() {
+		terminalFile, terminalOutFile = os.Stdin, os.Stdout
+	}
+	needTTY := terminalFile != nil && terminal.IsTerminal(int(terminalFile.Fd()))
 
 	body := struct {
 		Detach bool   `json:"Detach"`
@@ -450,7 +449,7 @@ func ExecStartAndAttach(ctx context.Context, sessionID string, options *ExecStar
 		Width  uint16 `json:"w"`
 	}{
 		Detach: false,
-		TTY:    needTTY,
+		TTY:    isTerm,
 	}
 
 	if needTTY {
@@ -587,52 +586,13 @@ func newUpgradeRequest(ctx context.Context, conn *bindings.Connection, body io.R
 		"Upgrade":    []string{"tcp"},
 	}
 
-	// FIXME: This is one giant race condition. Let's hope no-one uses this same client until we're done!
+	// Capture the connection used by this request for closing the write side.
 	var socket net.Conn
-	socketSet := false
-	dialContext := conn.Client.Transport.(*http.Transport).DialContext
-	tlsConfig := conn.Client.Transport.(*http.Transport).TLSClientConfig
-	t := &http.Transport{
-		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-			c, err := dialContext(ctx, network, address)
-			if err != nil {
-				return nil, err
-			}
-			if !socketSet {
-				socket = c
-				socketSet = true
-			}
-			return c, err
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			socket = info.Conn
 		},
-		DialTLSContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-			c, err := dialContext(ctx, network, address)
-			if err != nil {
-				return nil, err
-			}
-			var cfg *tls.Config
-			if tlsConfig == nil {
-				cfg = new(tls.Config)
-			} else {
-				cfg = tlsConfig.Clone()
-			}
-			if cfg.ServerName == "" {
-				var firstTLSHost string
-				if firstTLSHost, _, err = net.SplitHostPort(address); err != nil {
-					return nil, err
-				}
-				cfg.ServerName = firstTLSHost
-			}
-			c = tls.Client(c, cfg)
-			if !socketSet {
-				socket = c
-				socketSet = true
-			}
-			return c, err
-		},
-		IdleConnTimeout: time.Duration(0),
-		TLSClientConfig: tlsConfig,
-	}
-	conn.Client.Transport = t
+	})
 	response, err := conn.DoRequest(ctx, body, http.MethodPost, path, params, headers)
 	if err != nil {
 		return nil, nil, err
