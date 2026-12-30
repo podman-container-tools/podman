@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // This code (UnitFile) support reading well formed files in the same
@@ -271,8 +272,12 @@ func keyNameIsValid(name string) bool {
 		return false
 	}
 
+	if !utf8.ValidString(name) {
+		return false
+	}
+
 	for _, c := range name {
-		if c == '=' {
+		if c == '=' || unicode.IsControl(c) {
 			return false
 		}
 	}
@@ -326,8 +331,12 @@ func (p *UnitFileParser) parseKeyValuePair(line string) error {
 	valueStart := keyEnd + 1
 
 	// Pull the key name from the line (chomping trailing whitespace)
-	for keyEnd > 0 && unicode.IsSpace(rune(line[keyEnd-1])) {
-		keyEnd--
+	for keyEnd > 0 {
+		r, size := utf8.DecodeLastRuneInString(line[:keyEnd])
+		if !unicode.IsSpace(r) {
+			break
+		}
+		keyEnd -= size
 	}
 	key := line[:keyEnd]
 	if !keyNameIsValid(key) {
@@ -336,8 +345,12 @@ func (p *UnitFileParser) parseKeyValuePair(line string) error {
 
 	// Pull the value from the line (chugging leading whitespace)
 
-	for valueStart < len(line) && unicode.IsSpace(rune(line[valueStart])) {
-		valueStart++
+	for valueStart < len(line) {
+		r, size := utf8.DecodeRuneInString(line[valueStart:])
+		if !unicode.IsSpace(r) {
+			break
+		}
+		valueStart += size
 	}
 
 	value := line[valueStart:]
