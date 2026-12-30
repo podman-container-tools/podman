@@ -18,6 +18,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	securejoin "github.com/cyphar/filepath-securejoin"
 	"github.com/opencontainers/runtime-spec/specs-go"
@@ -30,6 +31,7 @@ import (
 	"go.podman.io/image/v5/docker/reference"
 	"go.podman.io/image/v5/pkg/compression"
 	"go.podman.io/image/v5/types"
+	podmanparse "go.podman.io/podman/v6/cmd/podman/parse"
 	"go.podman.io/podman/v6/internal/localapi"
 	"go.podman.io/podman/v6/libpod"
 	"go.podman.io/podman/v6/pkg/api/handlers/utils"
@@ -218,6 +220,45 @@ func processCacheFrom(query *BuildQuery, queryValues url.Values) ([]reference.Na
 // processCacheTo processes the cacheto query parameter for build cache export.
 func processCacheTo(query *BuildQuery, queryValues url.Values) ([]reference.Named, error) {
 	return processCacheReferences(query.CacheTo, "cacheto", queryValues)
+}
+
+func processExtraHosts(query *BuildQuery, queryValues url.Values, isLibpod bool) ([]string, error) {
+	// Docker repeats the exact key. The schema decoder matches keys case-insensitively.
+	hosts := queryValues["extrahosts"]
+	value := queryValues.Get("extrahosts")
+	if isLibpod {
+		value = query.AddHosts
+	}
+	trimmed := strings.TrimSpace(value)
+	isJSON := len(hosts) == 1 && (strings.HasPrefix(trimmed, "[") || trimmed == "null")
+	if isLibpod || isJSON {
+		var err error
+		hosts, err = utils.ParseJSONOptionalSlice(value, queryValues, "extrahosts")
+		if err != nil {
+			return nil, utils.GetBadRequestError("extrahosts", value, err)
+		}
+		// Preserve libpod's existing handling of entries from the remote client.
+		if isLibpod {
+			return hosts, nil
+		}
+	}
+	for _, host := range hosts {
+		if strings.ContainsFunc(host, unicode.IsControl) {
+			return nil, utils.GetBadRequestError("extrahosts", host, errors.New("host entries cannot contain control characters"))
+		}
+		// Legacy JSON entries can contain spaces, including around the IP.
+		if !isJSON && strings.ContainsFunc(host, unicode.IsSpace) {
+			return nil, utils.GetBadRequestError("extrahosts", host, errors.New("plain host entries cannot contain whitespace"))
+		}
+		// A truncated JSON array can pass host:ip validation.
+		if !isJSON && strings.HasPrefix(host, "[") {
+			return nil, utils.GetBadRequestError("extrahosts", host, errors.New("a JSON array must be passed as a single extrahosts value"))
+		}
+		if _, err := podmanparse.ValidateExtraHost(host); err != nil {
+			return nil, utils.GetBadRequestError("extrahosts", host, err)
+		}
+	}
+	return hosts, nil
 }
 
 // parseBuildQuery parses HTTP query parameters into a BuildQuery struct with defaults.
@@ -444,9 +485,9 @@ func createBuildOptions(query *BuildQuery, buildCtx *BuildContext, queryValues u
 		return nil, nil, utils.GetBadRequestError("secrets", query.Secrets, err)
 	}
 
-	addhosts, err := utils.ParseJSONOptionalSlice(query.AddHosts, queryValues, "extrahosts")
+	addhosts, err := processExtraHosts(query, queryValues, utils.IsLibpodRequest(r))
 	if err != nil {
-		return nil, nil, utils.GetBadRequestError("extrahosts", query.AddHosts, err)
+		return nil, nil, err
 	}
 
 	compatVolumes, _ := utils.ParseOptionalBool(query.CompatVolumes, "compatvolumes", queryValues)
