@@ -195,3 +195,63 @@ func TestLoadUnitDropinsSymlink(t *testing.T) {
 	assert.True(t, ok, "Expected Container.Environment key to be merged from symlink target's drop-in")
 	assert.Equal(t, "FOO=BAR", envVal)
 }
+
+func captureStdout(t *testing.T, f func()) string {
+	t.Helper()
+
+	oldStdout := os.Stdout
+	reader, writer, err := os.Pipe()
+	require.NoError(t, err)
+
+	os.Stdout = writer
+	defer func() {
+		os.Stdout = oldStdout
+	}()
+
+	f()
+	require.NoError(t, writer.Close())
+	os.Stdout = oldStdout
+
+	output, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	require.NoError(t, reader.Close())
+
+	return string(output)
+}
+
+func TestProcessKeepsValidUnitsWhenSiblingFailsToLoad(t *testing.T) {
+	restoreLogGlobals(t)
+
+	oldSeen := seen
+	oldDebugEnabled := debugEnabled
+	oldIsUserFlag := isUserFlag
+	seen = make(map[string]struct{})
+	t.Cleanup(func() {
+		seen = oldSeen
+		debugEnabled = oldDebugEnabled
+		isUserFlag = oldIsUserFlag
+	})
+
+	unitDir := t.TempDir()
+	// Valid unit file
+	validUnit := "[Container]\nImage=alpine\n"
+	require.NoError(t, os.WriteFile(filepath.Join(unitDir, "valid.container"), []byte(validUnit), 0o644))
+	// File that can't be loaded (in this case, a dangling symlink from the scenario of issue 20660)
+	missingTarget := filepath.Join(t.TempDir(), "missing.container")
+	require.NoError(t, os.Symlink(missingTarget, filepath.Join(unitDir, "broken.container")))
+
+	t.Setenv("QUADLET_UNIT_DIRS", unitDir)
+	dryRunFlag = true
+
+	var erred bool
+	var stdout string
+	stderr := captureStderr(t, func() {
+		stdout = captureStdout(t, func() {
+			erred = process()
+		})
+	})
+
+	assert.True(t, erred)
+	assert.Contains(t, stderr, "error loading")
+	assert.Contains(t, stdout, "---valid.service---")
+}
