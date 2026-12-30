@@ -407,6 +407,134 @@ EOF
     _confirm_update $cname $newID
 }
 
+# https://github.com/podman-container-tools/podman/issues/30487
+@test "podman auto-update - cancelled request stops waiting and does not roll back" {
+    skip_if_remote "needs a local podman system service"
+    runtime=$(podman_runtime)
+    if [[ "$runtime" != "crun" ]]; then
+        skip "this test only works with crun, not $runtime"
+    fi
+
+    _prefetch $SYSTEMD_IMAGE
+
+    dockerfile1=$PODMAN_TMPDIR/Dockerfile.1
+    cat >$dockerfile1 <<EOF
+FROM $SYSTEMD_IMAGE
+RUN echo -e "#!/bin/sh\n\
+systemd-notify --ready;\n\
+while :; do sleep 0.1; done" >> /runme
+RUN chmod +x /runme
+EOF
+
+    # Never reports ready, so the unit stays in the activating state.
+    dockerfile2=$PODMAN_TMPDIR/Dockerfile.2
+    cat >$dockerfile2 <<EOF
+FROM $SYSTEMD_IMAGE
+RUN echo -e "#!/bin/sh\n\
+while :; do sleep 0.1; done" >> /runme
+RUN chmod +x /runme
+EOF
+
+    image=test
+    run_podman build -t quay.io/libpod/$image -f $dockerfile1
+    generate_service $image local /runme --sdnotify=container noTag
+    _wait_service_ready container-$cname.service
+
+    # No start timeout, so the unit stays in the activating state for good and
+    # systemd never reports a result for the restart job.
+    dropin=$UNIT_DIR/container-$cname.service.d
+    mkdir -p $dropin
+    printf '[Service]\nTimeoutStartSec=infinity\n' >$dropin/timeout.conf
+    systemctl daemon-reload
+
+    run_podman build -t quay.io/libpod/$image -f $dockerfile2
+    run_podman image inspect --format "{{.ID}}" $image
+    newID="$output"
+
+    # The service exits after 5 idle seconds. A request counts as active until
+    # its handler returns, so the service only exits if the wait ends.
+    sock=$PODMAN_TMPDIR/podman.sock
+    service=podman-autoupdate-$(random_string)
+    systemd-run --unit=$service $PODMAN system service -t 5 unix://$sock
+    wait_for_file $sock
+
+    # curl gives up after 10 seconds (exit 28), which cancels the request.
+    rc=0
+    curl -s --max-time 10 -X POST --unix-socket $sock http://d/v6.0.0/libpod/autoupdate || rc=$?
+    assert "$rc" = "28" "curl timed out while the restart was pending"
+
+    state=active
+    for i in $(seq 1 30); do
+        state=$(systemctl is-active $service || true)
+        [[ $state == active || $state == deactivating ]] || break
+        sleep 1
+    done
+    systemctl stop $service || true
+    systemctl stop container-$cname.service || true
+    rm -rf $dropin
+    systemctl daemon-reload
+    assert "$state" = "inactive" "service went idle after the request was cancelled"
+
+    run_podman image inspect --format "{{.ID}}" quay.io/libpod/$image
+    is "$output" "$newID" "image was not rolled back"
+}
+
+# https://github.com/podman-container-tools/podman/issues/30487
+@test "podman auto-update - rollback of a unit in a RestartMode=direct loop" {
+    runtime=$(podman_runtime)
+    if [[ "$runtime" != "crun" ]]; then
+        skip "this test only works with crun, not $runtime"
+    fi
+
+    _prefetch $SYSTEMD_IMAGE
+
+    dockerfile1=$PODMAN_TMPDIR/Dockerfile.1
+    cat >$dockerfile1 <<EOF
+FROM $SYSTEMD_IMAGE
+RUN echo -e "#!/bin/sh\n\
+systemd-notify --ready;\n\
+while :; do sleep 0.1; done" >> /runme
+RUN chmod +x /runme
+EOF
+
+    dockerfile2=$PODMAN_TMPDIR/Dockerfile.2
+    cat >$dockerfile2 <<EOF
+FROM $SYSTEMD_IMAGE
+RUN echo -e "#!/bin/sh\n\
+exit 1" >> /runme
+RUN chmod +x /runme
+EOF
+
+    image=test
+    run_podman build -t quay.io/libpod/$image -f $dockerfile1
+    generate_service $image local /runme --sdnotify=container noTag
+    _wait_service_ready container-$cname.service
+
+    # Keep restarting for good: the unit never reaches the failed state.
+    dropin=$UNIT_DIR/container-$cname.service.d
+    mkdir -p $dropin
+    cat >$dropin/restart.conf <<EOF
+[Unit]
+StartLimitIntervalSec=0
+[Service]
+Restart=always
+RestartMode=direct
+RestartSec=2
+EOF
+    systemctl daemon-reload
+
+    run_podman build -t quay.io/libpod/$image -f $dockerfile2
+    run_podman image inspect --format "{{.ID}}" $image
+    newID="$output"
+
+    run_podman auto-update --format "{{.Unit}},{{.Image}},{{.Updated}},{{.Policy}}"
+    is "$output" ".*container-$cname.service,quay.io/libpod/$image:latest,rolled back,local.*" "Rolled back to old image"
+    _confirm_update $cname $newID
+
+    rm -rf $dropin
+    systemctl daemon-reload
+}
+
 @test "podman auto-update with multiple services" {
     # Preserve original image ID, to confirm that it changes (or not)
     run_podman inspect --format "{{.Id}}" $IMAGE

@@ -89,6 +89,8 @@ Note that detecting if a systemd unit has failed is best done by the container s
 This way, restarting the unit waits until having received the message or a timeout kicked in.
 Without that, restarting the systemd unit may succeed even if the container has failed shortly after.
 
+With `RestartMode=direct`, systemd may keep restarting a failing unit without completing the restart job. Podman detects this restart loop and rolls back the update when rollback is enabled.
+
 For a container to send the READY message via SDNOTIFY it must be created with the `--sdnotify=container` option (see podman-run(1)).
 The application running inside the container can then execute `systemd-notify --ready` when ready or use the sdnotify bindings of the specific programming language (e.g., sd_notify(3)).
 

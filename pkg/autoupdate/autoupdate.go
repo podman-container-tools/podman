@@ -6,8 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"sort"
+	"time"
 
 	"github.com/coreos/go-systemd/v22/dbus"
 	"github.com/sirupsen/logrus"
@@ -43,6 +45,9 @@ var supportedPolicies = map[string]Policy{
 	string(PolicyRegistryImage): PolicyRegistryImage,
 	string(PolicyLocalImage):    PolicyLocalImage,
 }
+
+// restartPollInterval is how often a unit is checked while it restarts.
+const restartPollInterval = time.Second
 
 // updater includes shared state for auto-updating one or more containers.
 type updater struct {
@@ -196,16 +201,22 @@ func (u *updater) updateUnit(ctx context.Context, unit string, tasks []*task) []
 	}
 
 	updateError := u.restartSystemdUnit(ctx, unit)
+	// A cancelled wait says nothing about the outcome of the restart.
+	cancelled := isCancelled(updateError)
 	for _, task := range tasks {
-		if updateError == nil {
+		switch {
+		case updateError == nil:
 			task.status = statusUpdated
-		} else {
+		case cancelled:
+			task.status = statusPending
+		default:
 			task.status = statusFailed
 		}
 	}
 
-	// Jump to the next unit on successful update or if rollbacks are disabled.
-	if updateError == nil || !u.options.Rollback {
+	// Jump to the next unit on successful update, if rollbacks are disabled
+	// or if the wait was cancelled.
+	if updateError == nil || !u.options.Rollback || cancelled {
 		if updateError != nil {
 			errors = append(errors, fmt.Errorf("restarting unit %s during update: %w", unit, updateError))
 		}
@@ -332,23 +343,62 @@ func (t *task) rollbackImage() error {
 
 // restartSystemdUnit restarts the systemd unit the container is running in.
 func (u *updater) restartSystemdUnit(ctx context.Context, unit string) error {
-	restartChan := make(chan string)
+	// The channel is buffered so that systemd's job listener never blocks
+	// on a send when we stop waiting because the context was cancelled.
+	restartChan := make(chan string, 1)
 	if _, err := u.conn.RestartUnitContext(ctx, unit, "replace", restartChan); err != nil {
 		return err
 	}
 
 	// Wait for the restart to finish and actually check if it was
 	// successful or not.
-	result := <-restartChan
-
-	switch result {
-	case "done":
-		logrus.Infof("Successfully restarted systemd unit %q", unit)
-		return nil
-
-	default:
-		return fmt.Errorf("error restarting systemd unit %q expected %q but received %q", unit, "done", result)
+	if err := u.waitForRestart(ctx, unit, restartChan); err != nil {
+		return err
 	}
+	logrus.Infof("Successfully restarted systemd unit %q", unit)
+	return nil
+}
+
+// waitForRestart waits for systemd to report the result of the unit's restart
+// job. With RestartMode=direct, systemd restarts a failing unit without ever
+// finishing the job, so an automatic restart during the wait is an error too.
+func (u *updater) waitForRestart(ctx context.Context, unit string, restartChan <-chan string) error {
+	ticker := time.NewTicker(restartPollInterval)
+	defer ticker.Stop()
+
+	// The first reading is only a baseline: systemd resets the counter on a
+	// manual restart, so a lower value is not an automatic restart.
+	restarts := uint32(math.MaxUint32)
+	for {
+		select {
+		case result := <-restartChan:
+			if result != "done" {
+				return fmt.Errorf("error restarting systemd unit %q expected %q but received %q", unit, "done", result)
+			}
+			return nil
+		case <-ctx.Done():
+			return fmt.Errorf("waiting for systemd unit %q to restart: %w", unit, ctx.Err())
+		case <-ticker.C:
+			prop, err := u.conn.GetServicePropertyContext(ctx, unit, "NRestarts")
+			if err != nil {
+				logrus.Debugf("Reading NRestarts of systemd unit %q: %v", unit, err)
+				continue
+			}
+			current, ok := prop.Value.Value().(uint32)
+			if !ok {
+				continue
+			}
+			if current > restarts {
+				return fmt.Errorf("systemd unit %q keeps restarting without becoming active", unit)
+			}
+			restarts = current
+		}
+	}
+}
+
+// isCancelled returns whether err is the result of a cancelled or expired context.
+func isCancelled(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
 // assembleTasks assembles update tasks per unit and populates a mapping from
