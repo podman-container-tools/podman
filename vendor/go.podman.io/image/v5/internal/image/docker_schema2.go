@@ -3,6 +3,7 @@ package image
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -14,7 +15,10 @@ import (
 	imgspecv1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/sirupsen/logrus"
 	"go.podman.io/image/v5/docker/reference"
+	"go.podman.io/image/v5/internal/digests"
 	"go.podman.io/image/v5/internal/iolimits"
+	"go.podman.io/image/v5/internal/private"
+	"go.podman.io/image/v5/internal/set"
 	"go.podman.io/image/v5/manifest"
 	"go.podman.io/image/v5/pkg/blobinfocache/none"
 	"go.podman.io/image/v5/types"
@@ -32,6 +36,11 @@ var GzippedEmptyLayer = []byte{
 }
 
 // GzippedEmptyLayerDigest is a digest of GzippedEmptyLayer
+//
+// Warning: Users should be ready to handle digests using any algorithm.
+// This was originally frequently used in schema1 images, so it was worth
+// optimizing for this specific value, but there is little reason
+// to match / use _only_ this value nowadays.
 //
 // This is publicly visible as c/image/image.GzippedEmptyLayerDigest.
 const GzippedEmptyLayerDigest = digest.Digest("sha256:a3ed95caeb02ffe68cdd9fd84406680ae93d633cb16422d00e8a7c22955b46d4")
@@ -148,26 +157,30 @@ func (m *manifestSchema2) Inspect(ctx context.Context) (*types.ImageInspectInfo,
 	return m.m.Inspect(getter)
 }
 
-// UpdatedImageNeedsLayerDiffIDs returns true iff UpdatedImage(options) needs InformationOnly.LayerDiffIDs.
-// This is a horribly specific interface, but computing InformationOnly.LayerDiffIDs can be very expensive to compute
+// EditedImageNeedsLayerDiffIDs returns true iff EditedImage(edits) needs EditedImageInfo.LayerDiffIDs.
+// This is a horribly specific interface, but computing EditedImageInfo.LayerDiffIDs can be very expensive to compute
 // (most importantly it forces us to download the full layers even if they are already present at the destination).
-func (m *manifestSchema2) UpdatedImageNeedsLayerDiffIDs(options types.ManifestUpdateOptions) bool {
+func (m *manifestSchema2) EditedImageNeedsLayerDiffIDs(edits EditedImageEdits) bool {
 	return false
 }
 
-// UpdatedImage returns a types.Image modified according to options.
+// editedImage returns a genericManifest modified according to edits.
+// Everything in info should be provided, other fields should be set only if a modification is desired.
 // This does not change the state of the original Image object.
-// The returned error will be a manifest.ManifestLayerCompressionIncompatibilityError
-// if the CompressionOperation and CompressionAlgorithm specified in one or more
-// options.LayerInfos items is anything other than gzip.
-func (m *manifestSchema2) UpdatedImage(ctx context.Context, options types.ManifestUpdateOptions) (types.Image, error) {
+// The returned error will be a manifest.ManifestLayerCompressionIncompatibilityError if
+// manifests of type edits.ManifestMIMEType can not include layers that are compressed
+// in accordance with the CompressionOperation and CompressionAlgorithm specified in one
+// or more edits.LayerInfos items, though retrying with a different
+// edits.ManifestMIMEType or with different CompressionOperation+CompressionAlgorithm
+// values might succeed.
+func (m *manifestSchema2) editedImage(ctx context.Context, edits EditedImageEdits, info EditedImageInfo) (genericManifest, error) {
 	copied := manifestSchema2{ // NOTE: This is not a deep copy, it still shares slices etc.
 		src:        m.src,
 		configBlob: m.configBlob,
 		m:          manifest.Schema2Clone(m.m),
 	}
 
-	converted, err := convertManifestIfRequiredWithUpdate(ctx, options, map[string]manifestConvertFn{
+	converted, err := convertManifestIfRequiredWithUpdate(ctx, edits, info, map[string]manifestConvertFn{
 		manifest.DockerV2Schema1MediaType:       copied.convertToManifestSchema1,
 		manifest.DockerV2Schema1SignedMediaType: copied.convertToManifestSchema1,
 		imgspecv1.MediaTypeImageManifest:        copied.convertToManifestOCI1,
@@ -181,14 +194,23 @@ func (m *manifestSchema2) UpdatedImage(ctx context.Context, options types.Manife
 	}
 
 	// No conversion required, update manifest
-	if options.LayerInfos != nil {
-		if err := copied.m.UpdateLayerInfos(options.LayerInfos); err != nil {
+	if edits.ConfigInfo != nil {
+		// Conceptually the config info update should be provided by a method on copied.m, but we
+		// don’t yet want to commit to a new public API for descriptor editing. So, we define a minimum
+		// ConfigInfoUpdate which we actually need, and we implement it here.
+		copied.m.ConfigDescriptor.Digest = edits.ConfigInfo.Digest
+		copied.m.ConfigDescriptor.Size = edits.ConfigInfo.Size
+		copied.m.ConfigDescriptor.URLs = edits.ConfigInfo.URLs
+	}
+
+	if edits.LayerInfos != nil {
+		if err := copied.m.UpdateLayerInfos(edits.LayerInfos); err != nil {
 			return nil, err
 		}
 	}
-	// Ignore options.EmbeddedDockerReference: it may be set when converting from schema1 to schema2, but we really don't care.
+	// Ignore edits.EmbeddedDockerReference: it may be set when converting from schema1 to schema2, but we really don't care.
 
-	return memoryImageFromManifest(&copied), nil
+	return &copied, nil
 }
 
 func oci1DescriptorFromSchema2Descriptor(d manifest.Schema2Descriptor) imgspecv1.Descriptor {
@@ -201,10 +223,9 @@ func oci1DescriptorFromSchema2Descriptor(d manifest.Schema2Descriptor) imgspecv1
 }
 
 // convertToManifestOCI1 returns a genericManifest implementation converted to imgspecv1.MediaTypeImageManifest.
-// It may use options.InformationOnly and also adjust *options to be appropriate for editing the returned
-// value.
+// It may use info and also adjust *edits to be appropriate for editing the returned value.
 // This does not change the state of the original manifestSchema2 object.
-func (m *manifestSchema2) convertToManifestOCI1(ctx context.Context, _ *types.ManifestUpdateOptions) (genericManifest, error) {
+func (m *manifestSchema2) convertToManifestOCI1(ctx context.Context, _ *EditedImageEdits, info EditedImageInfo) (genericManifest, error) {
 	configOCI, err := m.OCIConfig(ctx)
 	if err != nil {
 		return nil, err
@@ -214,10 +235,16 @@ func (m *manifestSchema2) convertToManifestOCI1(ctx context.Context, _ *types.Ma
 		return nil, err
 	}
 
+	configDigestAlgorithm, err := info.Digests.Choose(digests.Situation{
+		Preexisting: m.m.ConfigDescriptor.Digest,
+	})
+	if err != nil {
+		return nil, err
+	}
 	config := imgspecv1.Descriptor{
 		MediaType: imgspecv1.MediaTypeImageConfig,
 		Size:      int64(len(configOCIBytes)),
-		Digest:    digest.FromBytes(configOCIBytes),
+		Digest:    configDigestAlgorithm.FromBytes(configOCIBytes),
 	}
 
 	layers := make([]imgspecv1.Descriptor, len(m.m.LayersDescriptors))
@@ -243,19 +270,16 @@ func (m *manifestSchema2) convertToManifestOCI1(ctx context.Context, _ *types.Ma
 }
 
 // convertToManifestSchema1 returns a genericManifest implementation converted to manifest.DockerV2Schema1{Signed,}MediaType.
-// It may use options.InformationOnly and also adjust *options to be appropriate for editing the returned
-// value.
+// It may use info and also adjust *edits to be appropriate for editing the returned value.
 // This does not change the state of the original manifestSchema2 object.
 //
 // Based on docker/distribution/manifest/schema1/config_builder.go
-func (m *manifestSchema2) convertToManifestSchema1(ctx context.Context, options *types.ManifestUpdateOptions) (genericManifest, error) {
-	dest := options.InformationOnly.Destination
-
-	var convertedLayerUpdates []types.BlobInfo // Only used if options.LayerInfos != nil
-	if options.LayerInfos != nil {
-		if len(options.LayerInfos) != len(m.m.LayersDescriptors) {
+func (m *manifestSchema2) convertToManifestSchema1(ctx context.Context, edits *EditedImageEdits, info EditedImageInfo) (genericManifest, error) {
+	var convertedLayerUpdates []types.BlobInfo // Only used if edits.LayerInfos != nil
+	if edits.LayerInfos != nil {
+		if len(edits.LayerInfos) != len(m.m.LayersDescriptors) {
 			return nil, fmt.Errorf("Error converting image: layer edits for %d layers vs %d existing layers",
-				len(options.LayerInfos), len(m.m.LayersDescriptors))
+				len(edits.LayerInfos), len(m.m.LayersDescriptors))
 		}
 		convertedLayerUpdates = []types.BlobInfo{}
 	}
@@ -273,9 +297,11 @@ func (m *manifestSchema2) convertToManifestSchema1(ctx context.Context, options 
 	fsLayers := make([]manifest.Schema1FSLayers, len(imageConfig.History))
 	history := make([]manifest.Schema1History, len(imageConfig.History))
 	nonemptyLayerIndex := 0
+	usedV1IDs := set.New[string]()
 	var parentV1ID string // Set in the loop
 	v1ID := ""
 	haveGzippedEmptyLayer := false
+	var gzippedEmptyLayerBlobInfo types.BlobInfo // Valid if haveGzippedEmptyLayer.
 	if len(imageConfig.History) == 0 {
 		// What would this even mean?! Anyhow, the rest of the code depends on fsLayers[0] and history[0] existing.
 		return nil, fmt.Errorf("Cannot convert an image with 0 history entries to %s", manifest.DockerV2Schema1SignedMediaType)
@@ -286,38 +312,49 @@ func (m *manifestSchema2) convertToManifestSchema1(ctx context.Context, options 
 
 		var blobDigest digest.Digest
 		if historyEntry.EmptyLayer {
-			emptyLayerBlobInfo := types.BlobInfo{Digest: GzippedEmptyLayerDigest, Size: int64(len(GzippedEmptyLayer))}
-
+			// We assume that the effect of info.Digests on PutBlobWithOptions is consistent,
+			// i.e. that we only need to upload the empty layer once.
 			if !haveGzippedEmptyLayer {
 				logrus.Debugf("Uploading empty layer during conversion to schema 1")
-				// Ideally we should update the relevant BlobInfoCache about this layer, but that would require passing it down here,
-				// and anyway this blob is so small that it’s easier to just copy it than to worry about figuring out another location where to get it.
-				info, err := dest.PutBlob(ctx, bytes.NewReader(GzippedEmptyLayer), emptyLayerBlobInfo, none.NoCache, false)
+				info, err := info.Destination.PutBlobWithOptions(ctx, bytes.NewReader(GzippedEmptyLayer),
+					// We don’t set Digest: GzippedEmptyLayerDigest, to give the destination (+ info.Digests)
+					// the most possible flexibility in choosing an algorithm.
+					types.BlobInfo{Digest: "", Size: int64(len(GzippedEmptyLayer))},
+					private.PutBlobOptions{
+						Cache:      info.Cache,
+						IsConfig:   false,
+						Digests:    info.Digests,
+						EmptyLayer: true,
+						// In ordinary schema1 copies, the empty layers are included in LayerIndex counting.
+						// But we have already uploaded all non-empty layers, and used the LayerIndex space
+						// as indexed in the source image: there are no gap index values we could use
+						// for the empty layers. So, hope that the destination is fine with receiving empty
+						// layers at the end, with no index. (This is an internal API and the only
+						// user is storageImageDestination, where this works fine.)
+						LayerIndex: nil,
+					})
 				if err != nil {
 					return nil, fmt.Errorf("uploading empty layer: %w", err)
 				}
-				if info.Digest != emptyLayerBlobInfo.Digest {
-					return nil, fmt.Errorf("Internal error: Uploaded empty layer has digest %#v instead of %s", info.Digest, emptyLayerBlobInfo.Digest)
-				}
+				gzippedEmptyLayerBlobInfo = types.BlobInfo{Digest: info.Digest, Size: info.Size}
 				haveGzippedEmptyLayer = true
 			}
-			if options.LayerInfos != nil {
-				convertedLayerUpdates = append(convertedLayerUpdates, emptyLayerBlobInfo)
+			if edits.LayerInfos != nil {
+				convertedLayerUpdates = append(convertedLayerUpdates, gzippedEmptyLayerBlobInfo)
 			}
-			blobDigest = emptyLayerBlobInfo.Digest
+			blobDigest = gzippedEmptyLayerBlobInfo.Digest
 		} else {
 			if nonemptyLayerIndex >= len(m.m.LayersDescriptors) {
 				return nil, fmt.Errorf("Invalid image configuration, needs more than the %d distributed layers", len(m.m.LayersDescriptors))
 			}
-			if options.LayerInfos != nil {
-				convertedLayerUpdates = append(convertedLayerUpdates, options.LayerInfos[nonemptyLayerIndex])
+			if edits.LayerInfos != nil {
+				convertedLayerUpdates = append(convertedLayerUpdates, edits.LayerInfos[nonemptyLayerIndex])
 			}
 			blobDigest = m.m.LayersDescriptors[nonemptyLayerIndex].Digest
 			nonemptyLayerIndex++
 		}
 
-		// AFAICT pull ignores these ID values, at least nowadays, so we could use anything unique, including a simple counter. Use what Docker uses for cargo-cult consistency.
-		v, err := v1IDFromBlobDigestAndComponents(blobDigest, parentV1ID)
+		v, err := v1IDFromBlobDigestAndComponents(usedV1IDs, blobDigest, parentV1ID)
 		if err != nil {
 			return nil, err
 		}
@@ -343,7 +380,7 @@ func (m *manifestSchema2) convertToManifestSchema1(ctx context.Context, options 
 	}
 
 	// Now patch in real configuration for the top layer (v1Index == 0)
-	v1ID, err = v1IDFromBlobDigestAndComponents(fsLayers[0].BlobSum, parentV1ID, string(configBytes)) // See above WRT v1ID value generation and cargo-cult consistency.
+	v1ID, err = v1IDFromBlobDigestAndComponents(usedV1IDs, fsLayers[0].BlobSum, parentV1ID, string(configBytes))
 	if err != nil {
 		return nil, err
 	}
@@ -353,23 +390,42 @@ func (m *manifestSchema2) convertToManifestSchema1(ctx context.Context, options 
 	}
 	history[0].V1Compatibility = string(v1Config)
 
-	if options.LayerInfos != nil {
-		options.LayerInfos = convertedLayerUpdates
+	if edits.LayerInfos != nil {
+		edits.LayerInfos = convertedLayerUpdates
 	}
-	m1, err := manifestSchema1FromComponents(dest.Reference().DockerReference(), fsLayers, history, imageConfig.Architecture)
+	m1, err := manifestSchema1FromComponents(info.Destination.Reference().DockerReference(), fsLayers, history, imageConfig.Architecture)
 	if err != nil {
 		return nil, err // This should never happen, we should have created all the components correctly.
 	}
 	return m1, nil
 }
 
-func v1IDFromBlobDigestAndComponents(blobDigest digest.Digest, others ...string) (string, error) {
+// v1IDFromBlobDigestAndComponents generates a v1 “chain” ID from a blob digest and other components,
+// maintaining usedIDs and ensuring the generated one is unique.
+//
+// AFAICT pull ignores these ID values, at least nowadays, so we could use anything unique,
+// including a simple counter. We use what Docker uses for cargo-cult consistency
+// - except if we see a collision.
+func v1IDFromBlobDigestAndComponents(usedIDs *set.Set[string], blobDigest digest.Digest, others ...string) (string, error) {
 	if err := blobDigest.Validate(); err != nil {
 		return "", err
 	}
 	parts := append([]string{blobDigest.Encoded()}, others...)
 	v1IDHash := sha256.Sum256([]byte(strings.Join(parts, " ")))
-	return hex.EncodeToString(v1IDHash[:]), nil
+	res := hex.EncodeToString(v1IDHash[:])
+	for usedIDs.Contains(res) {
+		var bytes [sha256.Size]byte
+		n, err := rand.Read(bytes[:])
+		if err != nil {
+			return "", err
+		}
+		if n != len(bytes) {
+			return "", fmt.Errorf("read %d random bytes, expected %d", n, len(bytes))
+		}
+		res = hex.EncodeToString(bytes[:])
+	}
+	usedIDs.Add(res)
+	return res, nil
 }
 
 func v1ConfigFromConfigJSON(configJSON []byte, v1ID, parentV1ID string, throwaway bool) ([]byte, error) {
@@ -407,7 +463,7 @@ func (m *manifestSchema2) SupportsEncryption(context.Context) bool {
 // CanChangeLayerCompression returns true if we can compress/decompress layers with mimeType in the current image
 // (and the code can handle that).
 // NOTE: Even if this returns true, the relevant format might not accept all compression algorithms; the set of accepted
-// algorithms depends not on the current format, but possibly on the target of a conversion (if UpdatedImage converts
+// algorithms depends not on the current format, but possibly on the target of a conversion (if EditedImage converts
 // to a different manifest format).
 func (m *manifestSchema2) CanChangeLayerCompression(mimeType string) bool {
 	return m.m.CanChangeLayerCompression(mimeType)

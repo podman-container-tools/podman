@@ -10,5 +10,10 @@ import (
 // in registries, so let’s use the same values.
 var GzippedEmptyLayer = image.GzippedEmptyLayer
 
-// GzippedEmptyLayerDigest is a digest of GzippedEmptyLayer
+// GzippedEmptyLayerDigest is a digest.Canonical digest of GzippedEmptyLayer
+//
+// Warning: Users should be ready to handle digests using any algorithm.
+// This was originally frequently used in schema1 images, so it was worth
+// optimizing for this specific value, but there is little reason
+// to match / use _only_ this value nowadays.
 const GzippedEmptyLayerDigest = image.GzippedEmptyLayerDigest

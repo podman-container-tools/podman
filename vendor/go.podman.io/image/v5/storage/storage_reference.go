@@ -52,15 +52,26 @@ func newReference(transport storageTransport, named reference.Named, id string) 
 	}, nil
 }
 
-// imageMatchesRepo returns true iff image.Names contains an element with the same repo as ref
+// imageMatchesRepo returns true iff image.Names contains an element with the same repo as ref,
+// or ref has a digest that image.NameDigests records for a name with the same repo.
 func imageMatchesRepo(image *storage.Image, ref reference.Named) bool {
-	repo := ref.Name()
-	return slices.ContainsFunc(image.Names, func(name string) bool {
-		if named, err := reference.ParseNormalizedNamed(name); err == nil && named.Name() == repo {
+	hasSameRepo := func(name string) bool {
+		named, err := reference.ParseNormalizedNamed(name)
+		return err == nil && named.Name() == ref.Name()
+	}
+	if slices.ContainsFunc(image.Names, hasSameRepo) {
+		return true
+	}
+	digested, ok := ref.(reference.Digested)
+	if !ok {
+		return false
+	}
+	for name, digests := range image.NameDigests {
+		if hasSameRepo(name) && slices.Contains(digests, digested.Digest()) {
 			return true
 		}
-		return false
-	})
+	}
+	return false
 }
 
 // multiArchImageMatchesSystemContext returns true if the passed-in image both contains a

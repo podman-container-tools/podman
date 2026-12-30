@@ -2,12 +2,14 @@ package image
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
 	"github.com/opencontainers/go-digest"
 	imgspecv1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"go.podman.io/image/v5/docker/reference"
+	"go.podman.io/image/v5/internal/digests"
 	"go.podman.io/image/v5/manifest"
 	"go.podman.io/image/v5/types"
 )
@@ -57,7 +59,9 @@ func (m *manifestSchema1) ConfigBlob(context.Context) ([]byte, error) {
 // layers in the resulting configuration isn't guaranteed to be returned to due how
 // old image manifests work (docker v2s1 especially).
 func (m *manifestSchema1) OCIConfig(ctx context.Context) (*imgspecv1.Image, error) {
-	v2s2, err := m.convertToManifestSchema2(ctx, &types.ManifestUpdateOptions{})
+	v2s2, err := m.convertToManifestSchema2(&EditedImageEdits{}, EditedImageInfo{
+		Digests: digests.CanonicalDefault(), // We will not use the created config digest.
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -97,22 +101,29 @@ func (m *manifestSchema1) Inspect(context.Context) (*types.ImageInspectInfo, err
 	return m.m.Inspect(nil)
 }
 
-// UpdatedImageNeedsLayerDiffIDs returns true iff UpdatedImage(options) needs InformationOnly.LayerDiffIDs.
-// This is a horribly specific interface, but computing InformationOnly.LayerDiffIDs can be very expensive to compute
+// EditedImageNeedsLayerDiffIDs returns true iff EditedImage(edits) needs EditedImageInfo.LayerDiffIDs.
+// This is a horribly specific interface, but computing EditedImageInfo.LayerDiffIDs can be very expensive to compute
 // (most importantly it forces us to download the full layers even if they are already present at the destination).
-func (m *manifestSchema1) UpdatedImageNeedsLayerDiffIDs(options types.ManifestUpdateOptions) bool {
-	return (options.ManifestMIMEType == manifest.DockerV2Schema2MediaType || options.ManifestMIMEType == imgspecv1.MediaTypeImageManifest)
+func (m *manifestSchema1) EditedImageNeedsLayerDiffIDs(edits EditedImageEdits) bool {
+	return (edits.ManifestMIMEType == manifest.DockerV2Schema2MediaType || edits.ManifestMIMEType == imgspecv1.MediaTypeImageManifest)
 }
 
-// UpdatedImage returns a types.Image modified according to options.
+// editedImage returns a genericManifest modified according to edits.
+// Everything in info should be provided, other fields should be set only if a modification is desired.
 // This does not change the state of the original Image object.
-func (m *manifestSchema1) UpdatedImage(ctx context.Context, options types.ManifestUpdateOptions) (types.Image, error) {
+// The returned error will be a manifest.ManifestLayerCompressionIncompatibilityError if
+// manifests of type edits.ManifestMIMEType can not include layers that are compressed
+// in accordance with the CompressionOperation and CompressionAlgorithm specified in one
+// or more edits.LayerInfos items, though retrying with a different
+// edits.ManifestMIMEType or with different CompressionOperation+CompressionAlgorithm
+// values might succeed.
+func (m *manifestSchema1) editedImage(ctx context.Context, edits EditedImageEdits, info EditedImageInfo) (genericManifest, error) {
 	copied := manifestSchema1{m: manifest.Schema1Clone(m.m)}
 
 	// We have 2 MIME types for schema 1, which are basically equivalent (even the un-"Signed" MIME type will be rejected if there isn’t a signature; so,
 	// handle conversions between them by doing nothing.
-	if options.ManifestMIMEType != manifest.DockerV2Schema1MediaType && options.ManifestMIMEType != manifest.DockerV2Schema1SignedMediaType {
-		converted, err := convertManifestIfRequiredWithUpdate(ctx, options, map[string]manifestConvertFn{
+	if edits.ManifestMIMEType != manifest.DockerV2Schema1MediaType && edits.ManifestMIMEType != manifest.DockerV2Schema1SignedMediaType {
+		converted, err := convertManifestIfRequiredWithUpdate(ctx, edits, info, map[string]manifestConvertFn{
 			imgspecv1.MediaTypeImageManifest:  copied.convertToManifestOCI1,
 			manifest.DockerV2Schema2MediaType: copied.convertToManifestSchema2Generic,
 		})
@@ -126,44 +137,40 @@ func (m *manifestSchema1) UpdatedImage(ctx context.Context, options types.Manife
 	}
 
 	// No conversion required, update manifest
-	if options.LayerInfos != nil {
-		if err := copied.m.UpdateLayerInfos(options.LayerInfos); err != nil {
+	if edits.ConfigInfo != nil {
+		return nil, errors.New("internal error: asked to edit config info of a schema1 manifest")
+	}
+
+	if edits.LayerInfos != nil {
+		if err := copied.m.UpdateLayerInfos(edits.LayerInfos); err != nil {
 			return nil, err
 		}
 	}
-	if options.EmbeddedDockerReference != nil {
-		copied.m.Name = reference.Path(options.EmbeddedDockerReference)
-		if tagged, isTagged := options.EmbeddedDockerReference.(reference.NamedTagged); isTagged {
+	if edits.EmbeddedDockerReference != nil {
+		copied.m.Name = reference.Path(edits.EmbeddedDockerReference)
+		if tagged, isTagged := edits.EmbeddedDockerReference.(reference.NamedTagged); isTagged {
 			copied.m.Tag = tagged.Tag()
 		} else {
 			copied.m.Tag = ""
 		}
 	}
 
-	return memoryImageFromManifest(&copied), nil
+	return &copied, nil
 }
 
 // convertToManifestSchema2Generic returns a genericManifest implementation converted to manifest.DockerV2Schema2MediaType.
-// It may use options.InformationOnly and also adjust *options to be appropriate for editing the returned
-// value.
+// It may use info and also adjust *edits to be appropriate for editing the returned value.
 // This does not change the state of the original manifestSchema1 object.
-//
-// We need this function just because a function returning an implementation of the genericManifest
-// interface is not automatically assignable to a function type returning the genericManifest interface
-func (m *manifestSchema1) convertToManifestSchema2Generic(ctx context.Context, options *types.ManifestUpdateOptions) (genericManifest, error) {
-	return m.convertToManifestSchema2(ctx, options)
+func (m *manifestSchema1) convertToManifestSchema2Generic(ctx context.Context, edits *EditedImageEdits, info EditedImageInfo) (genericManifest, error) {
+	return m.convertToManifestSchema2(edits, info)
 }
 
 // convertToManifestSchema2 returns a genericManifest implementation converted to manifest.DockerV2Schema2MediaType.
-// It may use options.InformationOnly and also adjust *options to be appropriate for editing the returned
-// value.
+// It may use infos and also adjust *edits to be appropriate for editing the returned value.
 // This does not change the state of the original manifestSchema1 object.
 //
 // Based on github.com/docker/docker/distribution/pull_v2.go
-func (m *manifestSchema1) convertToManifestSchema2(_ context.Context, options *types.ManifestUpdateOptions) (*manifestSchema2, error) {
-	uploadedLayerInfos := options.InformationOnly.LayerInfos
-	layerDiffIDs := options.InformationOnly.LayerDiffIDs
-
+func (m *manifestSchema1) convertToManifestSchema2(edits *EditedImageEdits, info EditedImageInfo) (*manifestSchema2, error) {
 	if len(m.m.ExtractedV1Compatibility) == 0 {
 		// What would this even mean?! Anyhow, the rest of the code depends on FSLayers[0] and ExtractedV1Compatibility[0] existing.
 		return nil, fmt.Errorf("Cannot convert an image with 0 history entries to %s", manifest.DockerV2Schema2MediaType)
@@ -171,18 +178,18 @@ func (m *manifestSchema1) convertToManifestSchema2(_ context.Context, options *t
 	if len(m.m.ExtractedV1Compatibility) != len(m.m.FSLayers) {
 		return nil, fmt.Errorf("Inconsistent schema 1 manifest: %d history entries, %d fsLayers entries", len(m.m.ExtractedV1Compatibility), len(m.m.FSLayers))
 	}
-	if uploadedLayerInfos != nil && len(uploadedLayerInfos) != len(m.m.FSLayers) {
-		return nil, fmt.Errorf("Internal error: uploaded %d blobs, but schema1 manifest has %d fsLayers", len(uploadedLayerInfos), len(m.m.FSLayers))
+	if info.LayerInfos != nil && len(info.LayerInfos) != len(m.m.FSLayers) {
+		return nil, fmt.Errorf("Internal error: uploaded %d blobs, but schema1 manifest has %d fsLayers", len(info.LayerInfos), len(m.m.FSLayers))
 	}
-	if layerDiffIDs != nil && len(layerDiffIDs) != len(m.m.FSLayers) {
-		return nil, fmt.Errorf("Internal error: collected %d DiffID values, but schema1 manifest has %d fsLayers", len(layerDiffIDs), len(m.m.FSLayers))
+	if info.LayerDiffIDs != nil && len(info.LayerDiffIDs) != len(m.m.FSLayers) {
+		return nil, fmt.Errorf("Internal error: collected %d DiffID values, but schema1 manifest has %d fsLayers", len(info.LayerDiffIDs), len(m.m.FSLayers))
 	}
 
-	var convertedLayerUpdates []types.BlobInfo // Only used if options.LayerInfos != nil
-	if options.LayerInfos != nil {
-		if len(options.LayerInfos) != len(m.m.FSLayers) {
+	var convertedLayerUpdates []types.BlobInfo // Only used if edits.LayerInfos != nil
+	if edits.LayerInfos != nil {
+		if len(edits.LayerInfos) != len(m.m.FSLayers) {
 			return nil, fmt.Errorf("Error converting image: layer edits for %d layers vs %d existing layers",
-				len(options.LayerInfos), len(m.m.FSLayers))
+				len(edits.LayerInfos), len(m.m.FSLayers))
 		}
 		convertedLayerUpdates = []types.BlobInfo{}
 	}
@@ -195,20 +202,20 @@ func (m *manifestSchema1) convertToManifestSchema2(_ context.Context, options *t
 
 		if !m.m.ExtractedV1Compatibility[v1Index].ThrowAway {
 			var size int64
-			if uploadedLayerInfos != nil {
-				size = uploadedLayerInfos[v2Index].Size
+			if info.LayerInfos != nil {
+				size = info.LayerInfos[v2Index].Size
 			}
 			var d digest.Digest
-			if layerDiffIDs != nil {
-				d = layerDiffIDs[v2Index]
+			if info.LayerDiffIDs != nil {
+				d = info.LayerDiffIDs[v2Index]
 			}
 			layers = append(layers, manifest.Schema2Descriptor{
 				MediaType: manifest.DockerV2Schema2LayerMediaType,
 				Size:      size,
 				Digest:    m.m.FSLayers[v1Index].BlobSum,
 			})
-			if options.LayerInfos != nil {
-				convertedLayerUpdates = append(convertedLayerUpdates, options.LayerInfos[v2Index])
+			if edits.LayerInfos != nil {
+				convertedLayerUpdates = append(convertedLayerUpdates, edits.LayerInfos[v2Index])
 			}
 			diffIDs = append(diffIDs, d)
 		}
@@ -217,30 +224,33 @@ func (m *manifestSchema1) convertToManifestSchema2(_ context.Context, options *t
 	if err != nil {
 		return nil, err
 	}
+	configDigestAlgorithm, err := info.Digests.Choose(digests.Situation{})
+	if err != nil {
+		return nil, err
+	}
 	configDescriptor := manifest.Schema2Descriptor{
 		MediaType: manifest.DockerV2Schema2ConfigMediaType,
 		Size:      int64(len(configJSON)),
-		Digest:    digest.FromBytes(configJSON),
+		Digest:    configDigestAlgorithm.FromBytes(configJSON),
 	}
 
-	if options.LayerInfos != nil {
-		options.LayerInfos = convertedLayerUpdates
+	if edits.LayerInfos != nil {
+		edits.LayerInfos = convertedLayerUpdates
 	}
 	return manifestSchema2FromComponents(configDescriptor, nil, configJSON, layers), nil
 }
 
 // convertToManifestOCI1 returns a genericManifest implementation converted to imgspecv1.MediaTypeImageManifest.
-// It may use options.InformationOnly and also adjust *options to be appropriate for editing the returned
-// value.
+// It may use info and also adjust *edits to be appropriate for editing the returned value.
 // This does not change the state of the original manifestSchema1 object.
-func (m *manifestSchema1) convertToManifestOCI1(ctx context.Context, options *types.ManifestUpdateOptions) (genericManifest, error) {
+func (m *manifestSchema1) convertToManifestOCI1(ctx context.Context, edits *EditedImageEdits, info EditedImageInfo) (genericManifest, error) {
 	// We can't directly convert to OCI, but we can transitively convert via a Docker V2.2 Distribution manifest
-	m2, err := m.convertToManifestSchema2(ctx, options)
+	m2, err := m.convertToManifestSchema2(edits, info)
 	if err != nil {
 		return nil, err
 	}
 
-	return m2.convertToManifestOCI1(ctx, options)
+	return m2.convertToManifestOCI1(ctx, edits, info)
 }
 
 // SupportsEncryption returns if encryption is supported for the manifest type
@@ -251,7 +261,7 @@ func (m *manifestSchema1) SupportsEncryption(context.Context) bool {
 // CanChangeLayerCompression returns true if we can compress/decompress layers with mimeType in the current image
 // (and the code can handle that).
 // NOTE: Even if this returns true, the relevant format might not accept all compression algorithms; the set of accepted
-// algorithms depends not on the current format, but possibly on the target of a conversion (if UpdatedImage converts
+// algorithms depends not on the current format, but possibly on the target of a conversion (if EditedImage converts
 // to a different manifest format).
 func (m *manifestSchema1) CanChangeLayerCompression(mimeType string) bool {
 	return true // There are no MIME types in the manifest, so we must assume a valid image.

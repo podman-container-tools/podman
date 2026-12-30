@@ -8,7 +8,7 @@ Your contributions to Ginkgo are essential for its long-term maintenance and imp
     - When adding to the Ginkgo CLI, note that there are very few unit tests.  Please add an integration test.
 - Run `make` or:
   - Install ginkgo locally via `go install ./...`
-  - Make sure all the tests succeed via `ginkgo -r -p`
+  - Make sure all the tests succeed via `ginkgo -r -p` (`make test` runs the suites as two concurrent `ginkgo` lanes sharing a budget of `TEST_PROCS` procs - lower it with `make test TEST_PROCS=8`)
   - Vet your changes via `go vet ./...`
 - Update the documentation. Ginkgo uses `godoc` comments and documentation in `docs/index.md`.  You can run `bundle && bundle exec jekyll serve` in the `docs` directory to preview your changes.
 

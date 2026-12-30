@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/distribution/reference"
 	digest "github.com/opencontainers/go-digest"
 	"github.com/sirupsen/logrus"
 	"go.podman.io/storage/pkg/ioutils"
@@ -54,6 +55,11 @@ type Image struct {
 	// contained names are free from any duplicates, whereas the newest entry
 	// is the first one.
 	NamesHistory []string `json:"names-history,omitempty"`
+
+	// NameDigests maps each name set with AddImageNameWithDigests to the
+	// manifest digests of the last such call. A record stays until the image is
+	// deleted, also when the image no longer has the name.
+	NameDigests map[string][]digest.Digest `json:"name-digests,omitempty"`
 
 	// TopLayer is the ID of the topmost layer of the image itself, if the
 	// image contains one or more layers.  Multiple images can refer to the
@@ -148,6 +154,9 @@ type rwImageStore interface {
 	// named image references.
 	updateNames(id string, names []string, op updateNameOperation) error
 
+	// addNameWithDigests implements Store.AddImageNameWithDigests.
+	addNameWithDigests(id, name string, digests []digest.Digest) error
+
 	// Delete removes the record of the image.
 	Delete(id string) error
 
@@ -178,6 +187,17 @@ type imageStore struct {
 	bydigest  map[digest.Digest][]*Image
 }
 
+func copyNameDigests(m map[string][]digest.Digest) map[string][]digest.Digest {
+	if len(m) == 0 {
+		return nil
+	}
+	cp := make(map[string][]digest.Digest, len(m))
+	for name, digests := range m {
+		cp[name] = slices.Clone(digests)
+	}
+	return cp
+}
+
 func copyImage(i *Image) *Image {
 	return &Image{
 		ID:              i.ID,
@@ -185,6 +205,7 @@ func copyImage(i *Image) *Image {
 		Digests:         copySlicePreferringNil(i.Digests),
 		Names:           copySlicePreferringNil(i.Names),
 		NamesHistory:    copySlicePreferringNil(i.NamesHistory),
+		NameDigests:     copyNameDigests(i.NameDigests),
 		TopLayer:        i.TopLayer,
 		MappedTopLayers: copySlicePreferringNil(i.MappedTopLayers),
 		Metadata:        i.Metadata,
@@ -718,6 +739,7 @@ func (r *imageStore) create(id string, names []string, layer string, options Ima
 		Digests:        dedupeDigests(options.Digests),
 		Names:          names,
 		NamesHistory:   copySlicePreferringNil(options.NamesHistory),
+		NameDigests:    copyNameDigests(options.nameDigests),
 		TopLayer:       layer,
 		Metadata:       options.Metadata,
 		BigDataNames:   []string{},
@@ -852,6 +874,40 @@ func (r *imageStore) updateNames(id string, names []string, op updateNameOperati
 	}
 	image.Names = names
 	return r.Save()
+}
+
+// Requires startWriting.
+func (r *imageStore) addNameWithDigests(id, name string, digests []digest.Digest) error {
+	if !r.lockfile.IsReadWrite() {
+		return fmt.Errorf("not allowed to change image name assignments at %q: %w", r.imagespath(), ErrStoreIsReadOnly)
+	}
+	image, ok := r.lookup(id)
+	if !ok {
+		return fmt.Errorf("locating image with ID %q: %w", id, ErrImageUnknown)
+	}
+	if _, err := reference.ParseNormalizedNamed(name); err != nil {
+		return fmt.Errorf("parsing name %q for image %q: %w", name, id, err)
+	}
+	if len(digests) == 0 {
+		return fmt.Errorf("no digests specified for name %q of image %q", name, id)
+	}
+	for _, d := range digests {
+		if !slices.Contains(image.Digests, d) {
+			return fmt.Errorf("digest %q is not one of the digests of image %q: %w", d, id, ErrDigestUnknown)
+		}
+	}
+	oldNameDigests := image.NameDigests
+	image.NameDigests = copyNameDigests(oldNameDigests)
+	if image.NameDigests == nil {
+		image.NameDigests = make(map[string][]digest.Digest)
+	}
+	image.NameDigests[name] = dedupeDigests(digests)
+	// updateNames saves the name and the record together.
+	if err := r.updateNames(id, []string{name}, addNames); err != nil {
+		image.NameDigests = oldNameDigests
+		return err
+	}
+	return nil
 }
 
 // Requires startWriting.

@@ -2,9 +2,12 @@
 .PHONY: all
 all:  vet test
 
+# Total procs for the two lanes; defaults to what suits a 36-core machine, capped at this machine's cores. Lower it with `make test TEST_PROCS=8`.
+TEST_PROCS ?= $(shell n=$$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4); echo $$(( n < 20 ? n : 20 )))
+
 .PHONY: test
 test:
-	go run github.com/onsi/ginkgo/v2/ginkgo -r -p -randomize-all -keep-going
+	scripts/test-lanes.sh $(TEST_PROCS) 4/5 "./integration" -- -randomize-all -keep-going
 
 .PHONY: vet
 vet:

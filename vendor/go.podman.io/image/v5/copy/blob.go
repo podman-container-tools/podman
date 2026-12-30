@@ -187,6 +187,8 @@ func updatedBlobInfoFromUpload(inputInfo types.BlobInfo, uploadedBlob private.Up
 	// The transport is only tasked with dealing with the raw blob, and possibly computing Digest/Size.
 	// Handling of compression, encryption, and the related MIME types and the like are all the responsibility
 	// of the generic code in this package.
+
+	// Compare how image.ConfigInfoUpdate is built in copyConfig.
 	return types.BlobInfo{
 		Digest:               uploadedBlob.Digest,
 		Size:                 uploadedBlob.Size,

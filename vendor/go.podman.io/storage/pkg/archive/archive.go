@@ -1127,7 +1127,7 @@ func tarWithOptionsTo(dest io.Writer, srcPath string, options *TarOptions) (resu
 		if walkRoot == "" {
 			walkRoot = "."
 		}
-		if err := fs.WalkDir(root.FS(), walkRoot, func(fsFilePath string, d fs.DirEntry, err error) error {
+		processEntry := func(fsFilePath string, d fs.DirEntry, err error) error {
 			if err != nil {
 				logrus.Errorf("Tar: Can't stat file %q in %q to tar: %s", fsFilePath, root.Name(), err)
 				return nil
@@ -1193,7 +1193,7 @@ func tarWithOptionsTo(dest io.Writer, srcPath string, options *TarOptions) (resu
 				relFilePath = strings.Replace(relFilePath, include, replacement, 1)
 			}
 
-			fi, err := d.Info() // This is free and never fails, root.FS().ReadDir() always calls lstatat to get this data.
+			fi, err := d.Info()
 			if err != nil {
 				logrus.Errorf("Can't add file %q in %q to tar: %s; skipping", fsFilePath, root.Name(), err)
 				return nil
@@ -1214,7 +1214,23 @@ func tarWithOptionsTo(dest io.Writer, srcPath string, options *TarOptions) (resu
 				}
 			}
 			return nil
-		}); err != nil {
+		}
+
+		// fs.WalkDir calls fs.Stat on its root, so it may start the walk by
+		// following a symlink. To be able to use fs.WalkDir while
+		// preserving the original behavior when the root is not a directory,
+		// just call processEntry directly instead of starting the walk.
+		// https://github.com/podman-container-tools/container-libs/issues/1446
+		fi, err := root.Lstat(walkRoot)
+		if err != nil {
+			logrus.Errorf("Can't add file %q in %q to tar: %s; skipping", walkRoot, root.Name(), err)
+			continue
+		}
+		if !fi.IsDir() {
+			if err := processEntry(walkRoot, fs.FileInfoToDirEntry(fi), nil); err != nil {
+				return err
+			}
+		} else if err := fs.WalkDir(root.FS(), walkRoot, processEntry); err != nil {
 			return err
 		}
 	}

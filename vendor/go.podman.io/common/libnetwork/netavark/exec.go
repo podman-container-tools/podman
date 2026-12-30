@@ -3,6 +3,7 @@
 package netavark
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -144,6 +145,10 @@ func (n *netavarkNetwork) execBinary(path string, args []string, stdin, result a
 	if err != nil {
 		return newNetavarkError("failed to start process", err)
 	}
+	// we have to close our stdoutW so reading stdout ends once netavark exits
+	stdoutW.Close()
+	stdoutWClosed = true
+
 	err = json.NewEncoder(stdinW).Encode(stdin)
 	// we have to close stdinW so netavark gets the EOF and does not hang forever
 	stdinW.Close()
@@ -152,12 +157,14 @@ func (n *netavarkNetwork) execBinary(path string, args []string, stdin, result a
 		return newNetavarkError("failed to encode stdin data", err)
 	}
 
-	dec := json.NewDecoder(stdoutR)
+	// read stdout before waiting, netavark blocks on write once the pipe buffer is full
+	out, err := io.ReadAll(stdoutR)
+	if err != nil {
+		return newNetavarkError("failed to read stdout", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(out))
 
 	err = cmd.Wait()
-	// we have to close stdoutW so we can decode the json without hanging forever
-	stdoutW.Close()
-	stdoutWClosed = true
 	if err != nil {
 		if exitError, ok := errors.AsType[*exec.ExitError](err); ok {
 			ne := &netavarkError{}
