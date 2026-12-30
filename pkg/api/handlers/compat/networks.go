@@ -3,17 +3,20 @@
 package compat
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
+	"strconv"
 
 	nettypes "go.podman.io/common/libnetwork/types"
 	netutil "go.podman.io/common/libnetwork/util"
 	"go.podman.io/podman/v6/libpod"
 	"go.podman.io/podman/v6/libpod/define"
 	"go.podman.io/podman/v6/pkg/api/handlers/utils"
+	"go.podman.io/podman/v6/pkg/api/handlers/utils/apiutil"
 	api "go.podman.io/podman/v6/pkg/api/types"
 	"go.podman.io/podman/v6/pkg/domain/entities"
 	"go.podman.io/podman/v6/pkg/domain/infra/abi"
@@ -198,11 +201,15 @@ func convertLibpodNetworktoDockerNetwork(runtime *libpod.Runtime, statuses []abi
 			containerEndpoints[st.ID] = containerEndpoint
 		}
 	}
+	enableIPv4 := network.IPAMOptions[nettypes.Driver] == nettypes.DHCPIPAMDriver
 	ipamConfigs := make([]dockerNetwork.IPAMConfig, 0, len(network.Subnets))
 	for _, sub := range network.Subnets {
 		subnet, err := netip.ParsePrefix(sub.Subnet.String())
 		if err != nil {
 			return nil, err
+		}
+		if subnet.Addr().Unmap().Is4() {
+			enableIPv4 = true
 		}
 		// A subnet may have no gateway, e.g. an internal network without DNS.
 		var gateway netip.Addr
@@ -242,7 +249,7 @@ func convertLibpodNetworktoDockerNetwork(runtime *libpod.Runtime, statuses []abi
 			Driver:     network.Driver,
 			Created:    network.Created,
 			Scope:      "local",
-			EnableIPv4: true,
+			EnableIPv4: enableIPv4,
 			EnableIPv6: network.IPv6Enabled,
 			IPAM:       ipam,
 			Internal:   network.Internal,
@@ -297,17 +304,97 @@ func ListNetworks(w http.ResponseWriter, r *http.Request) {
 	utils.WriteResponse(w, http.StatusOK, reports)
 }
 
-func CreateNetwork(w http.ResponseWriter, r *http.Request) {
+// isIPv4IPAMConfig reports whether an IPAMConfig entry configures IPv4 addressing.
+func isIPv4IPAMConfig(conf dockerNetwork.IPAMConfig) bool {
+	if conf.Subnet.IsValid() {
+		return conf.Subnet.Addr().Unmap().Is4()
+	}
+	if conf.Gateway.IsValid() {
+		return conf.Gateway.Unmap().Is4()
+	}
+	if conf.IPRange.IsValid() {
+		return conf.IPRange.Addr().Unmap().Is4()
+	}
+	return false
+}
+
+// randomIPv6Subnet generates a random RFC 4193 ULA /64 IPv6 subnet (fd00::/8),
+// mirroring netavark's IPv6 auto-allocation.
+func randomIPv6Subnet() (nettypes.Subnet, error) {
+	var raw [16]byte
+	raw[0] = 0xfd
+	if _, err := rand.Read(raw[1:8]); err != nil {
+		return nettypes.Subnet{}, err
+	}
+	return nettypes.Subnet{
+		Subnet: nettypes.IPNet{
+			IPNet: net.IPNet{
+				IP:   net.IP(raw[:]),
+				Mask: net.CIDRMask(64, 128),
+			},
+		},
+	}, nil
+}
+
+func subnetsIntersect(a *net.IPNet, existing []*net.IPNet) bool {
+	for _, b := range existing {
+		if b.Contains(a.IP) || a.Contains(b.IP) {
+			return true
+		}
+	}
+	return false
+}
+
+func allocateFreeIPv6Subnet(existing []*net.IPNet) (nettypes.Subnet, error) {
+	const maxAttempts = 1000
+	for range maxAttempts {
+		sub, err := randomIPv6Subnet()
+		if err != nil {
+			return nettypes.Subnet{}, err
+		}
+		if !subnetsIntersect(&sub.Subnet.IPNet, existing) {
+			return sub, nil
+		}
+	}
+	return nettypes.Subnet{}, errors.New("failed to allocate free IPv6 subnet")
+}
+
+func allocateIPv6SubnetForRuntime(runtime *libpod.Runtime) (nettypes.Subnet, error) {
+	nets, err := runtime.Network().NetworkList()
+	if err != nil {
+		return nettypes.Subnet{}, err
+	}
+	var existing []*net.IPNet
+	for i := range nets {
+		for j := range nets[i].Subnets {
+			if netutil.IsIPv6(nets[i].Subnets[j].Subnet.IP) {
+				existing = append(existing, &nets[i].Subnets[j].Subnet.IPNet)
+			}
+		}
+	}
+	if addrs, err := net.InterfaceAddrs(); err == nil {
+		for _, addr := range addrs {
+			if _, ipNet, err := net.ParseCIDR(addr.String()); err == nil && netutil.IsIPv6(ipNet.IP) {
+				existing = append(existing, ipNet)
+			}
+		}
+	}
+	return allocateFreeIPv6Subnet(existing)
+}
+
+func buildNetworkFromCreateRequest(
+	r *http.Request,
+	networkCreate dockerNetwork.CreateRequest,
+	allocIPv6 func() (nettypes.Subnet, error),
+) (nettypes.Network, string, int, error) {
 	var (
-		networkCreate   dockerNetwork.CreateRequest
 		network         nettypes.Network
 		responseWarning string
 	)
-	runtime := r.Context().Value(api.RuntimeKey).(*libpod.Runtime)
 
-	if err := utils.ReadJSONFromBody(r, &networkCreate); err != nil {
-		utils.Error(w, http.StatusBadRequest, err)
-		return
+	// EnableIPv4 was introduced in Docker API v1.48. Ignore it on older API versions.
+	if _, err := apiutil.SupportedVersion(r, "<1.48.0"); err == nil {
+		networkCreate.EnableIPv4 = nil
 	}
 
 	network.Name = networkCreate.Name
@@ -317,8 +404,14 @@ func CreateNetwork(w http.ResponseWriter, r *http.Request) {
 	network.Driver = networkCreate.Driver
 	network.Labels = networkCreate.Labels
 	network.Internal = networkCreate.Internal
+
+	enableIPv4 := true
+	if networkCreate.EnableIPv4 != nil {
+		enableIPv4 = *networkCreate.EnableIPv4
+	}
+	enableIPv6 := false
 	if networkCreate.EnableIPv6 != nil {
-		network.IPv6Enabled = *networkCreate.EnableIPv6
+		enableIPv6 = *networkCreate.EnableIPv6
 	}
 
 	network.Options = make(map[string]string)
@@ -333,6 +426,14 @@ func CreateNetwork(w http.ResponseWriter, r *http.Request) {
 			if network.Driver == nettypes.BridgeNetworkDriver {
 				network.NetworkInterface = optVal
 			}
+		case "com.docker.network.enable_ipv4":
+			if networkCreate.EnableIPv4 == nil {
+				v, err := strconv.ParseBool(optVal)
+				if err != nil {
+					return nettypes.Network{}, "", http.StatusBadRequest, fmt.Errorf("driver-opt %q is not a valid bool", opt)
+				}
+				enableIPv4 = v
+			}
 		case nettypes.ModeOption:
 			if network.Driver == nettypes.MacVLANNetworkDriver || network.Driver == nettypes.IPVLANNetworkDriver {
 				network.Options[opt] = optVal
@@ -346,6 +447,15 @@ func CreateNetwork(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if !enableIPv4 && !enableIPv6 {
+		if network.Driver == nettypes.BridgeNetworkDriver {
+			return nettypes.Network{}, "", http.StatusBadRequest, errors.New("IPv4 or IPv6 must be enabled")
+		}
+		network.IPAMOptions = map[string]string{
+			nettypes.Driver: nettypes.NoneIPAMDriver,
+		}
+	}
+
 	// dns is only enabled for the bridge driver
 	if network.Driver == nettypes.BridgeNetworkDriver {
 		network.DNSEnabled = true
@@ -353,6 +463,9 @@ func CreateNetwork(w http.ResponseWriter, r *http.Request) {
 
 	if networkCreate.IPAM != nil && len(networkCreate.IPAM.Config) > 0 {
 		for _, conf := range networkCreate.IPAM.Config {
+			if !enableIPv4 && (!enableIPv6 || isIPv4IPAMConfig(conf)) {
+				continue
+			}
 			s := nettypes.Subnet{}
 			if conf.Subnet.IsValid() {
 				pfx := conf.Subnet.Masked()
@@ -369,20 +482,17 @@ func CreateNetwork(w http.ResponseWriter, r *http.Request) {
 				s.Gateway = net.IP(conf.Gateway.AsSlice())
 			}
 			if conf.IPRange.IsValid() {
-				_, net, err := net.ParseCIDR(conf.IPRange.String())
+				_, ipNet, err := net.ParseCIDR(conf.IPRange.String())
 				if err != nil {
-					utils.InternalServerError(w, fmt.Errorf("failed to parse ip range: %w", err))
-					return
+					return nettypes.Network{}, "", http.StatusInternalServerError, fmt.Errorf("failed to parse ip range: %w", err)
 				}
-				startIP, err := netutil.FirstIPInSubnet(net)
+				startIP, err := netutil.FirstIPInSubnet(ipNet)
 				if err != nil {
-					utils.InternalServerError(w, fmt.Errorf("failed to get first ip in range: %w", err))
-					return
+					return nettypes.Network{}, "", http.StatusInternalServerError, fmt.Errorf("failed to get first ip in range: %w", err)
 				}
-				lastIP, err := netutil.LastIPInSubnet(net)
+				lastIP, err := netutil.LastIPInSubnet(ipNet)
 				if err != nil {
-					utils.InternalServerError(w, fmt.Errorf("failed to get last ip in range: %w", err))
-					return
+					return nettypes.Network{}, "", http.StatusInternalServerError, fmt.Errorf("failed to get last ip in range: %w", err)
 				}
 				s.LeaseRange = &nettypes.LeaseRange{
 					StartIP: startIP,
@@ -392,6 +502,47 @@ func CreateNetwork(w http.ResponseWriter, r *http.Request) {
 			network.Subnets = append(network.Subnets, s)
 		}
 		// FIXME can we use the IPAM driver and options?
+	}
+
+	if enableIPv4 {
+		network.IPv6Enabled = enableIPv6
+	} else if enableIPv6 {
+		// Leave network.IPv6Enabled false on input: netavark's create_bridge
+		// auto-allocates an IPv4 subnet whenever ipv6_enabled is true on
+		// input, whereas passing only IPv6 subnet(s) with ipv6_enabled=false
+		// creates an IPv6-only network and sets ipv6_enabled=true during
+		// subnet validation.
+		if len(network.Subnets) == 0 {
+			sub, err := allocIPv6()
+			if err != nil {
+				return nettypes.Network{}, "", http.StatusInternalServerError, err
+			}
+			network.Subnets = append(network.Subnets, sub)
+		}
+	}
+
+	return network, responseWarning, 0, nil
+}
+
+func CreateNetwork(w http.ResponseWriter, r *http.Request) {
+	var networkCreate dockerNetwork.CreateRequest
+	runtime := r.Context().Value(api.RuntimeKey).(*libpod.Runtime)
+
+	if err := utils.ReadJSONFromBody(r, &networkCreate); err != nil {
+		utils.Error(w, http.StatusBadRequest, err)
+		return
+	}
+
+	network, responseWarning, statusCode, err := buildNetworkFromCreateRequest(
+		r,
+		networkCreate,
+		func() (nettypes.Subnet, error) {
+			return allocateIPv6SubnetForRuntime(runtime)
+		},
+	)
+	if err != nil {
+		utils.Error(w, statusCode, err)
+		return
 	}
 
 	opts := nettypes.NetworkCreateOptions{
