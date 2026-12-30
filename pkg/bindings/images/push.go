@@ -29,7 +29,7 @@ func Push(ctx context.Context, source string, destination string, options *PushO
 	if err != nil {
 		return err
 	}
-	header, err := auth.MakeXRegistryAuthHeader(&imageTypes.SystemContext{AuthFilePath: options.GetAuthfile()}, options.GetUsername(), options.GetPassword())
+	header, err := auth.MakeXRegistryAuthHeaderForImage(&imageTypes.SystemContext{AuthFilePath: options.GetAuthfile()}, destination, options.GetUsername(), options.GetPassword())
 	if err != nil {
 		return err
 	}

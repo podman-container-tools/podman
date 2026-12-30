@@ -3,15 +3,25 @@ package auth
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 
+	helperclient "github.com/docker/docker-credential-helpers/client"
 	dockerAPITypes "github.com/moby/moby/api/types/registry"
 	"github.com/sirupsen/logrus"
+	"go.podman.io/image/v5/docker/reference"
 	imageAuth "go.podman.io/image/v5/pkg/docker/config"
+	"go.podman.io/image/v5/pkg/shortnames"
+	"go.podman.io/image/v5/pkg/sysregistriesv2"
 	"go.podman.io/image/v5/types"
+	"go.podman.io/storage/pkg/fileutils"
+	"go.podman.io/storage/pkg/homedir"
 )
 
 // xRegistryAuthHeader is the key to the encoded registry authentication configuration in an http-request header.
@@ -143,7 +153,7 @@ func MakeXRegistryConfigHeader(sys *types.SystemContext, username, password stri
 	if sys == nil {
 		sys = &types.SystemContext{}
 	}
-	authConfigs, err := imageAuth.GetAllCredentials(sys)
+	authConfigs, err := getAllCredentials(sys)
 	if err != nil {
 		return nil, err
 	}
@@ -169,21 +179,52 @@ func MakeXRegistryConfigHeader(sys *types.SystemContext, username, password stri
 // conveniently be used in the http stack.
 func MakeXRegistryAuthHeader(sys *types.SystemContext, username, password string) (http.Header, error) {
 	if username != "" {
-		content, err := encodeSingleAuthConfig(types.DockerAuthConfig{Username: username, Password: password})
-		if err != nil {
-			return nil, err
-		}
-		return http.Header{xRegistryAuthHeader: []string{content}}, nil
+		return makeXRegistryAuthHeaderOverride(username, password)
 	}
 
 	if sys == nil {
 		sys = &types.SystemContext{}
 	}
-	authConfigs, err := imageAuth.GetAllCredentials(sys)
+	authConfigs, err := getAllCredentials(sys)
 	if err != nil {
 		return nil, err
 	}
 	content, err := encodeMultiAuthConfigs(authConfigs)
+	if err != nil {
+		return nil, err
+	}
+	return http.Header{xRegistryAuthHeader: []string{content}}, nil
+}
+
+// MakeXRegistryAuthHeaderForImage returns an "X-Registry-Auth" header for an
+// operation against image. For references with an explicit registry, it first
+// verifies that credentials for that registry can be resolved so that errors
+// from its credential helper are not hidden; the header itself still carries
+// credentials for all registries because the server may contact additional
+// registries (for example, when resolving short names or registry mirrors).
+func MakeXRegistryAuthHeaderForImage(sys *types.SystemContext, image, username, password string) (http.Header, error) {
+	if username != "" {
+		return makeXRegistryAuthHeaderOverride(username, password)
+	}
+
+	if sys == nil {
+		sys = &types.SystemContext{}
+	}
+	image = strings.TrimPrefix(image, "docker://")
+	if !shortnames.IsShortName(image) {
+		if ref, err := reference.ParseNormalizedNamed(image); err == nil {
+			if _, err := imageAuth.GetCredentialsForRef(sys, ref); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return MakeXRegistryAuthHeader(sys, "", "")
+}
+
+// makeXRegistryAuthHeaderOverride returns a single-auth "X-Registry-Auth"
+// header for explicitly provided credentials.
+func makeXRegistryAuthHeaderOverride(username, password string) (http.Header, error) {
+	content, err := encodeSingleAuthConfig(types.DockerAuthConfig{Username: username, Password: password})
 	if err != nil {
 		return nil, err
 	}
@@ -343,4 +384,193 @@ func parseMultiAuthHeader(authHeader string) (map[string]types.DockerAuthConfig,
 		authConfigs[server] = dockerAuthToImageAuth(dockerAuthConfigs[server])
 	}
 	return authConfigs, nil
+}
+
+// getAllCredentials returns credentials for all configured registries. It
+// first tries containers/image's GetAllCredentials; if that fails (for example
+// because a credential helper for one registry is unusable), it falls back to
+// enumerating credentials tolerantly so that a single broken helper does not
+// prevent forwarding the remaining credentials to the remote service.
+func getAllCredentials(sys *types.SystemContext) (map[string]types.DockerAuthConfig, error) {
+	authConfigs, err := imageAuth.GetAllCredentials(sys)
+	if err == nil {
+		return authConfigs, nil
+	}
+	logrus.Debugf("Error listing all credentials, retrying tolerantly: %v", err)
+	return getAllCredentialsTolerant(sys)
+}
+
+// getAllCredentialsTolerant enumerates the registry keys that may hold
+// credentials and resolves each one independently, skipping sources that
+// fail so that one unusable credential helper does not hide the credentials
+// for unrelated registries.
+func getAllCredentialsTolerant(sys *types.SystemContext) (map[string]types.DockerAuthConfig, error) {
+	keys, err := registryCredentialKeys(sys)
+	if err != nil {
+		return nil, err
+	}
+	allCreds := make(map[string]types.DockerAuthConfig)
+	for key := range keys {
+		creds, err := imageAuth.GetCredentials(sys, key)
+		if err != nil {
+			// Note: we rely on the logging in `GetCredentials`.
+			logrus.Debugf("Error looking up credentials for %s: %v", key, err)
+			continue
+		}
+		if creds != (types.DockerAuthConfig{}) {
+			allCreds[key] = creds
+		}
+	}
+	return allCreds, nil
+}
+
+// registryCredentialKeys returns the set of registry keys for which
+// credentials may be configured, mirroring the enumeration performed by
+// containers/image's GetAllCredentials.
+func registryCredentialKeys(sys *types.SystemContext) (map[string]struct{}, error) {
+	keys := make(map[string]struct{})
+	helpers, err := sysregistriesv2.CredentialHelpers(sys)
+	if err != nil {
+		return nil, err
+	}
+	for _, helper := range helpers {
+		if helper == sysregistriesv2.AuthenticationFileHelper {
+			for _, path := range credentialAuthFilePaths(sys) {
+				if err := addAuthFileCredentialKeys(keys, path); err != nil {
+					return nil, err
+				}
+			}
+			continue
+		}
+		listed, err := helperclient.List(helperclient.NewShellProgramFunc("docker-credential-" + helper))
+		if err != nil {
+			logrus.Debugf("Error listing credentials stored in credential helper %s: %v", helper, err)
+			continue
+		}
+		for key := range listed {
+			keys[key] = struct{}{}
+		}
+	}
+	return keys, nil
+}
+
+// authFilePath identifies an auth file and whether it uses the legacy format.
+type authFilePath struct {
+	path         string
+	legacyFormat bool
+}
+
+// credentialAuthFilePaths mirrors the auth file discovery performed by
+// containers/image when looking up credentials.
+func credentialAuthFilePaths(sys *types.SystemContext) []authFilePath {
+	paths := []authFilePath{}
+	pathToAuth, userSpecifiedPath, err := primaryAuthFilePath(sys)
+	if err == nil {
+		paths = append(paths, pathToAuth)
+	} else {
+		logrus.Warnf("%v: Trying to pull image in the event that it is a public image.", err)
+	}
+	if !userSpecifiedPath {
+		homeDir := homedir.Get()
+		xdgCfgHome := os.Getenv("XDG_CONFIG_HOME")
+		if xdgCfgHome == "" {
+			xdgCfgHome = filepath.Join(homeDir, ".config")
+		}
+		paths = append(paths, authFilePath{path: filepath.Join(xdgCfgHome, "containers", "auth.json")})
+		if dockerConfig := os.Getenv("DOCKER_CONFIG"); dockerConfig != "" {
+			paths = append(paths, authFilePath{path: filepath.Join(dockerConfig, "config.json")})
+		} else {
+			paths = append(paths, authFilePath{path: filepath.Join(homeDir, ".docker", "config.json")})
+		}
+		paths = append(paths, authFilePath{path: filepath.Join(homeDir, ".dockercfg"), legacyFormat: true})
+	}
+	return paths
+}
+
+// primaryAuthFilePath mirrors containers/image's getPathToAuth.
+func primaryAuthFilePath(sys *types.SystemContext) (authFilePath, bool, error) {
+	if sys != nil {
+		if sys.AuthFilePath != "" && sys.DockerCompatAuthFilePath != "" {
+			return authFilePath{}, false, errors.New("AuthFilePath and DockerCompatAuthFilePath can not be set simultaneously")
+		}
+		if sys.AuthFilePath != "" {
+			return authFilePath{path: sys.AuthFilePath}, true, nil
+		}
+		if sys.DockerCompatAuthFilePath != "" {
+			return authFilePath{path: sys.DockerCompatAuthFilePath}, true, nil
+		}
+		if sys.LegacyFormatAuthFilePath != "" {
+			return authFilePath{path: sys.LegacyFormatAuthFilePath, legacyFormat: true}, true, nil
+		}
+		if sys.RootForImplicitAbsolutePaths != "" && runtime.GOOS == "linux" {
+			return authFilePath{path: filepath.Join(sys.RootForImplicitAbsolutePaths, fmt.Sprintf("/run/containers/%d/auth.json", os.Getuid()))}, false, nil
+		}
+	}
+	if runtime.GOOS != "linux" {
+		return authFilePath{path: filepath.Join(homedir.Get(), ".config", "containers", "auth.json")}, false, nil
+	}
+	runtimeDir := os.Getenv("XDG_RUNTIME_DIR")
+	if runtimeDir != "" {
+		err := fileutils.Exists(runtimeDir)
+		if errors.Is(err, fs.ErrNotExist) {
+			return authFilePath{}, false, fmt.Errorf("%q directory set by $XDG_RUNTIME_DIR does not exist. Either create the directory or unset $XDG_RUNTIME_DIR.: %w", runtimeDir, err)
+		}
+		return authFilePath{path: filepath.Join(runtimeDir, "containers", "auth.json")}, false, nil
+	}
+	return authFilePath{path: fmt.Sprintf("/run/containers/%d/auth.json", os.Getuid())}, false, nil
+}
+
+// addAuthFileCredentialKeys adds the registry keys stored in an auth file to
+// keys. Only the keys are needed; credential values are resolved later by
+// imageAuth.GetCredentials. A missing file is not an error, but a file that
+// cannot be read or parsed is reported so that malformed authentication
+// configuration remains visible, matching containers/image's behavior.
+func addAuthFileCredentialKeys(keys map[string]struct{}, path authFilePath) error {
+	raw, err := os.ReadFile(path.path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("reading credentials file %q: %w", path.path, err)
+	}
+	if path.legacyFormat {
+		var auths map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &auths); err != nil {
+			return fmt.Errorf("parsing credentials file %q: %w", path.path, err)
+		}
+		for key := range auths {
+			keys[normalizeCredentialKey(key, true)] = struct{}{}
+		}
+		return nil
+	}
+	var contents struct {
+		Auths       map[string]json.RawMessage `json:"auths"`
+		CredHelpers map[string]json.RawMessage `json:"credHelpers"`
+	}
+	if err := json.Unmarshal(raw, &contents); err != nil {
+		return fmt.Errorf("parsing credentials file %q: %w", path.path, err)
+	}
+	for key := range contents.CredHelpers {
+		keys[key] = struct{}{}
+	}
+	for key := range contents.Auths {
+		keys[normalizeCredentialKey(key, false)] = struct{}{}
+	}
+	return nil
+}
+
+// normalizeCredentialKey normalizes an auth file key the same way
+// containers/image does when enumerating credentials.
+func normalizeCredentialKey(key string, legacyFormat bool) string {
+	stripped := strings.TrimPrefix(key, "http://")
+	stripped = strings.TrimPrefix(stripped, "https://")
+	if legacyFormat || stripped != key {
+		stripped, _, _ = strings.Cut(stripped, "/")
+	}
+	switch stripped {
+	case "registry-1.docker.io", "docker.io", "index.docker.io":
+		return "docker.io"
+	default:
+		return stripped
+	}
 }
