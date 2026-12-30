@@ -369,6 +369,28 @@ t GET libpod/images/json?filters='{"label":["xyz"]}' 200 length=0
 # Must not error out: #20469
 t POST images/prune?filters='{"dangling":["false"]}' 200
 
+# Compat image prune must match repeated label filters and honor repeated exclusions.
+function build_prune_image() {
+    printf 'FROM scratch\nLABEL %s\n' "$1" | $PODMAN_BIN --root $WORKDIR/server_root build -q --layers=false -
+}
+
+prune_only_a=$(build_prune_image 'a=1')
+prune_only_b=$(build_prune_image 'b=1')
+prune_both=$(build_prune_image 'a=1 b=1')
+prune_keep1=$(build_prune_image 'a=1 b=1 keep1=1')
+prune_keep2=$(build_prune_image 'a=1 b=1 keep2=1')
+unset -f build_prune_image
+
+t POST images/prune?filters='{"label":["a","b"],"label!":["keep1","keep2"]}' 200 \
+  '.ImagesDeleted|length=1' \
+  ".ImagesDeleted[0].Deleted=$prune_both"
+t GET libpod/images/$prune_both/exists 404
+t GET libpod/images/$prune_only_a/exists 204
+t GET libpod/images/$prune_only_b/exists 204
+t GET libpod/images/$prune_keep1/exists 204
+t GET libpod/images/$prune_keep2/exists 204
+podman rmi --ignore "$prune_only_a" "$prune_only_b" "$prune_both" "$prune_keep1" "$prune_keep2"
+
 # compat POST /build/prune (Docker API v1.48)
 
 # Nothing to prune: CachesDeleted must be [], not null.  Also checks the

@@ -23,19 +23,12 @@ import (
 )
 
 func PruneImages(w http.ResponseWriter, r *http.Request) {
-	var filters []string
 	runtime := r.Context().Value(api.RuntimeKey).(*libpod.Runtime)
 
-	filterMap, err := util.PrepareFilters(r)
+	filters, err := util.FiltersFromRequest(r)
 	if err != nil {
 		utils.Error(w, http.StatusInternalServerError, fmt.Errorf("failed to parse parameters for %s: %w", r.URL.String(), err))
 		return
-	}
-
-	for k, v := range *filterMap {
-		for _, val := range v {
-			filters = append(filters, fmt.Sprintf("%s=%s", k, val))
-		}
 	}
 
 	imageEngine := abi.ImageEngine{Libpod: runtime}

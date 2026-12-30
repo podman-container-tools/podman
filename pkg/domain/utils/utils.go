@@ -25,15 +25,28 @@ var DeepCopy = func(dst any, src any) error {
 	return nil
 }
 
+// ToLibpodFilters returns one key=value filter per value, skipping empty value slices
+// and preserving the order of values for each key.
 func ToLibpodFilters(f url.Values) (filters []string) {
-	for k, v := range f {
-		filters = append(filters, k+"="+v[0])
+	var count int
+	for _, values := range f {
+		count += len(values)
+	}
+	if count == 0 {
+		return nil
+	}
+	filters = make([]string, 0, count)
+	for key, values := range f {
+		for _, value := range values {
+			filters = append(filters, key+"="+value)
+		}
 	}
 	return filters
 }
 
+// ToURLValues splits filters at the first '=' and treats a missing value as an empty string.
 func ToURLValues(f []string) (filters url.Values) {
-	filters = make(url.Values)
+	filters = make(url.Values, len(f))
 	for _, v := range f {
 		key, val, _ := strings.Cut(v, "=")
 		filters.Add(key, val)

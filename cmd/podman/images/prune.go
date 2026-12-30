@@ -15,6 +15,7 @@ import (
 	"go.podman.io/podman/v6/cmd/podman/utils"
 	"go.podman.io/podman/v6/cmd/podman/validate"
 	"go.podman.io/podman/v6/pkg/domain/entities"
+	domainUtils "go.podman.io/podman/v6/pkg/domain/utils"
 )
 
 var (
@@ -110,11 +111,7 @@ func prune(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	for k, v := range filterMap {
-		for _, val := range v {
-			pruneOpts.Filter = append(pruneOpts.Filter, fmt.Sprintf("%s=%s", k, val))
-		}
-	}
+	pruneOpts.Filter = domainUtils.ToLibpodFilters(filterMap)
 	results, err := registry.ImageEngine().Prune(cmd.Context(), pruneOpts)
 	if err != nil {
 		return err
