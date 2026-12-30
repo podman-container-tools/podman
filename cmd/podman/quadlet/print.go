@@ -6,6 +6,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.podman.io/podman/v6/cmd/podman/common"
 	"go.podman.io/podman/v6/cmd/podman/registry"
+	"go.podman.io/podman/v6/pkg/domain/entities"
 )
 
 var (
@@ -23,17 +24,25 @@ var (
 podman quadlet print mypod.pod
 podman quadlet print myimage.build`,
 	}
+
+	printOptions entities.QuadletPrintOptions
 )
+
+func printFlags(cmd *cobra.Command) {
+	flags := cmd.Flags()
+	flags.StringVar(&printOptions.Application, "application", "", "Only print the Quadlet that belongs to the specified application; use to disambiguate Quadlet names that match multiple Quadlet files")
+}
 
 func init() {
 	registry.Commands = append(registry.Commands, registry.CliCommand{
 		Command: quadletPrintCmd,
 		Parent:  quadletCmd,
 	})
+	printFlags(quadletPrintCmd)
 }
 
 func print(cmd *cobra.Command, args []string) error {
-	quadletContents, err := registry.ContainerEngine().QuadletPrint(cmd.Context(), args[0])
+	quadletContents, err := registry.ContainerEngine().QuadletPrint(cmd.Context(), args[0], printOptions)
 	if err != nil {
 		return err
 	}

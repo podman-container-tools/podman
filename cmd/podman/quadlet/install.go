@@ -3,6 +3,7 @@ package quadlet
 import (
 	"errors"
 	"fmt"
+	"os"
 
 	"github.com/spf13/cobra"
 	"go.podman.io/common/pkg/completion"
@@ -60,6 +61,9 @@ func install(cmd *cobra.Command, args []string) error {
 	}
 	for _, s := range installReport.InstalledQuadlets {
 		fmt.Println(s)
+	}
+	for _, warning := range installReport.Warnings {
+		fmt.Fprintf(os.Stderr, "Warning: %s\n", warning)
 	}
 
 	if len(installReport.QuadletErrors) > 0 {

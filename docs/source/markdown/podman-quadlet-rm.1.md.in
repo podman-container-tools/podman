@@ -19,6 +19,8 @@ Note: If a quadlet is part of an application, removing that specific quadlet wil
 When a quadlet is installed from a directory, all files installed from that directory—including both quadlet and non-quadlet files—are considered part
 of a single application.
 
+Note: Multiple Quadlet files can share the same name, for example when they exist in different search directories or in different application subdirectories. Removing a Quadlet by name is then ambiguous and fails with an error listing all matching files; use **--application** to specify the application the Quadlet belongs to in order to select exactly one Quadlet file, or **--all** to remove everything. Standalone files are removed directly; files that are part of applications follow the application rules above and require **--recursive**.
+
 ## OPTIONS
 
 #### **--all**, **-a**
@@ -26,6 +28,12 @@ of a single application.
 Remove all Quadlets for the current user.
 When **--all** is specified without **--recursive**, Podman will remove all Quadlets not in an application, and report errors for any Quadlets that are part of an application.
 No Quadlet or application names can be specified together with **--all**.
+
+#### **--application**=*string*
+
+Only remove the Quadlet that belongs to the specified application.
+Use it to disambiguate a Quadlet name that matches multiple Quadlet files; see the note above.
+**--application** cannot be combined with **--all**, and cannot be used when removing applications.
 
 #### **--force**, **-f**
 
@@ -58,6 +66,15 @@ $ podman quadlet rm --all
 baz.container
 Error: unable to remove Quadlet myapp: refusing to remove application "myapp": recursive option is not set (Quadlets not removed: bar.container, foo.container)
 Error: some quadlets could not be removed
+```
+
+Disambiguating a Quadlet name that matches multiple Quadlet files:
+
+```
+$ podman quadlet rm myquadlet.container
+Error: unable to remove Quadlet myquadlet.container: ambiguous quadlet "myquadlet.container": multiple Quadlet files match: /etc/containers/systemd/myapp/myquadlet.container, /usr/share/containers/systemd/myquadlet.container; use --application to specify which application the Quadlet belongs to
+$ podman quadlet rm --recursive --application myapp myquadlet.container
+myquadlet.container
 ```
 
 ## SEE ALSO

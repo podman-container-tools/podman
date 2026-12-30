@@ -79,90 +79,166 @@ func generateQuadletFilters(filters []string) (QuadletFilter, error) {
 	}, nil
 }
 
-func getQuadlets(dir string) ([]string, error) {
-	reports := make([]string, 0)
-
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			if !errors.Is(err, fs.ErrNotExist) {
-				logrus.Warnf("Error descending into path %s: %v", path, err)
-			}
-			return filepath.SkipDir
-		}
-
-		if d.IsDir() {
-			return nil
-		}
-
-		if systemdquadlet.IsExtSupported(d.Name()) {
-			reports = append(reports, path)
-		}
-
-		return nil
-	})
+// getQuadlets returns the paths of all Quadlet files directly stored in the
+// given directory, as selected by systemdquadlet.GetUnitFilesInDir - the same
+// selection the Quadlet generator applies when loading unit files.
+// Subdirectories are not scanned; callers must pass every directory that
+// should be searched for Quadlets, e.g. all directories returned by
+// systemdquadlet.GetUnitDirs. Directories that cannot be read are warned
+// about and skipped instead of failing the whole listing.
+func getQuadlets(dir string) []string {
+	files, err := systemdquadlet.GetUnitFilesInDir(dir)
 	if err != nil {
-		return nil, err
+		if !errors.Is(err, fs.ErrNotExist) {
+			logrus.Warnf("Error reading Quadlet directory %s: %v", dir, err)
+		}
+		return nil
 	}
 
-	return reports, nil
+	return files
 }
 
-func getAllQuadlets(ctx context.Context, conn *dbus.Conn) ([]*entities.ListQuadlet, error) {
-	reports := make([]*entities.ListQuadlet, 0)
+// getQuadletApplication returns the name of the application the Quadlet at
+// the given path belongs to, or an empty string if it does not belong to
+// one. An application is a group of Quadlets stored in a subdirectory of a
+// root unit directory; the application name is the first path component of
+// the Quadlet's path relative to the root unit directory it is stored in.
+func getQuadletApplication(rootDirs []string, quadletPath string) string {
+	base := filepath.Base(quadletPath)
 
-	// Service name -> quadlet
-	partialReports := make(map[string]entities.ListQuadlet)
+	var app string
+	var appRelLen int
 
-	// Get the root paths of all quadlets available to the current user
-	quadletDirs := systemdquadlet.GetUnitDirs(rootless.IsRootless(), false)
+	for _, root := range rootDirs {
+		rel, err := filepath.Rel(root, quadletPath)
+		if err != nil {
+			continue
+		}
 
-	concreteServiceNames := make([]string, 0)
-	templateServiceNames := make([]string, 0)
+		// The Quadlet is stored directly in this root directory and
+		// therefore not part of an application. This also makes sure
+		// that, e.g., a rootless Quadlet stored in its own user's UID
+		// directory is not reported as part of an application named
+		// after that directory.
+		if rel == "." || rel == base {
+			return ""
+		}
+
+		// The Quadlet is not stored within this root directory.
+		if rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			continue
+		}
+
+		// A Quadlet can be nested in multiple root directories (for
+		// rootless users both the "users" directory and the user's own
+		// UID directory are roots); the deepest root directory wins,
+		// which is the one with the shortest relative path.
+		if appRelLen == 0 || len(rel) < appRelLen {
+			appRelLen = len(rel)
+			app, _, _ = strings.Cut(rel, string(os.PathSeparator))
+		}
+	}
+
+	return app
+}
+
+// collectQuadlets scans the given Quadlet directories and returns reports
+// for all Quadlets found, in search path order, together with the unique
+// service names they generate (split into concrete and template unit
+// names, in discovery order).
+//
+// Multiple Quadlet files can share the same file name: the Quadlet
+// generator uses the first file with a given name in search path order and
+// silently ignores later ones. We keep all of them so that `podman quadlet
+// list` shows every Quadlet file on disk and `podman quadlet rm` can remove
+// all of them. Reports are returned in search path order and later
+// duplicates are marked as shadowed in the returned reports. Like the
+// generator, a file name is only considered taken once a file with that
+// name was successfully parsed; an invalid Quadlet file does not shadow
+// later files with the same name. reportsByService maps each service name
+// to all Quadlets generating it.
+func collectQuadlets(quadletDirs, rootDirs []string) (reports []*entities.ListQuadlet, reportsByService map[string][]*entities.ListQuadlet, concreteServiceNames, templateServiceNames []string) {
+	reportsByService = make(map[string][]*entities.ListQuadlet)
+	seenServiceNames := make(map[string]struct{})
+	// Quadlet file names for which the generator found a valid Quadlet
+	// file earlier in search path order; later files with the same name
+	// are shadowed and ignored by the generator.
+	seenFileNames := make(map[string]struct{})
 
 	// for every quadlet dir, let's get the quadlets
 	for _, dir := range quadletDirs {
-		quadlets, err := getQuadlets(dir)
-		if err != nil {
-			return nil, err
-		}
+		quadlets := getQuadlets(dir)
 
 		// for every quadlet we found, let's get the corresponding service name
 		for _, quadlet := range quadlets {
 			basename := filepath.Base(quadlet)
-			app := ""
 
-			// Let's compare how "nested" the quadlet is
-			// if he is not at the root directory we use the first directory as app name
-			rel, err := filepath.Rel(dir, quadlet)
-			if err == nil && rel != basename {
-				app = strings.Split(rel, string(filepath.Separator))[0]
-			}
+			// A Quadlet stored in a subdirectory of a root unit directory
+			// is part of the application named after that subdirectory.
+			app := getQuadletApplication(rootDirs, quadlet)
 
-			report := entities.ListQuadlet{
+			report := &entities.ListQuadlet{
 				Name: basename,
 				Path: quadlet,
 				App:  app,
+				// The status is filled in below once systemd has been
+				// queried; Quadlets whose status we cannot determine
+				// (e.g. because the Quadlet file is invalid) keep a
+				// status set here or below.
+				Status: entities.QuadletStatusNotLoaded,
 			}
+			if _, seen := seenFileNames[basename]; seen {
+				report.Shadowed = true
+			}
+			reports = append(reports, report)
 
 			serviceName, unit, err := getQuadletServiceNameAndUnit(quadlet)
 			if err != nil {
 				report.Status = err.Error()
-				reports = append(reports, &report)
 				continue
 			}
+			// The file was parsed successfully, so the generator will
+			// use it for this file name and shadow any later files with
+			// the same name.
+			seenFileNames[basename] = struct{}{}
 
 			if pod, ok := unit.Lookup(systemdquadlet.ContainerGroup, systemdquadlet.KeyPod); ok {
 				report.Pod = pod
 			}
 
-			if systemdquadlet.IsTemplateUnitFileName(serviceName) {
-				templateServiceNames = append(templateServiceNames, serviceName)
-			} else {
-				concreteServiceNames = append(concreteServiceNames, serviceName)
+			// Query systemd for each service name only once, even if
+			// multiple Quadlets generate it.
+			if _, seen := seenServiceNames[serviceName]; !seen {
+				seenServiceNames[serviceName] = struct{}{}
+				if systemdquadlet.IsTemplateUnitFileName(serviceName) {
+					templateServiceNames = append(templateServiceNames, serviceName)
+				} else {
+					concreteServiceNames = append(concreteServiceNames, serviceName)
+				}
 			}
-			partialReports[serviceName] = report
+			reportsByService[serviceName] = append(reportsByService[serviceName], report)
 		}
 	}
+
+	return reports, reportsByService, concreteServiceNames, templateServiceNames
+}
+
+func getAllQuadlets(ctx context.Context, conn *dbus.Conn) ([]*entities.ListQuadlet, error) {
+	isRootless := rootless.IsRootless()
+
+	// Get the paths of all quadlets available to the current user. These are
+	// the exact same directories the Quadlet generator scans when generating
+	// unit files, including its filtering of directories that do not contain
+	// Quadlets for the current user. For example, when running as root, the
+	// "users" subdirectories of the system unit directories and all their
+	// contents are ignored because they are handled by the user generator.
+	quadletDirs := systemdquadlet.GetUnitDirs(isRootless, true)
+
+	// The root unit directories are needed to determine the application a
+	// Quadlet belongs to.
+	rootDirs := systemdquadlet.GetUnitDirs(isRootless, false)
+
+	reports, reportsByService, concreteServiceNames, templateServiceNames := collectQuadlets(quadletDirs, rootDirs)
 
 	// Get status of concrete systemd units with given names.
 	if len(concreteServiceNames) > 0 {
@@ -175,21 +251,17 @@ func getAllQuadlets(ctx context.Context, conn *dbus.Conn) ([]*entities.ListQuadl
 		}
 
 		for _, unitStatus := range statuses {
-			report, ok := partialReports[unitStatus.Name]
-			if !ok {
-				logrus.Errorf("Unexpected unit returned by systemd - was not searching for %s", unitStatus.Name)
-			}
-			logrus.Debugf("Unit %s has status %s %s %s", unitStatus.Name, unitStatus.LoadState, unitStatus.ActiveState, unitStatus.SubState)
-			report.UnitName = unitStatus.Name
+			for _, report := range reportsByService[unitStatus.Name] {
+				logrus.Debugf("Unit %s has status %s %s %s", unitStatus.Name, unitStatus.LoadState, unitStatus.ActiveState, unitStatus.SubState)
+				report.UnitName = unitStatus.Name
 
-			// Unit is not loaded
-			if unitStatus.LoadState != "loaded" {
-				report.Status = entities.QuadletStatusNotLoaded
-			} else {
-				report.Status = fmt.Sprintf("%s/%s", unitStatus.ActiveState, unitStatus.SubState)
+				// Unit is not loaded
+				if unitStatus.LoadState != "loaded" {
+					report.Status = entities.QuadletStatusNotLoaded
+				} else {
+					report.Status = fmt.Sprintf("%s/%s", unitStatus.ActiveState, unitStatus.SubState)
+				}
 			}
-			reports = append(reports, &report)
-			delete(partialReports, unitStatus.Name)
 		}
 	}
 
@@ -205,29 +277,22 @@ func getAllQuadlets(ctx context.Context, conn *dbus.Conn) ([]*entities.ListQuadl
 			unitFilesFound[filepath.Base(unitFile.Path)] = struct{}{}
 		}
 		for _, templateServiceName := range templateServiceNames {
-			report := partialReports[templateServiceName]
+			for _, report := range reportsByService[templateServiceName] {
+				report.UnitName = templateServiceName
 
-			report.UnitName = templateServiceName
-
-			if _, ok := unitFilesFound[templateServiceName]; ok {
-				report.Status = entities.QuadletStatusLoadedTemplate
-			} else {
-				report.Status = entities.QuadletStatusNotLoaded
+				if _, ok := unitFilesFound[templateServiceName]; ok {
+					report.Status = entities.QuadletStatusLoadedTemplate
+				} else {
+					report.Status = entities.QuadletStatusNotLoaded
+				}
 			}
-
-			reports = append(reports, &report)
-			delete(partialReports, templateServiceName)
 		}
 	}
 
-	// This should not happen.
-	// Systemd will give us output for everything we sent to them, even if it's not a valid unit.
-	// We can find them with LoadState, as we do above.
-	// Handle it anyways because it's easy enough to do.
-	for _, report := range partialReports {
-		report.Status = entities.QuadletStatusNotLoaded
-		reports = append(reports, &report)
-	}
+	// Every report either carries an error status (invalid Quadlet file) or
+	// got its status from one of the systemd queries above, because systemd
+	// returns a status for every unit name we ask for, even if the unit is
+	// not loaded.
 
 	return reports, nil
 }

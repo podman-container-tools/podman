@@ -39,15 +39,19 @@ func rmFlags(cmd *cobra.Command) {
 	flags.BoolVarP(&removeOptions.Ignore, "ignore", "i", false, "Do not error for Quadlets that do not exist")
 	flags.BoolVar(&removeOptions.ReloadSystemd, "reload-systemd", true, "Reload systemd after removal")
 	flags.BoolVar(&removeOptions.Recursive, "recursive", false, "Remove all Quadlets belonging to the specified application and its directory")
+	flags.StringVar(&removeOptions.Application, "application", "", "Only remove the Quadlet that belongs to the specified application; use to disambiguate Quadlet names that match multiple Quadlet files")
 }
 
 // rmArgs validates the arguments of `podman quadlet rm`. Like other removal
-// commands, --all must not be combined with Quadlet or application names, and
-// at least one name is required otherwise.
+// commands, --all must not be combined with Quadlet or application names or
+// with --application, and at least one name is required otherwise.
 func rmArgs(_ *cobra.Command, args []string) error {
 	if removeOptions.All {
 		if len(args) > 0 {
 			return errors.New("no arguments are needed with --all")
+		}
+		if removeOptions.Application != "" {
+			return errors.New("--application cannot be used with --all")
 		}
 		return nil
 	}

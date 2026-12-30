@@ -50,11 +50,25 @@ func ListQuadlets(w http.ResponseWriter, r *http.Request) {
 func GetQuadletPrint(w http.ResponseWriter, r *http.Request) {
 	runtime := r.Context().Value(api.RuntimeKey).(*libpod.Runtime)
 	name := utils.GetName(r)
+	decoder := r.Context().Value(api.DecoderKey).(*schema.Decoder)
+
+	query := struct {
+		Application string `schema:"application"`
+	}{}
+
+	if err := decoder.Decode(&query, r.URL.Query()); err != nil {
+		utils.Error(w, http.StatusBadRequest, fmt.Errorf("failed to parse parameters for %s: %w", r.URL.String(), err))
+		return
+	}
 
 	containerEngine := abi.ContainerEngine{Libpod: runtime}
 
-	quadletContents, err := containerEngine.QuadletPrint(r.Context(), name)
+	quadletContents, err := containerEngine.QuadletPrint(r.Context(), name, entities.QuadletPrintOptions{Application: query.Application})
 	if err != nil {
+		if errors.Is(err, define.ErrAmbiguousQuadlet) {
+			utils.Error(w, http.StatusBadRequest, err)
+			return
+		}
 		utils.Error(w, http.StatusNotFound, fmt.Errorf("no such quadlet: %s: %w", name, err))
 		return
 	}
@@ -285,10 +299,11 @@ func RemoveQuadlet(w http.ResponseWriter, r *http.Request) {
 	decoder := r.Context().Value(api.DecoderKey).(*schema.Decoder)
 
 	query := struct {
-		Force         bool `schema:"force"`
-		Ignore        bool `schema:"ignore"`
-		ReloadSystemd bool `schema:"reload-systemd"`
-		Recursive     bool `schema:"recursive"`
+		Force         bool   `schema:"force"`
+		Ignore        bool   `schema:"ignore"`
+		ReloadSystemd bool   `schema:"reload-systemd"`
+		Recursive     bool   `schema:"recursive"`
+		Application   string `schema:"application"`
 	}{
 		ReloadSystemd: true, // Default to true like CLI
 	}
@@ -310,6 +325,7 @@ func RemoveQuadlet(w http.ResponseWriter, r *http.Request) {
 		Ignore:        query.Ignore,
 		ReloadSystemd: query.ReloadSystemd,
 		Recursive:     query.Recursive,
+		Application:   query.Application,
 	}
 
 	removeReport, err := containerEngine.QuadletRemove(r.Context(), []string{name}, removeOptions)
@@ -331,6 +347,11 @@ func RemoveQuadlet(w http.ResponseWriter, r *http.Request) {
 			utils.Error(w, http.StatusBadRequest, fmt.Errorf("quadlet %s is running and force is not set, refusing to remove: %w", name, err))
 			return
 		}
+		// Multiple quadlets match the given name, return 400
+		if errors.Is(err, define.ErrAmbiguousQuadlet) {
+			utils.Error(w, http.StatusBadRequest, err)
+			return
+		}
 	}
 
 	utils.WriteResponse(w, http.StatusOK, removeReport)
@@ -347,6 +368,7 @@ func RemoveQuadlets(w http.ResponseWriter, r *http.Request) {
 		Ignore        bool     `schema:"ignore"`
 		ReloadSystemd bool     `schema:"reload-systemd"`
 		Recursive     bool     `schema:"recursive"`
+		Application   string   `schema:"application"`
 		Quadlets      []string `schema:"quadlets"`
 	}{
 		ReloadSystemd: true, // Default to true like CLI
@@ -369,6 +391,12 @@ func RemoveQuadlets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Validate that both all and application are not provided together
+	if query.All && query.Application != "" {
+		utils.Error(w, http.StatusBadRequest, fmt.Errorf("when setting all=true, you may not pass an application"))
+		return
+	}
+
 	containerEngine := abi.ContainerEngine{Libpod: runtime}
 	removeOptions := entities.QuadletRemoveOptions{
 		Force:         query.Force,
@@ -376,6 +404,7 @@ func RemoveQuadlets(w http.ResponseWriter, r *http.Request) {
 		Ignore:        query.Ignore,
 		ReloadSystemd: query.ReloadSystemd,
 		Recursive:     query.Recursive,
+		Application:   query.Application,
 	}
 
 	removeReport, err := containerEngine.QuadletRemove(r.Context(), query.Quadlets, removeOptions)

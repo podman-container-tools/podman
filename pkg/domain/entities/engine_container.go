@@ -98,7 +98,7 @@ type ContainerEngine interface { //nolint:interfacebloat
 	QuadletExists(ctx context.Context, name string) (*BoolReport, error)
 	QuadletInstall(ctx context.Context, pathsOrURLs []string, options QuadletInstallOptions) (*QuadletInstallReport, error)
 	QuadletList(ctx context.Context, options QuadletListOptions) ([]*ListQuadlet, error)
-	QuadletPrint(ctx context.Context, quadlet string) (string, error)
+	QuadletPrint(ctx context.Context, quadlet string, options QuadletPrintOptions) (string, error)
 	QuadletRemove(ctx context.Context, quadlets []string, options QuadletRemoveOptions) (*QuadletRemoveReport, error)
 	Renumber(ctx context.Context) error
 	Reset(ctx context.Context) error
