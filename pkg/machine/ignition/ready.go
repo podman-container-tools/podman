@@ -20,9 +20,11 @@ func CreateReadyUnitFile(provider define.VMType, opts *ReadyUnitOpts) (string, e
 	readyUnit := DefaultReadyUnitFile()
 	switch provider {
 	case define.QemuVirt:
-		readyUnit.Add("Unit", "Requires", "dev-virtio\\x2dports-vport1p1.device")
+		// Use /dev/virtio-ports/org.fedoraproject.port.0, which is named after
+		// the port and doesn't depend on device numbering.
+		readyUnit.Add("Unit", "Requires", "dev-virtio\\x2dports-org.fedoraproject.port.0.device")
 		readyUnit.Add("Unit", "After", "systemd-user-sessions.service")
-		readyUnit.Add("Service", "ExecStart", "/bin/sh -c '/usr/bin/echo Ready >/dev/vport1p1'")
+		readyUnit.Add("Service", "ExecStart", "/bin/sh -c '/usr/bin/echo Ready >/dev/virtio-ports/org.fedoraproject.port.0'")
 	case define.AppleHvVirt, define.LibKrun:
 		readyUnit.Add("Unit", "Requires", "dev-virtio\\x2dports-vsock.device")
 		readyUnit.Add("Service", "ExecStart", "/bin/sh -c '/usr/bin/echo Ready | socat - VSOCK-CONNECT:2:1025'")
