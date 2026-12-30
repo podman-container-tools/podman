@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"go.podman.io/podman/v6/cmd/podman/parse"
 	"go.podman.io/podman/v6/libpod/define"
 	"go.podman.io/podman/v6/pkg/bindings/pods"
 	"go.podman.io/podman/v6/pkg/domain/entities"
@@ -203,8 +204,74 @@ func (ic *ContainerEngine) PodCreate(_ context.Context, specg entities.PodSpec) 
 	return pods.CreatePodFromSpec(ic.ClientCtx, &specg)
 }
 
-func (ic *ContainerEngine) PodClone(_ context.Context, _ entities.PodCloneOptions) (*entities.PodCloneReport, error) {
-	return nil, nil
+func (ic *ContainerEngine) PodClone(_ context.Context, podClone entities.PodCloneOptions) (*entities.PodCloneReport, error) {
+	c := podClone.InfraOptions
+	// Label files are on the client, read them here.
+	labels, err := parse.GetAllLabels(c.LabelFile, c.Label)
+	if err != nil {
+		return nil, err
+	}
+	// Only send the options that are set, unset options keep the value of the original pod.
+	options := new(pods.CloneOptions)
+	setString := func(value string, with func(string) *pods.CloneOptions) {
+		if value != "" {
+			with(value)
+		}
+	}
+	setSlice := func(value []string, with func([]string) *pods.CloneOptions) {
+		if len(value) > 0 {
+			with(value)
+		}
+	}
+	setString(podClone.CreateOpts.Name, options.WithName)
+	if podClone.Start {
+		options.WithStart(true)
+	}
+	if podClone.Destroy {
+		options.WithDestroy(true)
+	}
+
+	setString(c.BlkIOWeight, options.WithBlkIOWeight)
+	setSlice(c.BlkIOWeightDevice, options.WithBlkIOWeightDevice)
+	setString(c.CgroupParent, options.WithCgroupParent)
+	if c.CPUShares != 0 {
+		options.WithCPUShares(c.CPUShares)
+	}
+	if c.CPUS != 0 {
+		options.WithCPUs(c.CPUS)
+	}
+	setString(c.CPUSetCPUs, options.WithCPUSetCPUs)
+	setString(c.CPUSetMems, options.WithCPUSetMems)
+	setSlice(c.Devices, options.WithDevices)
+	setSlice(c.DeviceReadBPs, options.WithDeviceReadBPs)
+	setSlice(c.DeviceWriteBPs, options.WithDeviceWriteBPs)
+	setSlice(c.GIDMap, options.WithGIDMap)
+	setSlice(c.GPUs, options.WithGPUs)
+	setString(c.Hostname, options.WithHostname)
+	if c.Entrypoint != nil {
+		options.WithInfraCommand(*c.Entrypoint)
+	}
+	setString(c.ConmonPIDFile, options.WithInfraConmonPidFile)
+	setString(c.Name, options.WithInfraName)
+	if len(labels) > 0 {
+		options.WithLabels(labels)
+	}
+	setString(c.Memory, options.WithMemory)
+	setString(c.MemorySwap, options.WithMemorySwap)
+	setString(c.PID, options.WithPID)
+	setString(c.Restart, options.WithRestart)
+	setSlice(c.SecurityOpt, options.WithSecurityOpt)
+	setString(c.ShmSize, options.WithShmSize)
+	setString(c.ShmSizeSystemd, options.WithShmSizeSystemd)
+	setString(c.SubGIDName, options.WithSubGIDName)
+	setString(c.SubUIDName, options.WithSubUIDName)
+	setSlice(c.Sysctl, options.WithSysctl)
+	setSlice(c.UIDMap, options.WithUIDMap)
+	setString(c.UserNS, options.WithUserNS)
+	setString(c.UTS, options.WithUTS)
+	setSlice(c.Volume, options.WithVolume)
+	setSlice(c.VolumesFrom, options.WithVolumesFrom)
+	return pods.Clone(ic.ClientCtx, podClone.ID, options)
 }
 
 func (ic *ContainerEngine) PodTop(_ context.Context, opts entities.PodTopOptions) (*entities.StringSliceReport, error) {

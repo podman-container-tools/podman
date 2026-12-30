@@ -33,4 +33,34 @@ t POST libpod/containers/clonesrc/clone force=true 400 \
 
 podman rm -f -t0 clonesrc clonedst clonedst2 >/dev/null
 
+# pod clone
+podman pod create --name clonepod >/dev/null
+podman create --pod clonepod $IMAGE top >/dev/null
+
+t POST libpod/pods/clonepod/clone name=clonepod2 hostname=clonehost 201 \
+  .Id~[0-9a-f]\\{64\\}
+pid=$(jq -r '.Id' <<<"$output")
+
+t GET libpod/pods/$pid/json 200 \
+  .Name=clonepod2 \
+  .NumContainers=2
+infra=$(jq -r '.InfraContainerID' <<<"$output")
+t GET libpod/containers/$infra/json 200 \
+  .Config.Hostname=clonehost
+
+t POST libpod/pods/clonepod/clone name=clonepod3 labels='{"clone":"yes"}' start=true 201
+t GET libpod/pods/clonepod3/json 200 \
+  .Labels.clone=yes \
+  .State=Running \
+  .NumContainers=2
+
+t POST libpod/pods/nosuchpod/clone 404 \
+  .cause="no such pod" \
+  .message~'no pod with name or ID nosuchpod found.*'
+t POST libpod/pods/clonepod/clone cpus='"abc"' 400 \
+  .cause~'.*cannot unmarshal string into Go struct field CloneOptions.cpus of type float64' \
+  .message~'decode(): .*'
+
+podman pod rm -f -t0 clonepod clonepod2 clonepod3 >/dev/null
+
 # vim: filetype=sh

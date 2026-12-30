@@ -18,6 +18,7 @@ import (
 	"go.podman.io/podman/v6/pkg/api/handlers"
 	"go.podman.io/podman/v6/pkg/api/handlers/utils"
 	api "go.podman.io/podman/v6/pkg/api/types"
+	"go.podman.io/podman/v6/pkg/bindings/pods"
 	"go.podman.io/podman/v6/pkg/domain/entities"
 	"go.podman.io/podman/v6/pkg/domain/infra/abi"
 	"go.podman.io/podman/v6/pkg/specgen"
@@ -622,4 +623,76 @@ func PodStats(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+func PodClone(w http.ResponseWriter, r *http.Request) {
+	runtime := r.Context().Value(api.RuntimeKey).(*libpod.Runtime)
+	var body pods.CloneOptions
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		utils.Error(w, http.StatusBadRequest, fmt.Errorf("decode(): %w", err))
+		return
+	}
+
+	perContainerOptions, err := newCloneCreateOptions(runtime)
+	if err != nil {
+		utils.InternalServerError(w, err)
+		return
+	}
+	options := entities.PodCloneOptions{
+		ID:                  utils.GetName(r),
+		InfraOptions:        entities.NewInfraContainerCreateOptions(),
+		PerContainerOptions: perContainerOptions,
+	}
+	options.InfraOptions.StopTimeout = perContainerOptions.StopTimeout
+	setIfNotNil(&options.CreateOpts.Name, body.Name)
+	setIfNotNil(&options.Start, body.Start)
+	setIfNotNil(&options.Destroy, body.Destroy)
+
+	c := &options.InfraOptions
+	setIfNotNil(&c.BlkIOWeight, body.BlkIOWeight)
+	c.BlkIOWeightDevice = body.BlkIOWeightDevice
+	setIfNotNil(&c.CgroupParent, body.CgroupParent)
+	setIfNotNil(&c.CPUShares, body.CPUShares)
+	setIfNotNil(&c.CPUS, body.CPUs)
+	setIfNotNil(&c.CPUSetCPUs, body.CPUSetCPUs)
+	setIfNotNil(&c.CPUSetMems, body.CPUSetMems)
+	c.Devices = body.Devices
+	c.DeviceReadBPs = body.DeviceReadBPs
+	c.DeviceWriteBPs = body.DeviceWriteBPs
+	c.GIDMap = body.GIDMap
+	c.GPUs = body.GPUs
+	setIfNotNil(&c.Hostname, body.Hostname)
+	c.Entrypoint = body.InfraCommand
+	setIfNotNil(&c.ConmonPIDFile, body.InfraConmonPidFile)
+	setIfNotNil(&c.Name, body.InfraName)
+	for k, v := range body.Labels {
+		c.Label = append(c.Label, k+"="+v)
+	}
+	setIfNotNil(&c.Memory, body.Memory)
+	setIfNotNil(&c.MemorySwap, body.MemorySwap)
+	setIfNotNil(&c.PID, body.PID)
+	setIfNotNil(&c.Restart, body.Restart)
+	c.SecurityOpt = body.SecurityOpt
+	setIfNotNil(&c.ShmSize, body.ShmSize)
+	setIfNotNil(&c.ShmSizeSystemd, body.ShmSizeSystemd)
+	setIfNotNil(&c.SubGIDName, body.SubGIDName)
+	setIfNotNil(&c.SubUIDName, body.SubUIDName)
+	c.Sysctl = body.Sysctl
+	c.UIDMap = body.UIDMap
+	setIfNotNil(&c.UserNS, body.UserNS)
+	setIfNotNil(&c.UTS, body.UTS)
+	c.Volume = body.Volume
+	c.VolumesFrom = body.VolumesFrom
+
+	containerEngine := abi.ContainerEngine{Libpod: runtime}
+	report, err := containerEngine.PodClone(r.Context(), options)
+	if err != nil {
+		if errors.Is(err, define.ErrNoSuchPod) {
+			utils.PodNotFound(w, options.ID, err)
+			return
+		}
+		utils.InternalServerError(w, err)
+		return
+	}
+	utils.WriteResponse(w, http.StatusCreated, entities.IDResponse{ID: report.Id})
 }
