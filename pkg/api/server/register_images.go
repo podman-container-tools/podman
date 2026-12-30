@@ -787,6 +787,36 @@ func (s *APIServer) registerImagesHandlers(r *mux.Router) error {
 	//    description: |
 	//      output configuration TBD
 	//      (As of version 1.xx)
+	//  - in: query
+	//    name: compression
+	//    type: integer
+	//    description: |
+	//      Compression intent for the image layers. 0 leaves them uncompressed and
+	//      any other value compresses them. When it is set, the compression_format
+	//      fallback from containers.conf is not applied.
+	//  - in: query
+	//    name: compressionFormat
+	//    type: string
+	//    description: |
+	//      Compression algorithm used for image layers written to a non-local
+	//      destination, such as a registry, a build cache, or an output archive.
+	//      Layers written to local storage are decompressed and are not affected.
+	//      When it is not set, a non-gzip compression_format from containers.conf
+	//      is used, and a gzip or unset default keeps the layers uncompressed. An
+	//      explicit uncompressed compression=0 request ignores that fallback.
+	//  - in: query
+	//    name: compressionLevel
+	//    type: integer
+	//    description: |
+	//      Compression level used for the image layers. Defaults to the
+	//      compression_level from containers.conf.
+	//  - in: query
+	//    name: forceCompressionFormat
+	//    type: boolean
+	//    description: |
+	//      Use the selected compression format even when the destination already
+	//      holds an equivalent blob that differs only in compression. Defaults to
+	//      true when a compression format is selected.
 	//  - in: body
 	//    name: inputStream
 	//    description: |
@@ -2056,6 +2086,36 @@ func (s *APIServer) registerImagesHandlers(r *mux.Router) error {
 	//    default:
 	//    description: |
 	//      Add the image to the specified manifest list. Creates a manifest list if it does not exist.
+	//  - in: query
+	//    name: compression
+	//    type: integer
+	//    description: |
+	//      Compression intent for the image layers. 0 leaves them uncompressed and
+	//      any other value compresses them. When it is set, the compression_format
+	//      fallback from containers.conf is not applied.
+	//  - in: query
+	//    name: compressionFormat
+	//    type: string
+	//    description: |
+	//      Compression algorithm used for image layers written to a non-local
+	//      destination, such as a registry, a build cache, or an output archive.
+	//      Layers written to local storage are decompressed and are not affected.
+	//      When it is not set, a non-gzip compression_format from containers.conf
+	//      is used, and a gzip or unset default keeps the layers uncompressed. An
+	//      explicit uncompressed compression=0 request ignores that fallback.
+	//  - in: query
+	//    name: compressionLevel
+	//    type: integer
+	//    description: |
+	//      Compression level used for the image layers. Defaults to the
+	//      compression_level from containers.conf.
+	//  - in: query
+	//    name: forceCompressionFormat
+	//    type: boolean
+	//    description: |
+	//      Use the selected compression format even when the destination already
+	//      holds an equivalent blob that differs only in compression. Defaults to
+	//      true when a compression format is selected.
 	// produces:
 	// - application/json
 	// responses:

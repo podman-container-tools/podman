@@ -175,6 +175,15 @@ func prepareParams(options types.BuildOptions) (url.Values, error) {
 		}
 		params.Set("idmappingoptions", string(idmappingsOptions))
 	}
+	// Always send the resolved compression intent so the server does not apply
+	// its own containers.conf default over the client's decision, for example
+	// when the client asked for uncompressed layers. A caller that only set a
+	// compression format means compressed layers, like the CLI does.
+	compressionIntent := options.Compression
+	if compressionIntent == archive.Uncompressed && options.CompressionFormat != nil {
+		compressionIntent = archive.Gzip
+	}
+	params.Set("compression", strconv.FormatUint(uint64(compressionIntent), 10))
 	if options.CompressionFormat != nil {
 		params.Set("compressionFormat", options.CompressionFormat.Name())
 	}
