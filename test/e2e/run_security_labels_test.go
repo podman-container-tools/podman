@@ -78,6 +78,32 @@ var _ = Describe("Podman generate kube", func() {
 		Expect(caps).To(Equal("CAP_SYS_ADMIN"))
 	})
 
+	It("podman --cap-add extends the image capabilities label", func() {
+		test1 := podmanTest.Podman([]string{"create", "--cap-add", "NET_ADMIN", "--label", "io.containers.capabilities=chown,kill", "--name", "test1", "alpine", "echo", "test1"})
+		test1.WaitWithDefaultTimeout()
+		Expect(test1).Should(ExitCleanly())
+
+		inspect := podmanTest.Podman([]string{"inspect", "test1"})
+		inspect.WaitWithDefaultTimeout()
+		Expect(inspect).Should(ExitCleanly())
+
+		ctr := inspect.InspectContainerToJSON()
+		Expect(ctr[0].EffectiveCaps).To(ConsistOf("CAP_CHOWN", "CAP_KILL", "CAP_NET_ADMIN"))
+	})
+
+	It("podman --cap-drop removes a capability from the image capabilities label", func() {
+		test1 := podmanTest.Podman([]string{"create", "--cap-drop", "KILL", "--label", "io.containers.capabilities=chown,kill", "--name", "test1", "alpine", "echo", "test1"})
+		test1.WaitWithDefaultTimeout()
+		Expect(test1).Should(ExitCleanly())
+
+		inspect := podmanTest.Podman([]string{"inspect", "test1"})
+		inspect.WaitWithDefaultTimeout()
+		Expect(inspect).Should(ExitCleanly())
+
+		ctr := inspect.InspectContainerToJSON()
+		Expect(ctr[0].EffectiveCaps).To(ConsistOf("CAP_CHOWN"))
+	})
+
 	It("podman --cap-drop all sys_admin security labels", func() {
 		test1 := podmanTest.Podman([]string{"create", "--cap-drop", "all", "--label", "io.containers.capabilities=sys_admin", "--name", "test1", "alpine", "echo", "test1"})
 		test1.WaitWithDefaultTimeout()
