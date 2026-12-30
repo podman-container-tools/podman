@@ -42,6 +42,20 @@ $ sudo podman pull docker-daemon:docker.io/library/myimage:33
 $ podman pull oci-archive:/tmp/myimage
 ```
 
+When pulling from a mirror configured in **[registries.conf](https://github.com/containers/image/blob/main/docs/containers-registries.conf.5.md)**, Podman uses the original image reference to select signature requirements from **[policy.json](https://github.com/containers/image/blob/main/docs/containers-policy.json.5.md)**.
+Podman uses the registry that serves the image to select Sigstore attachment settings from **[registries.d](https://github.com/containers/image/blob/main/docs/containers-registries.d.5.md)**.
+
+For example, if `mirror.example.com` mirrors `registry.redhat.io`, keep the existing `sigstoreSigned` policy for `registry.redhat.io` and add the following configuration to `/etc/containers/registries.d/mirror.yaml`.
+
+```yaml
+docker:
+  mirror.example.com:
+    use-sigstore-attachments: true
+```
+
+Enable attachment retrieval for each mirror that can serve the image. Each mirror must also serve the corresponding signatures.
+Enabling attachment retrieval only for the original registry can cause a missing-signature error even when the mirror contains the signature.
+
 ## OPTIONS
 
 @@option all-tags
@@ -236,7 +250,7 @@ d4ff818577bc193b309b355b02ebc9220427090057b54a59e73b79bdfe139b83
 ```
 
 ## SEE ALSO
-**[podman(1)](podman.1.md)**, **[podman-push(1)](podman-push.1.md)**, **[podman-login(1)](podman-login.1.md)**, **[containers-certs.d(5)](https://github.com/containers/image/blob/main/docs/containers-certs.d.5.md)**, **[containers-registries.conf(5)](https://github.com/containers/image/blob/main/docs/containers-registries.conf.5.md)**, **[containers-transports(5)](https://github.com/containers/image/blob/main/docs/containers-transports.5.md)**
+**[podman(1)](podman.1.md)**, **[podman-push(1)](podman-push.1.md)**, **[podman-login(1)](podman-login.1.md)**, **[containers-certs.d(5)](https://github.com/containers/image/blob/main/docs/containers-certs.d.5.md)**, **[containers-policy.json(5)](https://github.com/containers/image/blob/main/docs/containers-policy.json.5.md)**, **[containers-registries.conf(5)](https://github.com/containers/image/blob/main/docs/containers-registries.conf.5.md)**, **[containers-registries.d(5)](https://github.com/containers/image/blob/main/docs/containers-registries.d.5.md)**, **[containers-transports(5)](https://github.com/containers/image/blob/main/docs/containers-transports.5.md)**
 
 ### Troubleshooting
 
