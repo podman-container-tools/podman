@@ -1375,14 +1375,17 @@ func (c *Container) HasHealthCheck() bool {
 	return healthCheckTestHasCommand(c.config.HealthCheckConfig.Test)
 }
 
+// hasStartupHealthCheckCommand reports whether the startup health check has
+// a command to run.
+func (c *Container) hasStartupHealthCheckCommand() bool {
+	sc := c.config.StartupHealthCheckConfig
+	return sc != nil && healthCheckTestHasCommand(sc.Test)
+}
+
 // hasStartupHealthCheck reports whether the container has an active startup
 // health check configuration (non-zero interval and a runnable Test command).
 func (c *Container) hasStartupHealthCheck() bool {
-	sc := c.config.StartupHealthCheckConfig
-	if sc == nil || sc.Interval == 0 {
-		return false
-	}
-	return healthCheckTestHasCommand(sc.Test)
+	return c.hasStartupHealthCheckCommand() && c.config.StartupHealthCheckConfig.Interval != 0
 }
 
 func (c *Container) startupHealthCheckActive() bool {

@@ -1329,7 +1329,7 @@ func (c *Container) start() error {
 		if err := c.updateHealthStatus(define.HealthCheckStarting); err != nil {
 			return fmt.Errorf("update healthcheck status: %w", err)
 		}
-		if err := c.startTimer(c.config.StartupHealthCheckConfig != nil); err != nil {
+		if err := c.startTimer(c.hasStartupHealthCheckCommand() && !c.state.StartupHCPassed); err != nil {
 			return fmt.Errorf("start healthcheck: %w", err)
 		}
 	}
@@ -2996,10 +2996,24 @@ func (c *Container) resetHealthCheckTimers(noHealthCheck bool, changedTimer bool
 	}
 
 	if !isStartup {
-		if c.state.StartupHCPassed || c.config.StartupHealthCheckConfig == nil {
+		if c.state.StartupHCPassed || !c.hasStartupHealthCheckCommand() {
 			if err := c.recreateHealthCheckTimer(context.Background(), false, false); err != nil {
 				return err
 			}
+		}
+		return nil
+	}
+
+	if c.ensureState(define.ContainerStateCreated) {
+		if !c.hasStartupHealthCheck() {
+			return nil
+		}
+		oldUnit := c.state.HCUnitName
+		if err := c.createTimer(c.config.StartupHealthCheckConfig.Interval.String(), true); err != nil {
+			return err
+		}
+		if oldUnit != "" {
+			return c.removeTransientFiles(context.Background(), true, oldUnit)
 		}
 		return nil
 	}
@@ -3048,8 +3062,40 @@ func (c *Container) updateHealthCheck(newHealthCheckConfig IHealthCheckConfig, c
 	}
 
 	noHealthCheck := !c.HasHealthCheck()
+	isStartup := newHealthCheckConfig.IsStartup()
+	oldConfig, _ := oldHealthCheckConfig.GetCurrentConfig()
+	hadCommand := oldConfig != nil && healthCheckTestHasCommand(oldConfig.Test)
+	if isStartup && !hadCommand && c.hasStartupHealthCheckCommand() {
+		changedTimer = true
+	}
+	// unpause() creates the timer of a paused container.
+	if !noHealthCheck && c.ensureState(define.ContainerStateCreated, define.ContainerStateRunning) {
+		switch {
+		case !isStartup && !hadCommand:
+			// A healthcheck that was just enabled needs a timer even if
+			// its interval was set while it was still disabled.
+			changedTimer = true
+		case isStartup && hadCommand && !c.hasStartupHealthCheckCommand() && !c.state.StartupHCPassed:
+			// The regular healthcheck takes over from the removed startup
+			// healthcheck and its timer replaces the startup unit. Without
+			// a regular timer nothing replaces the unit, and
+			// removeTransientFiles() skips the unit of a healthcheck that
+			// is no longer configured, so remove it by name.
+			if c.config.HealthCheckConfig.Interval == 0 {
+				if c.state.HCUnitName == "" {
+					return nil
+				}
+				if err := removeHealthCheckUnit(context.Background(), c.state.HCUnitName); err != nil {
+					return err
+				}
+				c.state.HCUnitName = ""
+				return c.save()
+			}
+			changedTimer, isStartup = true, false
+		}
+	}
 
-	if err := c.resetHealthCheckTimers(noHealthCheck, changedTimer, !oldHealthCheckConfig.IsNil(), newHealthCheckConfig.IsStartup()); err != nil {
+	if err := c.resetHealthCheckTimers(noHealthCheck, changedTimer, hadCommand, isStartup); err != nil {
 		return err
 	}
 
@@ -3080,11 +3126,7 @@ func (c *Container) updateGlobalHealthCheckConfiguration(globalOptions define.Gl
 	}
 
 	if globalOptions.HealthLogDestination != nil {
-		dest, err := define.GetValidHealthCheckDestination(*globalOptions.HealthLogDestination)
-		if err != nil {
-			return err
-		}
-		c.config.HealthLogDestination = &dest
+		c.config.HealthLogDestination = globalOptions.HealthLogDestination
 	}
 
 	if err := c.runtime.state.RewriteContainerConfig(c, c.config); err != nil {

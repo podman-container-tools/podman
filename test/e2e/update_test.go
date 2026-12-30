@@ -3,6 +3,8 @@
 package integration
 
 import (
+	"time"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	. "github.com/onsi/gomega/gexec"
@@ -11,6 +13,115 @@ import (
 )
 
 var _ = Describe("Podman update", func() {
+	It("podman update preserves healthcheck arguments", func() {
+		ctr := podmanTest.PodmanExitCleanly("run", "-d", "--network=none",
+			"--health-cmd", `["/bin/sh","-c","test -f /etc/passwd && printf regular"]`, "--health-interval=disable",
+			"--health-startup-cmd", `["/bin/sh","-c","test $# = 1 && printf startup","startup",""]`, "--health-startup-interval=disable",
+			ALPINE, "top").OutputToString()
+
+		podmanTest.PodmanExitCleanly("update", "--health-timeout=5s", "--health-startup-timeout=6s", ctr)
+		config := podmanTest.InspectContainer(ctr)[0].Config
+		Expect(config.Healthcheck.Test).To(Equal([]string{"CMD", "/bin/sh", "-c", "test -f /etc/passwd && printf regular"}))
+		Expect(config.Healthcheck.Timeout).To(Equal(5 * time.Second))
+		Expect(config.StartupHealthCheck.Test).To(Equal([]string{"CMD", "/bin/sh", "-c", "test $# = 1 && printf startup", "startup", ""}))
+		Expect(config.StartupHealthCheck.Timeout).To(Equal(6 * time.Second))
+		podmanTest.PodmanExitCleanly("healthcheck", "run", ctr)
+		podmanTest.PodmanExitCleanly("healthcheck", "run", ctr)
+		health := podmanTest.InspectContainer(ctr)[0].State.Health
+		Expect(health.Status).To(Equal("healthy"))
+		Expect(health.Log).To(HaveLen(2))
+		Expect(health.Log[0].Output).To(Equal("startup"))
+		Expect(health.Log[1].Output).To(Equal("regular"))
+
+		podmanTest.PodmanExitCleanly("update", "--health-cmd", `["echo","new command"]`, "--health-startup-timeout=7s", ctr)
+		config = podmanTest.InspectContainer(ctr)[0].Config
+		Expect(config.Healthcheck.Test).To(Equal([]string{"CMD", "echo", "new command"}))
+		Expect(config.StartupHealthCheck.Test).To(Equal([]string{"CMD", "/bin/sh", "-c", "test $# = 1 && printf startup", "startup", ""}))
+		Expect(config.StartupHealthCheck.Timeout).To(Equal(7 * time.Second))
+
+		podmanTest.PodmanExitCleanly("update", "--health-startup-cmd", "true", "--health-timeout=8s", ctr)
+		config = podmanTest.InspectContainer(ctr)[0].Config
+		Expect(config.Healthcheck.Test).To(Equal([]string{"CMD", "echo", "new command"}))
+		Expect(config.Healthcheck.Timeout).To(Equal(8 * time.Second))
+		Expect(config.StartupHealthCheck.Test).To(Equal([]string{"CMD-SHELL", "true"}))
+
+		podmanTest.PodmanExitCleanly("update", "--health-cmd=none", ctr)
+		config = podmanTest.InspectContainer(ctr)[0].Config
+		Expect(config.Healthcheck.Test).To(Equal([]string{"NONE"}))
+		Expect(config.StartupHealthCheck).To(BeNil())
+	})
+
+	It("podman update rejects invalid healthcheck settings before changing either check", func() {
+		ctr := podmanTest.PodmanExitCleanly("create", "--network=none",
+			"--health-cmd=true", "--health-timeout=3s", "--health-startup-cmd=true", "--health-startup-retries=1", ALPINE, "top").OutputToString()
+
+		for _, tc := range []struct{ flag, message string }{
+			{"--health-startup-timeout=invalid", "invalid healthcheck-timeout"},
+			{"--health-on-failure=invalid", "invalid on-failure action"},
+			{"--health-log-destination=/dev/null", "must be directory"},
+		} {
+			update := podmanTest.Podman([]string{"update", "--health-timeout=8s", "--health-startup-retries=2", tc.flag, ctr})
+			update.WaitWithDefaultTimeout()
+			Expect(update).To(ExitWithError(125, tc.message))
+			config := podmanTest.InspectContainer(ctr)[0].Config
+			Expect(config.Healthcheck.Timeout).To(Equal(3 * time.Second))
+			Expect(config.StartupHealthCheck.Retries).To(Equal(1))
+		}
+	})
+
+	It("podman update does not create a startup check when disabling an absent one", func() {
+		ctr := podmanTest.PodmanExitCleanly("create", ALPINE, "top").OutputToString()
+		podmanTest.PodmanExitCleanly("update", "--health-startup-cmd=none", ctr)
+		Expect(podmanTest.InspectContainer(ctr)[0].Config.StartupHealthCheck).To(BeNil())
+		podmanTest.PodmanExitCleanly("container", "clone", ctr)
+		podmanTest.PodmanExitCleanly("update", "--health-cmd=true", "--health-interval=disable", ctr)
+		podmanTest.PodmanExitCleanly("start", ctr)
+		podmanTest.PodmanExitCleanly("healthcheck", "run", ctr)
+	})
+
+	It("podman update rejects a startup check when the regular command is disabled", func() {
+		ctr := podmanTest.PodmanExitCleanly("create", "--network=none", "--no-healthcheck", ALPINE, "top").OutputToString()
+		update := podmanTest.Podman([]string{"update", "--health-startup-cmd=true", ctr})
+		update.WaitWithDefaultTimeout()
+		Expect(update).To(ExitWithError(125, "cannot set a startup healthcheck"))
+		Expect(podmanTest.InspectContainer(ctr)[0].Config.StartupHealthCheck).To(BeNil())
+
+		podmanTest.PodmanExitCleanly("update", "--health-cmd=true", "--health-startup-cmd=true", ctr)
+		update = podmanTest.Podman([]string{"update", "--health-cmd=none", "--health-startup-cmd=false", ctr})
+		update.WaitWithDefaultTimeout()
+		Expect(update).To(ExitWithError(125, "cannot set a startup healthcheck"))
+		config := podmanTest.InspectContainer(ctr)[0].Config
+		Expect(config.Healthcheck.Test).To(Equal([]string{"CMD-SHELL", "true"}))
+		Expect(config.StartupHealthCheck.Test).To(Equal([]string{"CMD-SHELL", "true"}))
+
+		podmanTest.PodmanExitCleanly("update", "--health-cmd=none", "--health-startup-cmd=none", ctr)
+		config = podmanTest.InspectContainer(ctr)[0].Config
+		Expect(config.Healthcheck.Test).To(Equal([]string{"NONE"}))
+		Expect(config.StartupHealthCheck.Test).To(Equal([]string{"NONE"}))
+
+		podmanTest.PodmanExitCleanly("update", "--health-cmd=true", "--health-interval=disable", ctr)
+		podmanTest.PodmanExitCleanly("start", ctr)
+		podmanTest.PodmanExitCleanly("healthcheck", "run", ctr)
+		Expect(podmanTest.InspectContainer(ctr)[0].State.Health.Status).To(Equal("healthy"))
+	})
+
+	It("podman update keeps the startup check when the regular check was already disabled", func() {
+		ctr := podmanTest.PodmanExitCleanly("create", "--network=none",
+			"--health-cmd=none", "--health-startup-cmd=true", ALPINE, "top").OutputToString()
+		podmanTest.PodmanExitCleanly("update", "--health-interval=10s", ctr)
+		config := podmanTest.InspectContainer(ctr)[0].Config
+		Expect(config.Healthcheck.Interval).To(Equal(10 * time.Second))
+		Expect(config.StartupHealthCheck.Test).To(Equal([]string{"CMD-SHELL", "true"}))
+	})
+
+	It("podman update leaves a disabled healthcheck alone when changing the restart policy", func() {
+		ctr := podmanTest.PodmanExitCleanly("create", "--network=none", "--health-cmd=true", ALPINE, "top").OutputToString()
+		podmanTest.PodmanExitCleanly("update", "--no-healthcheck", ctr)
+		podmanTest.PodmanExitCleanly("update", "--restart=on-failure:2", ctr)
+		podmanTest.CheckContainerSingleField(ctr, ".HostConfig.RestartPolicy.MaximumRetryCount", "2")
+		Expect(podmanTest.InspectContainer(ctr)[0].Config.Healthcheck.Test).To(Equal([]string{"NONE"}))
+	})
+
 	It("podman update container unspecified pid limit", func() {
 		SkipIfRootless("many of these handlers are not enabled while rootless in CI")
 		session := podmanTest.Podman([]string{"run", "-dt", "--pids-limit", "-1", ALPINE})

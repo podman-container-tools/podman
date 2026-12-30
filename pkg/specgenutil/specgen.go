@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1037,6 +1038,10 @@ func FillOutSpecGen(s *specgen.SpecGenerator, c *entities.ContainerCreateOptions
 }
 
 func MakeHealthCheckFromCli(inCmd, interval string, retries uint, timeout, startPeriod string, isStartup bool) (*manifest.Schema2HealthConfig, error) {
+	return UpdateHealthCheck(manifest.Schema2HealthConfig{}, &inCmd, &interval, &retries, &timeout, &startPeriod, isStartup)
+}
+
+func parseHealthCheckCommand(inCmd string) ([]string, error) {
 	cmdArr := []string{}
 	isArr := true
 	err := json.Unmarshal([]byte(inCmd), &cmdArr) // array unmarshalling
@@ -1072,42 +1077,60 @@ func MakeHealthCheckFromCli(inCmd, interval string, retries uint, timeout, start
 		cmdArr = []string{define.HealthConfigTestNone}
 	}
 
-	// healthcheck is by default an array, so we simply pass the user input
-	hc := manifest.Schema2HealthConfig{
-		Test: cmdArr,
+	return cmdArr, nil
+}
+
+// UpdateHealthCheck parses only the specified fields and returns a config that does not alias hc.Test.
+func UpdateHealthCheck(hc manifest.Schema2HealthConfig, cmd, interval *string, retries *uint, timeout, startPeriod *string, allowZeroRetries bool) (*manifest.Schema2HealthConfig, error) {
+	var err error
+	if cmd != nil {
+		hc.Test, err = parseHealthCheckCommand(*cmd)
+		if err != nil {
+			return nil, err
+		}
 	}
 
-	if interval == "disable" {
-		interval = "0"
-	}
-	intervalDuration, err := time.ParseDuration(interval)
-	if err != nil {
-		return nil, fmt.Errorf("invalid healthcheck-interval: %w", err)
+	if interval != nil {
+		if *interval == "disable" {
+			hc.Interval = 0
+		} else {
+			hc.Interval, err = time.ParseDuration(*interval)
+			if err != nil {
+				return nil, fmt.Errorf("invalid healthcheck-interval: %w", err)
+			}
+		}
 	}
 
-	hc.Interval = intervalDuration
+	if retries != nil {
+		if *retries < 1 && !allowZeroRetries {
+			return nil, errors.New("healthcheck-retries must be greater than 0")
+		}
+		hc.Retries = int(*retries)
+	}
 
-	if retries < 1 && !isStartup {
-		return nil, errors.New("healthcheck-retries must be greater than 0")
+	if timeout != nil {
+		hc.Timeout, err = time.ParseDuration(*timeout)
+		if err != nil {
+			return nil, fmt.Errorf("invalid healthcheck-timeout: %w", err)
+		}
+		if hc.Timeout < time.Duration(1) {
+			return nil, errors.New("healthcheck-timeout must be at least 1 second")
+		}
 	}
-	hc.Retries = int(retries)
-	timeoutDuration, err := time.ParseDuration(timeout)
-	if err != nil {
-		return nil, fmt.Errorf("invalid healthcheck-timeout: %w", err)
-	}
-	if timeoutDuration < time.Duration(1) {
-		return nil, errors.New("healthcheck-timeout must be at least 1 second")
-	}
-	hc.Timeout = timeoutDuration
 
-	startPeriodDuration, err := time.ParseDuration(startPeriod)
-	if err != nil {
-		return nil, fmt.Errorf("invalid healthcheck-start-period: %w", err)
+	if startPeriod != nil {
+		hc.StartPeriod, err = time.ParseDuration(*startPeriod)
+		if err != nil {
+			return nil, fmt.Errorf("invalid healthcheck-start-period: %w", err)
+		}
+		if hc.StartPeriod < 0 {
+			return nil, errors.New("healthcheck-start-period must be 0 seconds or greater")
+		}
 	}
-	if startPeriodDuration < time.Duration(0) {
-		return nil, errors.New("healthcheck-start-period must be 0 seconds or greater")
+
+	if cmd == nil {
+		hc.Test = slices.Clone(hc.Test)
 	}
-	hc.StartPeriod = startPeriodDuration
 	return &hc, nil
 }
 

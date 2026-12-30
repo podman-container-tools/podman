@@ -148,6 +148,30 @@ func (c *Container) Update(updateOptions *entities.ContainerUpdateOptions) error
 	if err != nil {
 		return err
 	}
+	startupHealthCheckConfig, changedStartupHealthCheck, err := GetNewHealthCheckConfig(&StartupHealthCheckConfig{StartupHealthCheck: c.config.StartupHealthCheckConfig}, *updateOptions.ChangedHealthCheckConfiguration)
+	if err != nil {
+		return err
+	}
+	if changedHealthCheck || changedStartupHealthCheck {
+		hc, _ := healthCheckConfig.GetCurrentConfig()
+		shc, _ := startupHealthCheckConfig.GetCurrentConfig()
+		if shc != nil && (hc == nil || (!healthCheckTestHasCommand(hc.Test) && healthCheckTestHasCommand(shc.Test))) {
+			switch {
+			case changedStartupHealthCheck:
+				return fmt.Errorf("cannot set a startup healthcheck when there is no regular healthcheck: %w", define.ErrInvalidArg)
+			case c.HasHealthCheck():
+				// The startup healthcheck goes away with the regular
+				// healthcheck that this update disables.
+				startupHealthCheckConfig = &StartupHealthCheckConfig{}
+				changedStartupHealthCheck = true
+			}
+		}
+	}
+	globalHealthCheckOptions, err := updateOptions.ChangedHealthCheckConfiguration.GetNewGlobalHealthCheck()
+	if err != nil {
+		return err
+	}
+
 	if changedHealthCheck {
 		if err := c.updateHealthCheck(
 			healthCheckConfig,
@@ -157,15 +181,7 @@ func (c *Container) Update(updateOptions *entities.ContainerUpdateOptions) error
 		}
 	}
 
-	startupHealthCheckConfig, changedStartupHealthCheck, err := GetNewHealthCheckConfig(&StartupHealthCheckConfig{StartupHealthCheck: c.Config().StartupHealthCheckConfig}, *updateOptions.ChangedHealthCheckConfiguration)
-	if err != nil {
-		return err
-	}
 	if changedStartupHealthCheck {
-		// Same restriction as on container creation, see validate().
-		if !startupHealthCheckConfig.IsNil() && c.config.HealthCheckConfig == nil {
-			return fmt.Errorf("cannot set a startup healthcheck when there is no regular healthcheck: %w", define.ErrInvalidArg)
-		}
 		if err := c.updateHealthCheck(
 			startupHealthCheckConfig,
 			&StartupHealthCheckConfig{StartupHealthCheck: c.config.StartupHealthCheckConfig},
@@ -174,10 +190,6 @@ func (c *Container) Update(updateOptions *entities.ContainerUpdateOptions) error
 		}
 	}
 
-	globalHealthCheckOptions, err := updateOptions.ChangedHealthCheckConfiguration.GetNewGlobalHealthCheck()
-	if err != nil {
-		return err
-	}
 	if err := c.updateGlobalHealthCheckConfiguration(globalHealthCheckOptions); err != nil {
 		return err
 	}

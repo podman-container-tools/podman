@@ -21,3 +21,8 @@ func (c *Container) startTimer(_ bool) error {
 func (c *Container) removeTransientFiles(_ context.Context, _ bool, _ string) error {
 	return nil
 }
+
+// removeHealthCheckUnit removes the named systemd timer and service
+func removeHealthCheckUnit(_ context.Context, _ string) error {
+	return nil
+}

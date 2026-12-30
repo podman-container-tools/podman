@@ -4,7 +4,6 @@ package libpod
 
 import (
 	"errors"
-	"strings"
 	"time"
 
 	"go.podman.io/image/v5/manifest"
@@ -26,9 +25,11 @@ type IHealthCheckConfig interface {
 	IsNil() bool
 	IsTimeChanged(oldInterval time.Duration) bool
 	GetInterval() time.Duration
-	SetCurrentConfigTo(healthCheckOptions *define.HealthCheckOptions)
+	// GetCurrentConfig returns the configuration and, for a startup
+	// healthcheck, the required number of successes. The configuration is
+	// nil if the healthcheck is not configured, and must not be modified.
+	GetCurrentConfig() (*manifest.Schema2HealthConfig, int)
 	IsHealthCheckCommandSet(updateHealthCheckConfig define.UpdateHealthCheckConfig) bool
-	SetNewHealthCheckOptions(updateHealthCheckConfig define.UpdateHealthCheckConfig, healthCheckOptions *define.HealthCheckOptions) bool
 }
 
 func (h *HealthCheckConfig) SetTo(config *ContainerConfig) {
@@ -71,20 +72,15 @@ func (h *StartupHealthCheckConfig) GetInterval() time.Duration {
 	return h.Interval
 }
 
-func (h *HealthCheckConfig) SetCurrentConfigTo(healthCheckOptions *define.HealthCheckOptions) {
-	healthCheckOptions.Cmd = strings.Join(h.Test, " ")
-	healthCheckOptions.Interval = h.Interval.String()
-	healthCheckOptions.Retries = h.Retries
-	healthCheckOptions.Timeout = h.Timeout.String()
-	healthCheckOptions.StartPeriod = h.StartPeriod.String()
+func (h *HealthCheckConfig) GetCurrentConfig() (*manifest.Schema2HealthConfig, int) {
+	return h.Schema2HealthConfig, 0
 }
 
-func (h *StartupHealthCheckConfig) SetCurrentConfigTo(healthCheckOptions *define.HealthCheckOptions) {
-	healthCheckOptions.Cmd = strings.Join(h.Test, " ")
-	healthCheckOptions.Interval = h.Interval.String()
-	healthCheckOptions.Retries = h.Retries
-	healthCheckOptions.Timeout = h.Timeout.String()
-	healthCheckOptions.Successes = h.Successes
+func (h *StartupHealthCheckConfig) GetCurrentConfig() (*manifest.Schema2HealthConfig, int) {
+	if h.StartupHealthCheck == nil {
+		return nil, 0
+	}
+	return &h.Schema2HealthConfig, h.Successes
 }
 
 func (h *HealthCheckConfig) IsHealthCheckCommandSet(updateHealthCheckConfig define.UpdateHealthCheckConfig) bool {
@@ -95,71 +91,79 @@ func (h *StartupHealthCheckConfig) IsHealthCheckCommandSet(updateHealthCheckConf
 	return updateHealthCheckConfig.IsStartupHealthCheckCommandSet(h.StartupHealthCheck)
 }
 
-func (h *HealthCheckConfig) SetNewHealthCheckOptions(updateHealthCheckConfig define.UpdateHealthCheckConfig, healthCheckOptions *define.HealthCheckOptions) bool {
-	return updateHealthCheckConfig.SetNewHealthCheckConfigTo(healthCheckOptions)
-}
-
-func (h *StartupHealthCheckConfig) SetNewHealthCheckOptions(updateHealthCheckConfig define.UpdateHealthCheckConfig, healthCheckOptions *define.HealthCheckOptions) bool {
-	return updateHealthCheckConfig.SetNewStartupHealthCheckConfigTo(healthCheckOptions)
-}
-
-func GetNewHealthCheckConfig(originalHealthCheckConfig IHealthCheckConfig, updateHealthCheckConfig define.UpdateHealthCheckConfig) (IHealthCheckConfig, bool, error) {
-	if originalHealthCheckConfig.IsHealthCheckCommandSet(updateHealthCheckConfig) {
-		return nil, false, errors.New("startup healthcheck command is not set")
+// GetNewHealthCheckConfig returns the updated healthcheck configuration without sharing storage with original.
+func GetNewHealthCheckConfig(original IHealthCheckConfig, update define.UpdateHealthCheckConfig) (IHealthCheckConfig, bool, error) {
+	if original.IsHealthCheckCommandSet(update) {
+		return nil, false, errors.New("healthcheck command is not set")
 	}
 
-	healthCheckOptions := define.HealthCheckOptions{
-		Cmd:         "",
-		Interval:    define.DefaultHealthCheckInterval,
-		Retries:     int(define.DefaultHealthCheckRetries),
-		Timeout:     define.DefaultHealthCheckTimeout,
-		StartPeriod: define.DefaultHealthCheckStartPeriod,
-		Successes:   0,
+	startup := original.IsStartup()
+	cmd, interval := update.HealthCmd, update.HealthInterval
+	retries, timeout, startPeriod := update.HealthRetries, update.HealthTimeout, update.HealthStartPeriod
+	var success *uint
+	if startup {
+		cmd, interval = update.HealthStartupCmd, update.HealthStartupInterval
+		retries, timeout = update.HealthStartupRetries, update.HealthStartupTimeout
+		startPeriod, success = nil, update.HealthStartupSuccess
 	}
-
-	if originalHealthCheckConfig.IsStartup() {
-		healthCheckOptions.Retries = 0
-	}
-
-	if !originalHealthCheckConfig.IsNil() {
-		originalHealthCheckConfig.SetCurrentConfigTo(&healthCheckOptions)
-	}
-
-	noHealthCheck := false
-	if updateHealthCheckConfig.NoHealthCheck != nil {
-		noHealthCheck = *updateHealthCheckConfig.NoHealthCheck
-	}
-
-	changed := originalHealthCheckConfig.SetNewHealthCheckOptions(updateHealthCheckConfig, &healthCheckOptions)
-
-	if noHealthCheck && changed {
-		return nil, false, errors.New("cannot specify both --no-healthcheck and other HealthCheck flags")
-	}
-
-	if noHealthCheck {
-		if originalHealthCheckConfig.IsStartup() {
-			return &StartupHealthCheckConfig{StartupHealthCheck: nil}, true, nil
+	otherChanged := interval != nil || retries != nil || timeout != nil || startPeriod != nil || success != nil
+	changed := cmd != nil || otherChanged
+	if update.NoHealthCheck != nil && *update.NoHealthCheck {
+		if changed {
+			return nil, false, errors.New("cannot specify both --no-healthcheck and other HealthCheck flags")
 		}
-		return &HealthCheckConfig{Schema2HealthConfig: &manifest.Schema2HealthConfig{Test: []string{"NONE"}}}, true, nil
+		if startup {
+			return &StartupHealthCheckConfig{}, true, nil
+		}
+		return &HealthCheckConfig{Schema2HealthConfig: &manifest.Schema2HealthConfig{Test: []string{define.HealthConfigTestNone}}}, true, nil
+	}
+	current, successes := original.GetCurrentConfig()
+	if current == nil && !changed {
+		if startup {
+			return &StartupHealthCheckConfig{}, false, nil
+		}
+		return &HealthCheckConfig{}, false, nil
 	}
 
-	newHealthCheckConfig, err := specgenutil.MakeHealthCheckFromCli(
-		healthCheckOptions.Cmd,
-		healthCheckOptions.Interval,
-		uint(healthCheckOptions.Retries),
-		healthCheckOptions.Timeout,
-		healthCheckOptions.StartPeriod,
-		true,
-	)
+	var base manifest.Schema2HealthConfig
+	if current != nil {
+		base = *current
+	}
+	next, err := specgenutil.UpdateHealthCheck(base, cmd, interval, retries, timeout, startPeriod, startup)
 	if err != nil {
 		return nil, false, err
 	}
-
-	if originalHealthCheckConfig.IsStartup() {
-		newStartupHealthCheckConfig := new(define.StartupHealthCheck)
-		newStartupHealthCheckConfig.Schema2HealthConfig = *newHealthCheckConfig
-		newStartupHealthCheckConfig.Successes = healthCheckOptions.Successes
-		return &StartupHealthCheckConfig{StartupHealthCheck: newStartupHealthCheckConfig}, changed, nil
+	hasCommand := healthCheckTestHasCommand(next.Test)
+	if startup && current == nil && !hasCommand && !otherChanged {
+		return &StartupHealthCheckConfig{}, false, nil
 	}
-	return &HealthCheckConfig{Schema2HealthConfig: newHealthCheckConfig}, changed, nil
+
+	// Fill defaults when first configuring a healthcheck that has no command (absent, NONE or empty) so explicit zero values are preserved if a command is added later.
+	if !healthCheckTestHasCommand(base.Test) && base.Timeout == 0 && (hasCommand || otherChanged) {
+		if interval == nil && next.Interval == 0 {
+			next.Interval, err = time.ParseDuration(define.DefaultHealthCheckInterval)
+			if err != nil {
+				return nil, false, err
+			}
+		}
+		if timeout == nil {
+			next.Timeout, err = time.ParseDuration(define.DefaultHealthCheckTimeout)
+			if err != nil {
+				return nil, false, err
+			}
+		}
+		if !startup && retries == nil && next.Retries == 0 {
+			next.Retries = int(define.DefaultHealthCheckRetries)
+		}
+	}
+	if startup {
+		if success != nil {
+			successes = int(*success)
+		}
+		return &StartupHealthCheckConfig{StartupHealthCheck: &define.StartupHealthCheck{
+			Schema2HealthConfig: *next,
+			Successes:           successes,
+		}}, changed, nil
+	}
+	return &HealthCheckConfig{Schema2HealthConfig: next}, changed, nil
 }
