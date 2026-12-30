@@ -35,6 +35,7 @@ import (
 	"go.podman.io/podman/v6/pkg/signal"
 	"go.podman.io/podman/v6/pkg/specgenutil"
 	"go.podman.io/podman/v6/pkg/util"
+	"go.podman.io/storage/types"
 )
 
 func RemoveContainer(w http.ResponseWriter, r *http.Request) {
@@ -192,9 +193,10 @@ func ListContainers(w http.ResponseWriter, r *http.Request) {
 	for _, ctnr := range containers {
 		api, err := LibpodToContainer(ctnr, query.Size, includeHealth)
 		if err != nil {
-			if errors.Is(err, define.ErrNoSuchCtr) {
-				// container was removed between the initial fetch of the list and conversion
-				logrus.Debugf("Container %s removed between initial fetch and conversion, ignoring in output", ctnr.ID())
+			if errors.Is(err, define.ErrNoSuchCtr) || errors.Is(err, types.ErrContainerUnknown) || errors.Is(err, types.ErrLayerUnknown) {
+				// container was removed between the initial fetch of the list and conversion,
+				// or an interrupted removal left it in the database without its storage
+				logrus.Debugf("Ignoring container %s in output: %v", ctnr.ID(), err)
 				continue
 			}
 			utils.InternalServerError(w, err)
