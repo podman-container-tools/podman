@@ -2850,6 +2850,14 @@ func (c *Container) update(updateOptions *entities.ContainerUpdateOptions) error
 		return fmt.Errorf("must provide restart policy if updating restart retries: %w", define.ErrInvalidArg)
 	}
 
+	if updateOptions.HostRlimits {
+		rlimits, err := util.GetHostRlimits()
+		if err != nil {
+			return err
+		}
+		updateOptions.Rlimits = rlimits
+	}
+
 	oldConfig := new(ContainerConfig)
 	if err := JSONDeepCopy(c.config, oldConfig); err != nil {
 		return err
@@ -2934,7 +2942,7 @@ func (c *Container) update(updateOptions *entities.ContainerUpdateOptions) error
 	}
 
 	if c.ensureState(define.ContainerStateCreated, define.ContainerStateRunning, define.ContainerStatePaused) &&
-		(updateOptions.Resources != nil || updateOptions.Env != nil || updateOptions.UnsetEnv != nil || updateOptions.Rlimits != nil) {
+		(updateOptions.Resources != nil || updateOptions.Env != nil || updateOptions.UnsetEnv != nil) {
 		// So `podman inspect` on running containers sources its OCI spec from disk.
 		// To keep inspect accurate we need to update the on-disk OCI spec.
 		onDiskSpec, err := c.specFromState()
@@ -2955,9 +2963,6 @@ func (c *Container) update(updateOptions *entities.ContainerUpdateOptions) error
 		}
 		if len(updateOptions.Env) != 0 || len(updateOptions.UnsetEnv) != 0 {
 			onDiskSpec.Process.Env = c.config.Spec.Process.Env
-		}
-		if updateOptions.Rlimits != nil {
-			onDiskSpec.Process.Rlimits = util.FormatRlimits(updateOptions.Rlimits)
 		}
 		if err := c.saveSpec(onDiskSpec); err != nil {
 			logrus.Errorf("Unable to update container %s OCI spec - `podman inspect` may not be accurate until container is restarted: %v", c.ID(), err)

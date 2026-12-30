@@ -42,7 +42,12 @@ func MakeContainer(ctx context.Context, rt *libpod.Runtime, s *specgen.SpecGener
 		s.Init = &value
 	}
 
-	rlimits, err := specgenutil.GenRlimits(rtc.Ulimits())
+	var rlimits []specs.POSIXRlimit //nolint:prealloc // Both branches below replace the slice with a function result.
+	if !s.HostRlimits {
+		rlimits, _, err = specgenutil.GenRlimits(rtc.Ulimits())
+	} else {
+		rlimits, err = util.GetHostRlimits()
+	}
 	if err != nil {
 		return nil, nil, nil, err
 	}
