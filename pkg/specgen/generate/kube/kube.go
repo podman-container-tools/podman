@@ -43,6 +43,7 @@ import (
 	systemdDefine "go.podman.io/podman/v6/pkg/systemd/define"
 	"go.podman.io/podman/v6/pkg/util"
 	"go.podman.io/storage/pkg/system"
+	"golang.org/x/net/http/httpguts"
 	"sigs.k8s.io/yaml"
 	cdiparser "tags.cncf.io/container-device-interface/pkg/parser"
 )
@@ -791,7 +792,18 @@ func probeToHealthConfig(probe *v1.Probe, containerPorts []v1.ContainerPort) (*m
 		if err != nil {
 			return nil, err
 		}
-		commandString = fmt.Sprintf("curl -f %s://%s:%d%s || %s", uriScheme, host, portNum, path, failureCmd)
+		url := fmt.Sprintf("%s://%s:%d%s", uriScheme, host, portNum, path)
+
+		// Use exec form to pass the URL and headers without shell expansion.
+		args, err := appendCurlHeaders([]string{"curl", "-f"}, probeHandler.HTTPGet.HTTPHeaders)
+		if err != nil {
+			return nil, err
+		}
+		cmd, err := json.Marshal(append(args, url))
+		if err != nil {
+			return nil, err
+		}
+		commandString = string(cmd)
 	case probeHandler.TCPSocket != nil:
 		portNum, err := getPortNumber(probeHandler.TCPSocket.Port, containerPorts)
 		if err != nil {
@@ -803,6 +815,49 @@ func probeToHealthConfig(probe *v1.Probe, containerPorts []v1.ContainerPort) (*m
 		commandString = fmt.Sprintf("nc -z -v %s %d || %s", host, portNum, failureCmd)
 	}
 	return makeHealthCheck(commandString, probe.PeriodSeconds, probe.FailureThreshold, probe.TimeoutSeconds, probe.InitialDelaySeconds)
+}
+
+func appendCurlHeaders(args []string, headers []v1.HTTPHeader) ([]string, error) {
+	firstValues := make(map[string]string)
+	for _, header := range headers {
+		if !httpguts.ValidHeaderFieldName(header.Name) || !httpguts.ValidHeaderFieldValue(header.Value) {
+			return nil, fmt.Errorf("invalid HTTP probe header %q", header.Name)
+		}
+
+		name := strings.ToLower(header.Name)
+		hasValue := header.Value != ""
+		switch name {
+		case "host", "user-agent", "accept":
+			// The kubelet uses only the first Host and User-Agent. It keeps
+			// repeated Accept values unless the first one is empty.
+			// See newProbeRequest in k8s.io/kubernetes/pkg/probe/http/request.go.
+			if first, seen := firstValues[name]; !seen {
+				firstValues[name] = header.Value
+			} else if name != "accept" || first == "" {
+				continue
+			}
+		default:
+			// curl drops headers whose values contain only spaces or tabs.
+			hasValue = strings.Trim(header.Value, " \t") != ""
+		}
+
+		var value string
+		switch {
+		case hasValue:
+			value = header.Name + ": " + header.Value
+		case name == "host":
+			// Let curl use the URL host.
+			continue
+		case name == "accept" || name == "user-agent":
+			// Suppress curl's default header.
+			value = header.Name + ":"
+		default:
+			// curl requires a semicolon to send a header with an empty value.
+			value = header.Name + ";"
+		}
+		args = append(args, "-H", value)
+	}
+	return args, nil
 }
 
 func getPortNumber(port intstr.IntOrString, containerPorts []v1.ContainerPort) (int, error) {

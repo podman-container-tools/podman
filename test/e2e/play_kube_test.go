@@ -2862,6 +2862,61 @@ spec:
 		Expect(healthcheckcmd).To(ContainSubstring("[CMD echo hello]"))
 	})
 
+	It("preserves HTTP headers in liveness and startup probes", func() {
+		yaml := `
+apiVersion: v1
+kind: Pod
+metadata:
+  name: http-probes
+spec:
+  containers:
+  - name: testimage
+    image: ` + CITEST_IMAGE + `
+    livenessProbe:
+      httpGet:
+        path: /live
+        port: 8080
+        httpHeaders:
+        - name: Host
+          value: ""
+        - name: Accept
+          value: ""
+        - name: accept
+          value: text/plain
+        - name: X-Probe
+          value: first value
+        - name: X-Probe
+          value: second
+    startupProbe:
+      httpGet:
+        path: /start
+        port: 8080
+        httpHeaders:
+        - name: Host
+          value: example.org
+        - name: User-Agent
+          value: probe/1.0
+        - name: user-agent
+          value: probe/2.0
+        - name: X-Empty
+          value: " \t "
+`
+		Expect(writeYaml(yaml, kubeYaml)).To(Succeed())
+		podmanTest.PodmanExitCleanly("kube", "play", "--start=false", kubeYaml)
+
+		inspect := podmanTest.InspectContainer("http-probes-testimage")
+		Expect(inspect).To(HaveLen(1))
+		config := inspect[0].Config
+		Expect(config.Healthcheck).NotTo(BeNil())
+		Expect(config.Healthcheck.Test).To(Equal([]string{
+			"CMD", "curl", "-f", "-H", "Accept:", "-H", "X-Probe: first value", "-H", "X-Probe: second", "http://localhost:8080/live",
+		}))
+		Expect(config.StartupHealthCheck).NotTo(BeNil())
+		Expect(config.StartupHealthCheck.Test).To(Equal([]string{
+			"CMD", "curl", "-f", "-H", "Host: example.org", "-H", "User-Agent: probe/1.0", "-H", "X-Empty;", "http://localhost:8080/start",
+		}))
+	})
+
 	It("liveness probe should fail", func() {
 		err := writeYaml(livenessProbeUnhealthyPodYaml, kubeYaml)
 		Expect(err).ToNot(HaveOccurred())

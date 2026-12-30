@@ -10,6 +10,7 @@ import (
 
 	spec "github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.podman.io/common/pkg/secrets"
 	"go.podman.io/podman/v6/libpod/define"
 	v1 "go.podman.io/podman/v6/pkg/k8s.io/api/core/v1"
@@ -1275,6 +1276,131 @@ func TestHttpLivenessProbe(t *testing.T) {
 				assert.Contains(t, test.specGenerator.ContainerHealthCheckConfig.HealthConfig.Test, test.expectedURL)
 			}
 		})
+	}
+}
+
+func TestHTTPProbeHeaders(t *testing.T) {
+	const url = "http://localhost:8080/"
+	for _, tc := range []struct {
+		name    string
+		headers []v1.HTTPHeader
+		want    []string
+	}{
+		{
+			name: "no headers",
+			want: []string{"CMD", "curl", "-f", url},
+		},
+		{
+			name:    "single header",
+			headers: []v1.HTTPHeader{{Name: "X-Probe", Value: "ready"}},
+			want:    []string{"CMD", "curl", "-f", "-H", "X-Probe: ready", url},
+		},
+		{
+			name:    "empty Host uses the URL host",
+			headers: []v1.HTTPHeader{{Name: "Host"}},
+			want:    []string{"CMD", "curl", "-f", url},
+		},
+		{
+			name: "empty first Host ignores later values",
+			headers: []v1.HTTPHeader{
+				{Name: "host"},
+				{Name: "Host", Value: "ignored.example"},
+			},
+			want: []string{"CMD", "curl", "-f", url},
+		},
+		{
+			name: "first Host wins",
+			headers: []v1.HTTPHeader{
+				{Name: "Host", Value: "example.org"},
+				{Name: "HOST", Value: "ignored.example"},
+			},
+			want: []string{"CMD", "curl", "-f", "-H", "Host: example.org", url},
+		},
+		{
+			name: "first User-Agent wins",
+			headers: []v1.HTTPHeader{
+				{Name: "User-Agent", Value: "probe/1.0"},
+				{Name: "user-agent", Value: "probe/2.0"},
+			},
+			want: []string{"CMD", "curl", "-f", "-H", "User-Agent: probe/1.0", url},
+		},
+		{
+			name: "empty first User-Agent suppresses the default and later values",
+			headers: []v1.HTTPHeader{
+				{Name: "user-agent"},
+				{Name: "User-Agent", Value: "ignored"},
+			},
+			want: []string{"CMD", "curl", "-f", "-H", "user-agent:", url},
+		},
+		{
+			name: "empty first Accept suppresses the default and later values",
+			headers: []v1.HTTPHeader{
+				{Name: "Accept"},
+				{Name: "X-Probe", Value: "ready"},
+				{Name: "accept", Value: "text/plain"},
+			},
+			want: []string{"CMD", "curl", "-f", "-H", "Accept:", "-H", "X-Probe: ready", url},
+		},
+		{
+			name: "repeated Accept values keep their order",
+			headers: []v1.HTTPHeader{
+				{Name: "Accept", Value: "text/plain"},
+				{Name: "ACCEPT", Value: "application/json"},
+			},
+			want: []string{"CMD", "curl", "-f", "-H", "Accept: text/plain", "-H", "ACCEPT: application/json", url},
+		},
+		{
+			name: "repeated headers with literal values",
+			headers: []v1.HTTPHeader{
+				{Name: "X-Probe", Value: "one  two"},
+				{Name: "X-Other", Value: "three"},
+				{Name: "X-Probe", Value: "it's $HOME"},
+			},
+			want: []string{"CMD", "curl", "-f", "-H", "X-Probe: one  two", "-H", "X-Other: three", "-H", "X-Probe: it's $HOME", url},
+		},
+		{
+			name: "spaces and tabs in custom header values",
+			headers: []v1.HTTPHeader{
+				{Name: "X-Space", Value: "   "},
+				{Name: "X-Tab", Value: "\t"},
+				{Name: "X-Mixed", Value: " \t "},
+				{Name: "X-Text", Value: "  one\ttwo  "},
+			},
+			want: []string{"CMD", "curl", "-f", "-H", "X-Space;", "-H", "X-Tab;", "-H", "X-Mixed;", "-H", "X-Text:   one\ttwo  ", url},
+		},
+		{
+			name: "empty values",
+			headers: []v1.HTTPHeader{
+				{Name: "X-Empty"},
+				{Name: "Accept"},
+				{Name: "user-agent"},
+			},
+			want: []string{"CMD", "curl", "-f", "-H", "X-Empty;", "-H", "Accept:", "-H", "user-agent:", url},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			probe := &v1.Probe{Handler: v1.Handler{HTTPGet: &v1.HTTPGetAction{
+				Port:        intstr.FromString("web"),
+				HTTPHeaders: tc.headers,
+			}}}
+			hc, err := probeToHealthConfig(probe, []v1.ContainerPort{{Name: "web", ContainerPort: 8080}})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, hc.Test)
+		})
+	}
+}
+
+func TestInvalidHTTPProbeHeaders(t *testing.T) {
+	for _, header := range []v1.HTTPHeader{
+		{Name: "invalid name", Value: "value"},
+		{Name: "X-Probe", Value: "invalid\r\nvalue"},
+	} {
+		probe := &v1.Probe{Handler: v1.Handler{HTTPGet: &v1.HTTPGetAction{
+			Port:        intstr.FromInt(8080),
+			HTTPHeaders: []v1.HTTPHeader{header},
+		}}}
+		_, err := probeToHealthConfig(probe, nil)
+		assert.EqualError(t, err, "invalid HTTP probe header "+strconv.Quote(header.Name))
 	}
 }
 
