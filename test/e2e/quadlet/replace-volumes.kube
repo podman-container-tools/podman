@@ -1,0 +1,6 @@
+## assert-podman-args "--replace-volumes"
+## !assert-podman-stop-post-args "--force"
+
+[Kube]
+Yaml=deployment.yml
+KubeReplaceVolumes=true

@@ -1169,6 +1169,7 @@ BOGUS=foo
 		Entry("Kube - Containers Conf Modules", "containersconfmodule.kube"),
 		Entry("Kube - Service Type=oneshot", "oneshot.kube"),
 		Entry("Kube - Down force", "downforce.kube"),
+		Entry("Kube - Replace volumes", "replace-volumes.kube"),
 
 		Entry("Network - Basic", "basic.network"),
 		Entry("Network - Disable DNS", "disable-dns.network"),

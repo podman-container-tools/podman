@@ -43,6 +43,7 @@ type playKubeOptionsWrapper struct {
 	StartCLI       bool
 	BuildCLI       bool
 	ValidateCLI    string
+	ReplaceVolumes bool
 	annotations    []string
 	macs           []string
 	labels         []string
@@ -175,6 +176,8 @@ func playFlags(cmd *cobra.Command) {
 
 	replaceFlagName := "replace"
 	flags.BoolVar(&playOptions.Replace, replaceFlagName, false, "Delete and recreate pods defined in the YAML file")
+	replaceVolumesFlagName := "replace-volumes"
+	flags.BoolVar(&playOptions.ReplaceVolumes, replaceVolumesFlagName, false, "Delete and recreate volumes defined in the YAML file as part of --replace")
 
 	publishPortsFlagName := "publish"
 	flags.StringSliceVar(&playOptions.PublishPorts, publishPortsFlagName, []string{}, "Publish a container's port, or a range of ports, to the host")
@@ -319,6 +322,9 @@ func play(cmd *cobra.Command, args []string) error {
 	if playOptions.Force && !playOptions.Down {
 		return errors.New("--force may be specified only with --down")
 	}
+	if playOptions.ReplaceVolumes && !playOptions.Replace {
+		return errors.New("--replace-volumes may be specified only with --replace")
+	}
 
 	reader, err := readerFromArgs(args)
 	if err != nil {
@@ -330,7 +336,7 @@ func play(cmd *cobra.Command, args []string) error {
 	}
 
 	if playOptions.Replace {
-		if err := teardown(cmd.Context(), reader, entities.PlayKubeDownOptions{Force: playOptions.Force}); err != nil && !errorhandling.Contains(err, define.ErrNoSuchPod) {
+		if err := teardown(cmd.Context(), reader, entities.PlayKubeDownOptions{Force: playOptions.ReplaceVolumes}); err != nil && !errorhandling.Contains(err, define.ErrNoSuchPod) {
 			return err
 		}
 		if _, err := reader.Seek(0, 0); err != nil {
