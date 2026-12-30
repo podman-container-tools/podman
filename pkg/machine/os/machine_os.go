@@ -20,10 +20,21 @@ type MachineOS struct {
 	Restart  bool
 }
 
-// Apply applies the image by sshing into the machine and running apply from inside the VM.
+// Apply applies the image by sshing into the machine and running bootc switch.
+// Calling bootc directly avoids depending on the guest podman binary for OS
+// apply. Requires a bootc guest (VARIANT_ID=podman-machine-os); Fedora CoreOS
+// / Zincati day-2 updates are not supported.
 func (m *MachineOS) Apply(image string, _ ApplyOptions) error {
 	var off bool
-	args := []string{"podman", "machine", "os", "apply", image}
+	t, pathOrImageRef, err := parseApplyInput(image)
+	if err != nil {
+		return err
+	}
+	args := []string{"sudo", "bootc", "switch"}
+	if t != "registry" {
+		args = append(args, "--transport", t)
+	}
+	args = append(args, pathOrImageRef)
 
 	if err := machine.LocalhostSSHShellForceTerm(m.VM.SSH.RemoteUsername, m.VM.SSH.IdentityPath, m.VMName, m.VM.SSH.Port, args); err != nil {
 		return err

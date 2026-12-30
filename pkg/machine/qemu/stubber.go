@@ -109,11 +109,12 @@ func (q *QEMUStubber) CreateVM(opts define.CreateVMOpts, mc *vmconfigs.MachineCo
 	for _, mnt := range mc.Mounts {
 		virtiofsMounts = append(virtiofsMounts, machine.MountToVirtIOFs(mnt))
 	}
-	virtIOIgnitionMounts, err := machine.GenerateSystemDFilesForVirtiofsMounts(virtiofsMounts)
+	virtIOIgnitionMounts, virtIODirs, err := machine.GenerateSystemDFilesForVirtiofsMounts(virtiofsMounts)
 	if err != nil {
 		return err
 	}
-	ignBuilder.WithUnit(virtIOIgnitionMounts...)
+	ignBuilder.WithDirectory(virtIODirs...)
+	ignBuilder.WithUnitWantedBy("local-fs.target", virtIOIgnitionMounts...)
 
 	return q.resizeDisk(mc.Resources.DiskSize, mc.ImagePath)
 }

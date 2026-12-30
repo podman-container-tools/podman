@@ -14,6 +14,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"go.podman.io/common/pkg/config"
 	"go.podman.io/image/v5/docker/reference"
+	"go.podman.io/podman/v6/internal/localapi"
 	"go.podman.io/podman/v6/libpod/define"
 	"go.podman.io/podman/v6/pkg/api/handlers"
 	"go.podman.io/podman/v6/pkg/bindings"
@@ -536,6 +537,10 @@ func (ic *ContainerEngine) ContainerRestore(_ context.Context, namesOrIds []stri
 }
 
 func (ic *ContainerEngine) ContainerCreate(_ context.Context, s *specgen.SpecGenerator) (*entities.ContainerCreateReport, error) {
+	// Remap client bind/overlay sources onto guest mount targets (e.g. bootc
+	// /Users -> /var/mnt/Users) so `podman run -v` works against a machine.
+	localapi.TranslateSpecgenHostPathsForMachine(ic.ClientCtx, s)
+
 	response, err := containers.CreateWithSpec(ic.ClientCtx, s, nil)
 	if err != nil {
 		return nil, err
@@ -894,6 +899,9 @@ func (ic *ContainerEngine) ContainerListExternal(_ context.Context) ([]entities.
 }
 
 func (ic *ContainerEngine) ContainerRun(ctx context.Context, opts entities.ContainerRunOptions) (*entities.ContainerRunReport, error) {
+	// Same LocalAPI remap as ContainerCreate; run does not go through Create.
+	localapi.TranslateSpecgenHostPathsForMachine(ic.ClientCtx, opts.Spec)
+
 	con, err := containers.CreateWithSpec(ic.ClientCtx, opts.Spec, nil)
 	if err != nil {
 		return nil, err

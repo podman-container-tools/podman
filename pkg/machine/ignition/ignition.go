@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"os"
 	"path"
-	"runtime"
 
 	"github.com/sirupsen/logrus"
 	"go.podman.io/podman/v6/pkg/machine/define"
@@ -75,27 +74,30 @@ func (ign *DynamicIgnition) getUsers() []PasswdUser {
 		users = append(users, coreUser)
 	}
 
-	// Adding the user
+	// Pin homeDir to the ostree/bootc layout (/var/home/...). Leaving it unset
+	// makes Ignition default to /home/<user>, which breaks when /var is empty
+	// at first boot or /home -> var/home is not yet usable for key drop.
+	// Machine-os-bootc must NOT pre-create this user in the image: Ignition only
+	// runs useradd --create-home for new users; existing users get SSH-key-only
+	// updates and fail with permission denied under empty /var/home.
+	userHome := "/var/home/" + ign.Name
 	user := PasswdUser{
 		Name:              ign.Name,
+		HomeDir:           &userHome,
 		SSHAuthorizedKeys: []SSHAuthorizedKey{SSHAuthorizedKey(ign.Key)},
 		UID:               new(ign.UID),
-	}
-
-	// If we are not using the core user, we need to make the user part
-	// of the following groups
-	if !isCoreUser {
-		user.Groups = []Group{
-			Group("sudo"),
-			Group("adm"),
+		// Fedora bootc machine-os: wheel only (image sudoers %wheel NOPASSWD).
+		// Not for non-Fedora guests; pairs with podman-machine-os bootc images.
+		Groups: []Group{
 			Group("wheel"),
-			Group("systemd-journal"),
-		}
+		},
 	}
 
-	// set root SSH key
+	// set root SSH key (/root exists on machine-os-bootc)
+	rootHome := "/root"
 	root := PasswdUser{
 		Name:              "root",
+		HomeDir:           &rootHome,
 		SSHAuthorizedKeys: []SSHAuthorizedKey{SSHAuthorizedKey(ign.Key)},
 	}
 	// add them all in
@@ -117,9 +119,11 @@ func (ign *DynamicIgnition) GenerateIgnitionConfig() error {
 	}
 
 	ignStorage := Storage{
+		// Username-specific home/linger/containers.conf stay in Ignition so
+		// --username != core works. Static links (podman.socket wants, docker ->
+		// podman) are baked into machine-os-bootc.
 		Directories: getDirs(ign.Name),
 		Files:       getFiles(ign.Name, ign.UID, ign.Rootful, ign.VMType, ign.NetRecover, ign.Swap),
-		Links:       getLinks(),
 	}
 
 	// Add or set the time zone for the machine
@@ -163,35 +167,10 @@ func (ign *DynamicIgnition) GenerateIgnitionConfig() error {
 		}
 	}
 
-	ignSystemd := Systemd{
-		Units: []Unit{
-			{
-				Enabled: new(true),
-				Name:    "podman.socket",
-			},
-			{
-				// TODO Need to understand if this could play a role in machine
-				// updates given a certain configuration
-				// Disable auto-updating of fcos images
-				// https://github.com/containers/podman/issues/20122
-				Enabled: new(false),
-				Name:    "zincati.service",
-			},
-		},
-	}
-
-	// Only AppleHv with Apple Silicon can use Rosetta
-	if ign.VMType == define.AppleHvVirt && runtime.GOARCH == "arm64" {
-		rosettaUnit := Systemd{
-			Units: []Unit{
-				{
-					Enabled: new(true),
-					Name:    "rosetta-activation.service",
-				},
-			},
-		}
-		ignSystemd.Units = append(ignSystemd.Units, rosettaUnit.Units...)
-	}
+	// podman.socket enable, zincati disable, and rosetta-activation enable are
+	// baked into machine-os images (presets / stubs). ready.service and virtiofs
+	// mounts are still added by the provider after this.
+	ignSystemd := Systemd{}
 
 	// Only after all checks are done
 	// it's ready create the ingConfig
@@ -205,17 +184,17 @@ func (ign *DynamicIgnition) GenerateIgnitionConfig() error {
 }
 
 func getDirs(usrName string) []Directory {
-	// Ignition has a bug/feature? where if you make a series of dirs
-	// in one swoop, then the leading dirs are creates as root.
+	// Create leaf dirs in order; Ignition can own parent dirs as root otherwise.
+	// Use /var/home (bootc/ostree); /home -> var/home may not be usable yet.
 	newDirs := []string{
-		"/home/" + usrName + "/.config",
-		"/home/" + usrName + "/.config/containers",
-		"/home/" + usrName + "/.config/systemd",
-		"/home/" + usrName + "/.config/systemd/user",
+		"/var/home/" + usrName + "/.config",
+		"/var/home/" + usrName + "/.config/containers",
+		"/var/home/" + usrName + "/.config/systemd",
+		"/var/home/" + usrName + "/.config/systemd/user",
 	}
 	dirs := make([]Directory, len(newDirs))
 	for i, d := range newDirs {
-		newDir := Directory{
+		dirs[i] = Directory{
 			Node: Node{
 				Group: GetNodeGrp(usrName),
 				Path:  d,
@@ -223,22 +202,19 @@ func getDirs(usrName string) []Directory {
 			},
 			DirectoryEmbedded1: DirectoryEmbedded1{Mode: new(0o755)},
 		}
-		dirs[i] = newDir
 	}
-
 	return dirs
 }
 
 func getFiles(usrName string, uid int, rootful bool, vmtype define.VMType, _ bool, swap uint64) []File {
 	files := make([]File, 0)
 
-	// enable linger mode for the user
+	// Linger for whatever --username is (not only baked core).
 	files = append(files, File{
 		Node: Node{
-			Group: GetNodeGrp("root"),
-			Path:  "/var/lib/systemd/linger/" + usrName,
-			User:  GetNodeUsr("root"),
-			// the coreos image might already have this defined
+			Group:     GetNodeGrp("root"),
+			Path:      "/var/lib/systemd/linger/" + usrName,
+			User:      GetNodeUsr("root"),
 			Overwrite: new(true),
 		},
 		FileEmbedded1: FileEmbedded1{
@@ -253,27 +229,13 @@ func getFiles(usrName string, uid int, rootful bool, vmtype define.VMType, _ boo
 netns="bridge"
 pids_limit=0
 `
-	// TODO I think this can be removed but leaving breadcrumb until certain.
-	// Set deprecated machine_enabled until podman package on fcos is
-	// current enough to no longer require it
-	// 	rootContainers := `[engine]
-	// machine_enabled=true
-	// `
-	// Prevent subUID from clashing with actual UID
-	subUID := 100000
-	subUIDs := 1000000
-	if uid >= subUID && uid < (subUID+subUIDs) {
-		subUID = uid + 1
-	}
-	etcSubUID := fmt.Sprintf("%s:%d:%d\n", usrName, subUID, subUIDs)
-
-	// Set containers.conf up for core user to use networks
-	// by default
 	files = append(files, File{
 		Node: Node{
 			Group: GetNodeGrp(usrName),
-			Path:  "/home/" + usrName + "/.config/containers/containers.conf",
+			Path:  "/var/home/" + usrName + "/.config/containers/containers.conf",
 			User:  GetNodeUsr(usrName),
+			// useradd --create-home may already have copied skel; allow replace.
+			Overwrite: new(true),
 		},
 		FileEmbedded1: FileEmbedded1{
 			Append: nil,
@@ -284,7 +246,14 @@ pids_limit=0
 		},
 	})
 
-	// Set up /etc/subuid and /etc/subgid
+	// Prevent subUID from clashing with actual UID (host-chosen).
+	subUID := 100000
+	subUIDs := 1000000
+	if uid >= subUID && uid < (subUID+subUIDs) {
+		subUID = uid + 1
+	}
+	etcSubUID := fmt.Sprintf("%s:%d:%d\n", usrName, subUID, subUIDs)
+
 	for _, sub := range []string{"/etc/subuid", "/etc/subgid"} {
 		files = append(files, File{
 			Node: Node{
@@ -321,13 +290,13 @@ pids_limit=0
 		},
 	})
 
+	// docker.sock -> podman.sock path depends on UID and rootful/rootless.
 	files = append(files, File{
 		Node: Node{
 			Path: PodmanDockerTmpConfPath,
 		},
 		FileEmbedded1: FileEmbedded1{
 			Append: nil,
-			// Create a symlink from the docker socket to the podman socket.
 			Contents: Resource{
 				Source: EncodeDataURLPtr(GetPodmanDockerTmpConfig(uid, rootful, true)),
 			},
@@ -351,32 +320,6 @@ pids_limit=0
 	}
 
 	return files
-}
-
-func getLinks() []Link {
-	return []Link{{
-		Node: Node{
-			Group:     GetNodeGrp("root"),
-			Path:      "/etc/systemd/user/sockets.target.wants/podman.socket",
-			User:      GetNodeUsr("root"),
-			Overwrite: new(true),
-		},
-		LinkEmbedded1: LinkEmbedded1{
-			Hard:   new(false),
-			Target: "/usr/lib/systemd/user/podman.socket",
-		},
-	}, {
-		Node: Node{
-			Group:     GetNodeGrp("root"),
-			Path:      "/usr/local/bin/docker",
-			Overwrite: new(true),
-			User:      GetNodeUsr("root"),
-		},
-		LinkEmbedded1: LinkEmbedded1{
-			Hard:   new(false),
-			Target: "/usr/bin/podman",
-		},
-	}}
 }
 
 func EncodeDataURLPtr(contents string) *string {
@@ -426,6 +369,45 @@ func (i *IgnitionBuilder) WithFile(files ...File) {
 	i.dynamicIgnition.Cfg.Storage.Files = append(i.dynamicIgnition.Cfg.Storage.Files, files...)
 }
 
+// WithDirectory adds storage directories to the internal `DynamicIgnition` config
+func (i *IgnitionBuilder) WithDirectory(dirs ...Directory) {
+	i.dynamicIgnition.Cfg.Storage.Directories = append(i.dynamicIgnition.Cfg.Storage.Directories, dirs...)
+}
+
+// WithLink adds storage links to the internal `DynamicIgnition` config
+func (i *IgnitionBuilder) WithLink(links ...Link) {
+	i.dynamicIgnition.Cfg.Storage.Links = append(i.dynamicIgnition.Cfg.Storage.Links, links...)
+}
+
+// UnitWantedByLink creates an Ignition storage symlink that enables a unit via
+// <target>.wants/. Written in initrd to /sysroot so bootc/ostree guests do not
+// need Ignition presets + ConditionFirstBoot (enabled:true alone only writes
+// 20-ignition.preset on ostree).
+func UnitWantedByLink(unitName, wantedByTarget string) Link {
+	return Link{
+		Node: Node{
+			Group:     GetNodeGrp("root"),
+			Path:      fmt.Sprintf("/etc/systemd/system/%s.wants/%s", wantedByTarget, unitName),
+			User:      GetNodeUsr("root"),
+			Overwrite: new(true),
+		},
+		LinkEmbedded1: LinkEmbedded1{
+			Hard:   new(false),
+			Target: "/etc/systemd/system/" + unitName,
+		},
+	}
+}
+
+// WithUnitWantedBy adds systemd units and enable symlinks. Clears Enabled so
+// Ignition does not rely on presets for activation.
+func (i *IgnitionBuilder) WithUnitWantedBy(wantedBy string, units ...Unit) {
+	for _, u := range units {
+		u.Enabled = nil
+		i.WithUnit(u)
+		i.WithLink(UnitWantedByLink(u.Name, wantedBy))
+	}
+}
+
 // BuildWithIgnitionFile copies the provided ignition file into the internal
 // `DynamicIgnition` write path
 func (i *IgnitionBuilder) BuildWithIgnitionFile(ignPath string) error {
@@ -466,24 +448,23 @@ func (i *IgnitionBuilder) AddPlaybook(contents string, destPath string, username
 
 	unit := parser.NewUnitFile()
 	unit.Add("Unit", "After", "ready.service")
-	unit.Add("Unit", "ConditionFirstBoot", "yes")
+	// Do not use ConditionFirstBoot: BIB disks ship a real /etc/machine-id, so
+	// first-boot conditions never match. WithUnitWantedBy enables the unit;
+	// Ignition itself only runs once (firstboot stamp).
 	unit.Add("Service", "Type", "oneshot")
 	unit.Add("Service", "User", username)
 	unit.Add("Service", "Group", username)
 	unit.Add("Service", "ExecStart", fmt.Sprintf("ansible-playbook %s", destPath))
-	unit.Add("Install", "WantedBy", "default.target")
+	unit.Add("Install", "WantedBy", "multi-user.target")
 	unitContents, err := unit.ToString()
 	if err != nil {
 		return err
 	}
 
-	// create a systemd service
-	playbookUnit := Unit{
-		Enabled:  new(true),
+	i.WithUnitWantedBy("multi-user.target", Unit{
 		Name:     "playbook.service",
 		Contents: &unitContents,
-	}
-	i.WithUnit(playbookUnit)
+	})
 
 	return nil
 }
@@ -495,6 +476,9 @@ func DefaultReadyUnitFile() parser.UnitFile {
 	u.Add("Unit", "OnFailureJobMode", "isolate")
 	u.Add("Service", "Type", "oneshot")
 	u.Add("Service", "RemainAfterExit", "yes")
-	u.Add("Install", "RequiredBy", "default.target")
+	// multi-user.target.wants (not default.target.requires): fedora-bootc
+	// aliases default.target -> graphical.target; enable links under default.target
+	// are easy to miss. Pair with WithUnitWantedBy("multi-user.target", ...).
+	u.Add("Install", "WantedBy", "multi-user.target")
 	return *u
 }

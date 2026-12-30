@@ -33,7 +33,11 @@ func startShares(mc *vmconfigs.MachineConfig) error {
 func startShareMountArgs(mount *vmconfigs.Mount, debug bool) ([]string, error) {
 	cleanTarget := path.Clean(mount.Target)
 	var args []string
-	requiresChattr := !strings.HasPrefix(cleanTarget, "/home") && !strings.HasPrefix(cleanTarget, "/mnt")
+	// Skip chattr for writable ostree paths. Targets are NormalizeBootcMountTarget'd
+	// (/var/mnt/..., /var/home/...); keep /home|/mnt guards for older machine configs.
+	requiresChattr := !strings.HasPrefix(cleanTarget, "/home") &&
+		!strings.HasPrefix(cleanTarget, "/mnt") &&
+		!strings.HasPrefix(cleanTarget, "/var/")
 	if requiresChattr {
 		args = append(args, "sudo", "chattr", "-i", "/", "&&")
 	}
