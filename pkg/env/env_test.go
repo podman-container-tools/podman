@@ -151,6 +151,30 @@ func Test_parseEnv(t *testing.T) {
 			},
 			wantErr: true,
 		},
+		{
+			name: "BadSpaceKey",
+			args: args{
+				env:  good,
+				line: " =foobar",
+			},
+			wantErr: true,
+		},
+		{
+			name: "BadTabKey",
+			args: args{
+				env:  good,
+				line: "\t=foobar",
+			},
+			wantErr: true,
+		},
+		{
+			name: "BadOnlyWhitespace",
+			args: args{
+				env:  good,
+				line: " \t ",
+			},
+			wantErr: true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

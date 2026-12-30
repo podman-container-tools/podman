@@ -91,12 +91,12 @@ func ParseFile(path string) (_ map[string]string, err error) {
 func parseEnv(env map[string]string, line string) error {
 	key, val, hasVal := strings.Cut(line, "=")
 
-	// catch invalid variables such as "=" or "=A"
-	if key == "" {
-		return fmt.Errorf("invalid variable: %q", line)
-	}
 	// trim the front of a variable, but nothing else
 	name := strings.TrimLeft(key, whiteSpaces)
+	// catch invalid variables such as "=", "=A" or " =A"
+	if name == "" {
+		return fmt.Errorf("invalid variable: %q", line)
+	}
 	if hasVal {
 		env[name] = val
 	} else {
