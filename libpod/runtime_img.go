@@ -6,14 +6,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"strings"
 
+	"github.com/opencontainers/go-digest"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/sirupsen/logrus"
 	buildahDefine "go.podman.io/buildah/define"
 	"go.podman.io/buildah/imagebuildah"
 	"go.podman.io/common/libimage"
 	"go.podman.io/image/v5/docker/reference"
+	"go.podman.io/image/v5/manifest"
 	"go.podman.io/podman/v6/libpod/define"
 	"go.podman.io/podman/v6/libpod/events"
+	"go.podman.io/storage"
 )
 
 // Runtime API
@@ -126,4 +132,127 @@ func (r *Runtime) Build(ctx context.Context, options buildahDefine.BuildOptions,
 	// Write event for build completion
 	r.newImageBuildCompleteEvent(id)
 	return id, ref, err
+}
+
+// ImageManifestDescriptor resolves the OCI descriptor (including platform,
+// variant, and manifest or parent-index annotations) for a concrete
+// platform-specific image in local storage.
+func (r *Runtime) ImageManifestDescriptor(ctx context.Context, imageID string) *ocispec.Descriptor {
+	if r == nil || r.libimageRuntime == nil || imageID == "" {
+		return nil
+	}
+	img, _, err := r.libimageRuntime.LookupImage(imageID, nil)
+	if err != nil {
+		logrus.Debugf("Failed to look up image %s for manifest descriptor: %v", imageID, err)
+		return nil
+	}
+	rawManifest, mediaType, err := img.Manifest(ctx)
+	if err != nil {
+		logrus.Debugf("Failed to read manifest for image %s: %v", imageID, err)
+		return nil
+	}
+	if len(rawManifest) == 0 || mediaType == "" || manifest.MIMETypeIsMultiImage(mediaType) {
+		return nil
+	}
+	osName, arch, variant := readImageManifestPlatform(r.store, img.ID(), rawManifest, mediaType)
+	desc, err := buildImageManifestDescriptor(rawManifest, mediaType, osName, arch, variant, nil)
+	if err != nil || desc == nil {
+		if err != nil {
+			logrus.Debugf("Failed to build manifest descriptor for image %s: %v", imageID, err)
+		}
+		return nil
+	}
+	if idxAnn := parentIndexAnnotations(r.store, img.StorageImage(), desc.Digest); len(idxAnn) > 0 {
+		if desc.Annotations == nil {
+			desc.Annotations = maps.Clone(idxAnn)
+		} else {
+			maps.Copy(desc.Annotations, idxAnn)
+		}
+	}
+	return desc
+}
+
+func readImageManifestPlatform(store storage.Store, imageID string, rawManifest []byte, mediaType string) (string, string, string) {
+	parsed, err := manifest.FromBlob(rawManifest, mediaType)
+	if err != nil {
+		return "", "", ""
+	}
+	if cfgDigest := parsed.ConfigInfo().Digest; cfgDigest != "" {
+		if store == nil {
+			return "", "", ""
+		}
+		if rawCfg, err := store.ImageBigData(imageID, cfgDigest.String()); err == nil {
+			var cfg ocispec.Image
+			if json.Unmarshal(rawCfg, &cfg) == nil {
+				return cfg.OS, cfg.Architecture, cfg.Variant
+			}
+		}
+		return "", "", ""
+	}
+	// Schema 1 manifests have no separate config blob, so Inspect(nil) is safe.
+	if info, err := parsed.Inspect(nil); err == nil && info != nil {
+		return info.Os, info.Architecture, info.Variant
+	}
+	return "", "", ""
+}
+
+func parentIndexAnnotations(store storage.Store, storageImg *storage.Image, manifestDigest digest.Digest) map[string]string {
+	if store == nil || storageImg == nil {
+		return nil
+	}
+	prefix := storage.ImageDigestManifestBigDataNamePrefix + "-"
+	selfKey := prefix + manifestDigest.String()
+	for _, key := range storageImg.BigDataNames {
+		if !strings.HasPrefix(key, prefix) || key == selfKey {
+			continue
+		}
+		rawIndex, err := store.ImageBigData(storageImg.ID, key)
+		if err != nil || !manifest.MIMETypeIsMultiImage(manifest.GuessMIMEType(rawIndex)) {
+			continue
+		}
+		var index ocispec.Index
+		if json.Unmarshal(rawIndex, &index) != nil {
+			continue
+		}
+		for _, child := range index.Manifests {
+			if child.Digest == manifestDigest && len(child.Annotations) > 0 {
+				return child.Annotations
+			}
+		}
+	}
+	return nil
+}
+
+// buildImageManifestDescriptor constructs an OCI descriptor from a single-platform
+// image manifest blob, platform fields, and optional annotations.
+func buildImageManifestDescriptor(rawManifest []byte, mediaType, osName, arch, variant string, annotations map[string]string) (*ocispec.Descriptor, error) {
+	// Only populate when a concrete platform-specific manifest is known, not a multi-image index.
+	if len(rawManifest) == 0 || mediaType == "" || manifest.MIMETypeIsMultiImage(mediaType) {
+		return nil, nil
+	}
+	dgst, err := manifest.Digest(rawManifest)
+	if err != nil {
+		return nil, err
+	}
+	var platform *ocispec.Platform
+	if osName != "" || arch != "" {
+		platform = &ocispec.Platform{OS: osName, Architecture: arch, Variant: variant}
+	}
+	if len(annotations) == 0 && mediaType == ocispec.MediaTypeImageManifest {
+		var ociManifest ocispec.Manifest
+		if err := json.Unmarshal(rawManifest, &ociManifest); err == nil {
+			annotations = ociManifest.Annotations
+		}
+	}
+	var descAnnotations map[string]string
+	if len(annotations) > 0 {
+		descAnnotations = maps.Clone(annotations)
+	}
+	return &ocispec.Descriptor{
+		MediaType:   mediaType,
+		Digest:      dgst,
+		Size:        int64(len(rawManifest)),
+		Platform:    platform,
+		Annotations: descAnnotations,
+	}, nil
 }

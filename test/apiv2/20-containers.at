@@ -1379,3 +1379,31 @@ t GET containers/$cid/json 200 \
 t DELETE containers/$cid?force=true 204
 
 podman network rm -f mactest
+
+# ImageManifestDescriptor is populated on container inspect/list for API >= 1.48 and unversioned
+podman create --name manifest_desc_test $IMAGE true
+t GET /v1.47/containers/manifest_desc_test/json 200 'has("ImageManifestDescriptor")=false'
+t GET '/v1.47/containers/json?all=true&filters={"name":["manifest_desc_test"]}' 200 \
+  length=1 '.[0]|has("ImageManifestDescriptor")=false'
+t GET /v1.48/containers/manifest_desc_test/json 200 \
+  .ImageManifestDescriptor.mediaType~application/vnd\\..*manifest.* \
+  .ImageManifestDescriptor.digest~sha256:[0-9a-f]\\{64\\} \
+  .ImageManifestDescriptor.size~[1-9][0-9]* \
+  .ImageManifestDescriptor.platform.os=linux .ImageManifestDescriptor.platform.architecture~[a-z0-9][a-z0-9]*
+desc_digest=$(jq -r '.ImageManifestDescriptor.digest' <<<"$output")
+t GET /containers/manifest_desc_test/json 200 .ImageManifestDescriptor.digest=$desc_digest
+t GET '/v1.48/containers/json?all=true&filters={"name":["manifest_desc_test"]}' 200 length=1 \
+  .[0].ImageManifestDescriptor.digest=$desc_digest .[0].ImageManifestDescriptor.mediaType~application/vnd\\..*manifest.* \
+  .[0].ImageManifestDescriptor.size~[1-9][0-9]* .[0].ImageManifestDescriptor.platform.os=linux
+t GET '/containers/json?all=true&filters={"name":["manifest_desc_test"]}' 200 \
+  length=1 .[0].ImageManifestDescriptor.digest=$desc_digest
+podman rm -f manifest_desc_test
+
+# Rootfs container has no image manifest; field is omitted without failing
+mkdir -p "$WORKDIR/rootfs_test"
+podman create --name manifest_desc_rootfs --rootfs "$WORKDIR/rootfs_test" true
+t GET /v1.48/containers/manifest_desc_rootfs/json 200 'has("ImageManifestDescriptor")=false'
+t GET '/v1.48/containers/json?all=true&filters={"name":["manifest_desc_rootfs"]}' 200 \
+  length=1 '.[0]|has("ImageManifestDescriptor")=false'
+podman rm -f manifest_desc_rootfs
+rm -rf "$WORKDIR/rootfs_test"

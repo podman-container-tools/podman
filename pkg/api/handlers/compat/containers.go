@@ -3,6 +3,7 @@
 package compat
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/api/types/storage"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	spec "github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/sirupsen/logrus"
 	"go.podman.io/podman/v6/libpod"
@@ -189,6 +191,10 @@ func ListContainers(w http.ResponseWriter, r *http.Request) {
 	if _, err := utils.SupportedVersion(r, ">= 1.52.0"); err == nil || errors.Is(err, apiutil.ErrVersionNotGiven) {
 		includeHealth = true
 	}
+	var descCache map[string]*ocispec.Descriptor
+	if includeImageManifestDescriptor(r) {
+		descCache = make(map[string]*ocispec.Descriptor)
+	}
 	for _, ctnr := range containers {
 		api, err := LibpodToContainer(ctnr, query.Size, includeHealth)
 		if err != nil {
@@ -199,6 +205,9 @@ func ListContainers(w http.ResponseWriter, r *http.Request) {
 			}
 			utils.InternalServerError(w, err)
 			return
+		}
+		if descCache != nil {
+			api.ImageManifestDescriptor = containerImageManifestDescriptor(r.Context(), runtime, ctnr, descCache)
 		}
 		list = append(list, api)
 	}
@@ -229,6 +238,9 @@ func GetContainer(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		utils.InternalServerError(w, err)
 		return
+	}
+	if includeImageManifestDescriptor(r) {
+		api.ImageManifestDescriptor = containerImageManifestDescriptor(r.Context(), runtime, ctnr, nil)
 	}
 	if _, err := utils.SupportedVersion(r, ">=1.52.0"); err == nil || errors.Is(err, apiutil.ErrVersionNotGiven) {
 		if api.NetworkSettings != nil {
@@ -936,4 +948,34 @@ func UpdateContainer(w http.ResponseWriter, r *http.Request) {
 
 	responseStruct := container.UpdateResponse{}
 	utils.WriteResponse(w, http.StatusOK, responseStruct)
+}
+
+// ImageManifestDescriptor was introduced in Docker Engine API v1.48.
+func includeImageManifestDescriptor(r *http.Request) bool {
+	_, err := utils.SupportedVersion(r, ">= 1.48.0")
+	return err == nil || errors.Is(err, apiutil.ErrVersionNotGiven)
+}
+
+func containerImageManifestDescriptor(ctx context.Context, runtime *libpod.Runtime, ctnr *libpod.Container, cache map[string]*ocispec.Descriptor) *ocispec.Descriptor {
+	if ctnr == nil {
+		return nil
+	}
+	if desc := ctnr.ImageManifestDescriptor(); desc != nil {
+		return desc
+	}
+	// Fallback for containers created before Podman persisted the descriptor at create time.
+	imageID, _ := ctnr.Image()
+	if runtime == nil || imageID == "" {
+		return nil
+	}
+	if cache != nil {
+		if desc, ok := cache[imageID]; ok {
+			return desc
+		}
+	}
+	desc := runtime.ImageManifestDescriptor(ctx, imageID)
+	if cache != nil {
+		cache[imageID] = desc
+	}
+	return desc
 }
