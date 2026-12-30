@@ -182,7 +182,7 @@ func (ic *ContainerEngine) NetworkRm(ctx context.Context, namesOrIds []string, o
 			}
 			report.Err = err
 		}
-		if len(net.Name) != 0 {
+		if report.Err == nil && len(net.Name) != 0 {
 			ic.Libpod.NewNetworkEvent(events.Remove, net.Name, net.ID, net.Driver)
 		}
 		reports = append(reports, &report)

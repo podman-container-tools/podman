@@ -48,6 +48,16 @@ load helpers.network
     assert "$output" =~ "network remove [0-9a-f]{64} \(name=$net3, type=bridge\)" "network3 remove event"
 }
 
+# This test tries to remove the default network. If other tests run containers on
+# it at the same time, the removal fails earlier with a different error ("network
+# is being used"). That's why it is a separate test that doesn't run in parallel.
+@test "podman network rm - no remove event when the removal fails" {
+    since=$(date --iso-8601=seconds)
+    run_podman 125 network rm podman
+    run_podman events --filter type=network --since $since --stream=false
+    assert "$output" !~ "network remove [0-9a-f]{64} \(name=podman, type=bridge\)" "no remove event when the removal fails"
+}
+
 # Copied from tsweeney's https://github.com/containers/podman/issues/4827
 # bats test_tags=ci:parallel
 @test "podman networking: port on localhost" {
