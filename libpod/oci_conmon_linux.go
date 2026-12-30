@@ -19,6 +19,8 @@ import (
 	"github.com/sirupsen/logrus"
 	"go.podman.io/common/pkg/cgroups"
 	"go.podman.io/podman/v6/pkg/errorhandling"
+	"go.podman.io/podman/v6/pkg/rootless"
+	"go.podman.io/storage/pkg/lockfile"
 	"golang.org/x/sys/unix"
 )
 
@@ -42,6 +44,14 @@ func (r *ConmonOCIRuntime) createRootlessContainer(ctr *Container, restoreOption
 				return 0, err
 			}
 
+			var networkRunDir string
+			if rootless.IsRootless() {
+				networkRunDir, err = shareNetworkRunDir(ctr.runtime.storageConfig.RunRoot)
+				if err != nil {
+					return 0, err
+				}
+			}
+
 			// create a new mountns on the current thread
 			if err = unix.Unshare(unix.CLONE_NEWNS); err != nil {
 				return 0, err
@@ -57,6 +67,12 @@ func (r *ConmonOCIRuntime) createRootlessContainer(ctr *Container, restoreOption
 				}
 			}()
 
+			if networkRunDir != "" {
+				// receive the mounts done in the parent, but do not propagate ours back
+				if err := unix.Mount("", networkRunDir, "", unix.MS_SLAVE, ""); err != nil {
+					return 0, fmt.Errorf("failed to make %s slave: %w", networkRunDir, err)
+				}
+			}
 			// bind mount the containers' mount path to the path where the OCI runtime expects it to be
 			// if the container is already mounted at the expected path, do not cover the mountpoint.
 			if filepath.Clean(ctr.state.Mountpoint.PathWithoutProtection()) != filepath.Clean(rootPath.PathWithoutProtection()) {
@@ -111,6 +127,36 @@ func (r *ConmonOCIRuntime) createRootlessContainer(ctr *Container, restoreOption
 	}()
 	res := <-ch
 	return res.restoreDuration, res.err
+}
+
+// shareNetworkRunDir makes the network run directory a shared mountpoint so
+// network namespace mounts created later in the parent are visible to conmon.
+func shareNetworkRunDir(runRoot string) (string, error) {
+	networkRunDir := filepath.Join(runRoot, "networks")
+	if err := os.MkdirAll(networkRunDir, 0o755); err != nil {
+		return "", fmt.Errorf("creating network run directory %s: %w", networkRunDir, err)
+	}
+
+	lock, err := lockfile.GetLockFile(filepath.Join(networkRunDir, "mount.lock"))
+	if err != nil {
+		return "", fmt.Errorf("opening network run directory mount lock: %w", err)
+	}
+	lock.Lock()
+	defer lock.Unlock()
+
+	mount, err := mountinfo.MountOf(networkRunDir)
+	if err != nil {
+		return "", fmt.Errorf("finding mount for network run directory %s: %w", networkRunDir, err)
+	}
+	if filepath.Clean(mount.Mountpoint) != filepath.Clean(networkRunDir) {
+		if err := unix.Mount(networkRunDir, networkRunDir, "", unix.MS_BIND|unix.MS_REC, ""); err != nil {
+			return "", fmt.Errorf("bind-mounting network run directory %s: %w", networkRunDir, err)
+		}
+	}
+	if err := unix.Mount("", networkRunDir, "", unix.MS_SHARED|unix.MS_REC, ""); err != nil {
+		return "", fmt.Errorf("making network run directory %s shared: %w", networkRunDir, err)
+	}
+	return networkRunDir, nil
 }
 
 // Run the closure with the container's socket label set
