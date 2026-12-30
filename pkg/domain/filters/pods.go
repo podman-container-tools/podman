@@ -42,7 +42,9 @@ func GeneratePodFilterFunc(filter string, filterValues []string, r *libpod.Runti
 				return false
 			}
 			for _, ctr := range ctrs {
-				return util.StringMatchRegexSlice(ctr.Name(), filterValues)
+				if util.StringMatchRegexSlice(ctr.Name(), filterValues) {
+					return true
+				}
 			}
 			return false
 		}, nil
