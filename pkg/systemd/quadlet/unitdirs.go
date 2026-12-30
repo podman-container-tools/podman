@@ -139,6 +139,11 @@ func AppendSubPaths(paths *searchPaths, path string, isUserFlag bool, filterPtr 
 	// Recursively run through the contents of the directory
 	for _, entry := range entries {
 		fullPath := filepath.Join(resolvedPath, entry.Name())
+		// A users/<UID> symlink can point outside users/, where the
+		// filter can no longer identify it as a per-user directory.
+		if entry.Type()&os.ModeSymlink != 0 && filterPtr != nil && !filterPtr(fullPath, isUserFlag) {
+			continue
+		}
 		AppendSubPaths(paths, fullPath, isUserFlag, filterPtr)
 	}
 }
