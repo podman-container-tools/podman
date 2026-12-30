@@ -356,6 +356,9 @@ func TestLookupQuoteStripping(t *testing.T) {
 		{`""`, ""},
 		{`hello"`, `hello"`},
 		{`/bin/sh -c "echo 'hello world!'"`, `/bin/sh -c "echo 'hello world!'"`},
+		{`"a\"`, `"a\"`},
+		{`"a\"b"`, `a\"b`},
+		{`"a\\"`, `a\\`},
 	}
 
 	for _, tt := range tests {

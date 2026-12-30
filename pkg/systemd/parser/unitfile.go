@@ -621,10 +621,21 @@ func (f *UnitFile) Lookup(groupName string, key string) (string, bool) {
 	}
 
 	v = strings.TrimRightFunc(v, unicode.IsSpace)
-	if len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"' {
+	if len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"' &&
+		!isEscaped(v, 0) && !isEscaped(v, len(v)-1) {
 		v = v[1 : len(v)-1]
 	}
 	return v, true
+}
+
+// isEscaped reports whether the byte at index i is preceded by an odd number
+// of backslashes.
+func isEscaped(s string, i int) bool {
+	escaped := false
+	for j := i - 1; j >= 0 && s[j] == '\\'; j-- {
+		escaped = !escaped
+	}
+	return escaped
 }
 
 // Lookup the last instance of a key and convert the value to a bool
