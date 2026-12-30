@@ -242,6 +242,19 @@ func launchWinProxy(opts WinProxyOpts) (bool, string, error) {
 	})
 }
 
+// EnsureWinProxy launches win-sshproxy for opts unless the machine's named
+// pipe is already being served. Unlike LaunchWinProxy it reports launch
+// errors to the caller, for use when recovering forwarding for a VM that
+// is already running (for example after an upgrade replaced the binary
+// while the VM kept running).
+func EnsureWinProxy(opts WinProxyOpts) error {
+	if !PipeNameAvailable(env.WithPodmanPrefix(opts.Name), 0) {
+		return nil
+	}
+	_, _, err := launchWinProxy(opts)
+	return err
+}
+
 func StopWinProxy(name string, vmtype define.VMType) error {
 	pid, tid, tidFile, err := readWinProxyTid(name, vmtype)
 	if err != nil {
