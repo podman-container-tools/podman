@@ -129,6 +129,10 @@ Options specific to **bind** and **glob**:
 
 - *no-dereference*: do not dereference symlinks but copy the link source into the mount destination.
 
+- *src-nofollow*: do not dereference source symlinks but copy the link source into the mount destination.
+
+- *dest-nofollow*: do not dereference destination symlinks if it is a symlink, and really replace the destination symlink with the source.
+
 Options specific to type=**tmpfs** and **ramfs**:
 
 - *ro*, *readonly*: *true* or *false* (default if unspecified: *false*).

@@ -573,3 +573,65 @@ glob | /*    | /mountroot/           | in
 
     run_podman rmi -f $img
 }
+
+# bats test_tags=ci:parallel
+@test "podman mount src-nofollow" {
+    # Test how bind works when using src-nofollow.
+
+    if [ $(podman_runtime) != "crun" ]; then
+        # Requires crun >= 1.21.0
+        skip "only crun supports the src-nofollow mount option"
+    fi
+
+    datacontent="data file inside bind mount - $(random_string 15)"
+
+    mkdir -p $PODMAN_TMPDIR/actual-folder
+    echo "${datacontent}" > $PODMAN_TMPDIR/actual-folder/data
+    ln -s actual-folder $PODMAN_TMPDIR/source-symlink
+
+    run_podman run --rm --mount type=bind,src=$PODMAN_TMPDIR/source-symlink,destination=/mountroot/target --privileged $IMAGE sh -c "stat -c '%N' /mountroot/target; cat /mountroot/target/data"
+
+    assert "${lines[0]}" = "/mountroot/target" "symlink is not preserved"
+    assert "${lines[1]}" = "${datacontent}"
+
+    run_podman run --rm --mount type=bind,src=$PODMAN_TMPDIR/source-symlink,destination=/mountroot/target,src-nofollow --privileged $IMAGE stat -c '%N' /mountroot/target
+
+    assert "${lines[0]}" = "'/mountroot/target' -> 'actual-folder'" "symlink is preserved"
+}
+
+# bats test_tags=ci:parallel
+@test "podman mount dest-nofollow" {
+    # Test how bind works when using dest-nofollow.
+
+    if [ $(podman_runtime) != "crun" ]; then
+        # Requires crun >= 1.21.0
+        skip "only crun supports the dest-nofollow mount option"
+    fi
+
+    datacontent="data file inside bind mount - $(random_string 15)"
+
+    mkdir -p $PODMAN_TMPDIR/source
+    echo "${datacontent}" > $PODMAN_TMPDIR/source/data
+
+    dockerfile=$PODMAN_TMPDIR/Dockerfile
+    cat >$dockerfile <<EOF
+FROM $IMAGE
+RUN mkdir -p /mountroot/actual-folder && ln -s actual-folder /mountroot/symlink
+EOF
+
+    # --layers=false needed to work around buildah#5674 parallel flake
+    img="localhost/img-dest-nofollow-$(safename)"
+    run_podman build -t $img --layers=false -f $dockerfile
+
+    run_podman run --rm --mount type=bind,src=$PODMAN_TMPDIR/source,destination=/mountroot/symlink --privileged $img sh -c "stat -c '%N' /mountroot/symlink; cat /mountroot/actual-folder/data"
+
+    assert "${lines[0]}" = "'/mountroot/symlink' -> 'actual-folder'" "symlink is preserved"
+    assert "${lines[1]}" = "${datacontent}"
+
+    run_podman run --rm --mount type=bind,src=$PODMAN_TMPDIR/source,destination=/mountroot/symlink,dest-nofollow --privileged $img sh -c "stat -c '%N' /mountroot/symlink; cat /mountroot/symlink/data; ls -l /mountroot/actual-folder"
+
+    assert "${lines[0]}" = "/mountroot/symlink" "symlink is not preserved"
+    assert "${lines[1]}" = "${datacontent}"
+
+    run_podman rmi -f $img
+}
