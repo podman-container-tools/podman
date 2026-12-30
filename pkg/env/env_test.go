@@ -99,6 +99,32 @@ func TestJoin(t *testing.T) {
 	}
 }
 
+func TestJoinReturnsWritableMap(t *testing.T) {
+	// Join must never return a nil map: callers assign into the result,
+	// and maps.Clone(nil) is nil, so the empty-base/nil-override path
+	// previously returned nil and panicked on assignment.
+	tests := []struct {
+		name     string
+		base     map[string]string
+		override map[string]string
+		want     map[string]string
+	}{
+		{name: "empty initialized base with nil override", base: make(map[string]string), override: nil, want: map[string]string{}},
+		{name: "nil base with nil override", base: nil, override: nil, want: map[string]string{}},
+		{name: "empty initialized base with empty override", base: make(map[string]string), override: make(map[string]string), want: map[string]string{}},
+		{name: "nil base with override", base: nil, override: map[string]string{"a": "1"}, want: map[string]string{"a": "1"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := Join(tt.base, tt.override)
+			assert.NotNil(t, got, "Join() returned a nil map; writing to it would panic")
+			assert.Equal(t, tt.want, got)
+			got["TERM"] = "xterm"
+			assert.Equal(t, "xterm", got["TERM"])
+		})
+	}
+}
+
 func Test_parseEnv(t *testing.T) {
 	good := make(map[string]string)
 
