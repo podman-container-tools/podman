@@ -239,6 +239,22 @@ function run_pod_etc_hosts_test(){
     run_pod_etc_hosts_test "$pod_name" "$infra_name" "$pod_fqdn" "$expected_infra"
 }
 
+# bats test_tags=ci:parallel
+@test "podman run --network container adds the joining container's hostname to /etc/hosts" {
+    local base=base-$(safename)
+    local joiner=joiner-$(safename)
+    local hostname=host-$(safename)
+
+    run_podman run -d --name "$base" $IMAGE top
+    run_podman run --rm --network "container:$base" --name "$joiner" --hostname "$hostname" \
+        $IMAGE cat /etc/hosts
+    assert "$output" =~ "127\.0\.0\.1[[:space:]]+$hostname $joiner" "joining container hostname and name"
+
+    run_podman exec "$base" cat /etc/hosts
+    assert "$output" !~ "$joiner|$hostname" "joining container's entries removed"
+    run_podman rm -f -t0 "$base"
+}
+
 # "network create" now works rootless, with the help of a special container
 # FIXME: random_rfc1918_subnet is not parallel-safe
 @test "podman network create" {
