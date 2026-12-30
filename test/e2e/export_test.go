@@ -46,6 +46,20 @@ var _ = Describe("Podman export", func() {
 		Expect(err).ToNot(HaveOccurred())
 	})
 
+	It("podman export keeps existing file on error", func() {
+		outfile := filepath.Join(podmanTest.TempDir, "existing.tar")
+		err := os.WriteFile(outfile, []byte("old content"), 0o600)
+		Expect(err).ToNot(HaveOccurred())
+
+		session := podmanTest.Podman([]string{"export", "-o", outfile, "notfound"})
+		session.WaitWithDefaultTimeout()
+		Expect(session).Should(ExitWithError(125, "no such container"))
+
+		content, err := os.ReadFile(outfile)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(string(content)).To(Equal("old content"))
+	})
+
 	It("podman export bad filename", func() {
 		_, ec, cid := podmanTest.RunLsContainer("")
 		Expect(ec).To(Equal(0))

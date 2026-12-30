@@ -24,6 +24,7 @@ import (
 	"go.podman.io/podman/v6/pkg/domain/entities/reports"
 	"go.podman.io/podman/v6/pkg/domain/utils"
 	"go.podman.io/podman/v6/pkg/errorhandling"
+	"go.podman.io/podman/v6/pkg/util"
 	"go.podman.io/storage/pkg/archive"
 )
 
@@ -325,6 +326,7 @@ func (ir *ImageEngine) Push(_ context.Context, source string, destination string
 func (ir *ImageEngine) Save(_ context.Context, nameOrID string, tags []string, opts entities.ImageSaveOptions) error {
 	var (
 		f   *os.File
+		out io.WriteCloser
 		err error
 	)
 	options := new(images.ExportOptions).WithFormat(opts.Format).WithCompress(opts.Compress)
@@ -333,9 +335,11 @@ func (ir *ImageEngine) Save(_ context.Context, nameOrID string, tags []string, o
 	switch opts.Format {
 	case "oci-dir", "docker-dir":
 		f, err = os.CreateTemp("", "podman_save")
-		if err == nil {
-			defer func() { _ = os.Remove(f.Name()) }()
+		if err != nil {
+			return err
 		}
+		defer func() { _ = os.Remove(f.Name()) }()
+		out = f
 	default:
 		// This is ugly but I think the best we can do for now,
 		// on windows there is no /dev/stdout but the save command defaults to /dev/stdout.
@@ -343,20 +347,15 @@ func (ir *ImageEngine) Save(_ context.Context, nameOrID string, tags []string, o
 		// but since the local save API does not support an io.Writer this is impossible.
 		// I reported it a while ago in https://github.com/containers/common/issues/1275
 		if opts.Output == "/dev/stdout" {
-			f = os.Stdout
+			out = os.Stdout
 		} else {
-			// This code was added to allow for opening stdout replacing
-			// os.Create(opts.Output) which was attempting to open the file
-			// for read/write which fails on Darwin platforms
-			f, err = os.OpenFile(opts.Output, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+			// Do not touch an existing file until the server sends the image
+			out = util.NewLazyFile(opts.Output)
 		}
 	}
-	if err != nil {
-		return err
-	}
 
-	exErr := images.Export(ir.ClientCtx, append([]string{nameOrID}, tags...), f, options)
-	if err := f.Close(); err != nil {
+	exErr := images.Export(ir.ClientCtx, append([]string{nameOrID}, tags...), out, options)
+	if err := out.Close(); err != nil {
 		return err
 	}
 	if exErr != nil {

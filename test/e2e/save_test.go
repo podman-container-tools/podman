@@ -111,6 +111,20 @@ var _ = Describe("Podman save", func() {
 		Expect(save).To(ExitWithError(125, "--compress can only be set when --format is 'docker-dir'"))
 	})
 
+	It("podman save keeps existing file on error", func() {
+		outfile := filepath.Join(podmanTest.TempDir, "existing.tar")
+		err := os.WriteFile(outfile, []byte("old content"), 0o600)
+		Expect(err).ToNot(HaveOccurred())
+
+		session := podmanTest.Podman([]string{"save", "-o", outfile, "notfound"})
+		session.WaitWithDefaultTimeout()
+		Expect(session).Should(ExitWithError(125, "image not known"))
+
+		content, err := os.ReadFile(outfile)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(string(content)).To(Equal("old content"))
+	})
+
 	It("podman save bad filename", func() {
 		outdir := filepath.Join(podmanTest.TempDir, "save:colon")
 
