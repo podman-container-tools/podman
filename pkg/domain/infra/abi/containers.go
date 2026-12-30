@@ -394,6 +394,46 @@ func (ic *ContainerEngine) ContainerStopService(ctx context.Context, namesOrIds 
 }
 
 func (ic *ContainerEngine) ContainerPrune(_ context.Context, options entities.ContainerPruneOptions) ([]*reports.PruneReport, error) {
+	if options.External {
+		filterFuncs := make([]entities.ExternalContainerFilter, 0, len(options.Filters))
+		for k, v := range options.Filters {
+			generatedFunc, err := dfilters.GenerateExternalContainerFilterFuncs(k, v, ic.Libpod)
+			if err != nil {
+				return nil, err
+			}
+
+			filterFuncs = append(filterFuncs, generatedFunc)
+		}
+
+		containers, err := ps.GetExternalContainerLists(ic.Libpod, filterFuncs...)
+		if err != nil {
+			return nil, err
+		}
+
+		pruneReports := make([]*reports.PruneReport, 0, len(containers))
+		for _, ctr := range containers {
+			if err := ic.Libpod.RemoveStorageContainer(ctr.ID, false); err != nil {
+				switch {
+				// Mounted containers may be in use by another tool, so leave them alone.
+				case errors.Is(err, define.ErrCtrStateInvalid):
+					logrus.Debugf("Skipping mounted external container %s", ctr.ID)
+					continue
+				// Storage containers backing image volumes are owned by Podman.
+				case errors.Is(err, define.ErrCtrExists):
+					logrus.Debugf("Skipping external container %s: %v", ctr.ID, err)
+					continue
+				// Removed by someone else in the meantime.
+				case errors.Is(err, define.ErrNoSuchCtr):
+					continue
+				}
+				pruneReports = append(pruneReports, &reports.PruneReport{Id: ctr.ID, Err: err})
+				continue
+			}
+			pruneReports = append(pruneReports, &reports.PruneReport{Id: ctr.ID})
+		}
+		return pruneReports, nil
+	}
+
 	filterFuncs := make([]libpod.ContainerFilter, 0, len(options.Filters))
 	for k, v := range options.Filters {
 		generatedFunc, err := dfilters.GeneratePruneContainerFilterFuncs(k, v, ic.Libpod)

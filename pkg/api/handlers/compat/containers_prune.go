@@ -7,21 +7,52 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 
 	"go.podman.io/podman/v6/libpod"
 	"go.podman.io/podman/v6/pkg/api/handlers"
 	"go.podman.io/podman/v6/pkg/api/handlers/utils"
 	api "go.podman.io/podman/v6/pkg/api/types"
+	"go.podman.io/podman/v6/pkg/domain/entities"
 	"go.podman.io/podman/v6/pkg/domain/entities/reports"
 	"go.podman.io/podman/v6/pkg/domain/filters"
+	"go.podman.io/podman/v6/pkg/domain/infra/abi"
 	"go.podman.io/podman/v6/pkg/util"
 )
 
 func PruneContainers(w http.ResponseWriter, r *http.Request) {
 	runtime := r.Context().Value(api.RuntimeKey).(*libpod.Runtime)
+	decoder := utils.GetDecoder(r)
+
+	query := struct {
+		External bool `schema:"external"`
+	}{}
+	if err := decoder.Decode(&query, r.URL.Query()); err != nil {
+		utils.Error(w, http.StatusBadRequest, fmt.Errorf("failed to parse parameters for %s: %w", r.URL.String(), err))
+		return
+	}
+
 	filtersMap, err := util.PrepareFilters(r)
 	if err != nil {
 		utils.Error(w, http.StatusInternalServerError, fmt.Errorf("failed to parse parameters for %s: %w", r.URL.String(), err))
+		return
+	}
+
+	if query.External {
+		if !utils.IsLibpodRequest(r) {
+			utils.Error(w, http.StatusBadRequest, errors.New("external prune is only supported on libpod endpoints"))
+			return
+		}
+		engine := abi.ContainerEngine{Libpod: runtime}
+		reports, err := engine.ContainerPrune(r.Context(), entities.ContainerPruneOptions{
+			Filters:  url.Values(*filtersMap),
+			External: true,
+		})
+		if err != nil {
+			utils.InternalServerError(w, err)
+			return
+		}
+		utils.WriteResponse(w, http.StatusOK, reports)
 		return
 	}
 
