@@ -403,9 +403,41 @@ func processSecrets(query *BuildQuery, contextDirectory string, queryValues url.
 	return secrets, nil
 }
 
+// compressionFormatForBuild returns the layer compression algorithm to use for
+// a build request. The request value wins; otherwise a non-gzip
+// compression_format from containers.conf is used, matching the local build
+// CLI. A gzip or unset default selects no format so a plain build keeps
+// producing uncompressed layers.
+func compressionFormatForBuild(query *BuildQuery, conf *config.Config, explicitUncompressed bool) (*compression.Algorithm, error) {
+	if query.CompressionFormat != "" {
+		algo, err := compression.AlgorithmByName(query.CompressionFormat)
+		if err != nil {
+			return nil, utils.GetBadRequestError("compressionFormat", query.CompressionFormat, err)
+		}
+		return &algo, nil
+	}
+
+	if explicitUncompressed {
+		// The caller explicitly asked for uncompressed layers, so a configured
+		// format must not turn compression back on. See the local build CLI,
+		// which ignores containers.conf when --disable-compression is set.
+		return nil, nil
+	}
+
+	confFormat := conf.Engine.CompressionFormat
+	if confFormat == "" || confFormat == compression.Gzip.Name() {
+		return nil, nil
+	}
+	algo, err := compression.AlgorithmByName(confFormat)
+	if err != nil {
+		return nil, utils.GetInternalServerError(fmt.Errorf("parsing compression_format from containers.conf: %w", err))
+	}
+	return &algo, nil
+}
+
 // createBuildOptions creates a buildah BuildOptions struct from query parameters and build context.
 // WARNING: caller must call the cleanup function if not nil.
-func createBuildOptions(query *BuildQuery, buildCtx *BuildContext, queryValues url.Values, r *http.Request) (*buildahDefine.BuildOptions, cleanUpFunc, error) {
+func createBuildOptions(query *BuildQuery, conf *config.Config, buildCtx *BuildContext, queryValues url.Values, r *http.Request) (*buildahDefine.BuildOptions, cleanUpFunc, error) {
 	identityLabel, _ := utils.ParseOptionalBool(query.IdentityLabel, "identitylabel", queryValues)
 
 	// Process various query parameters
@@ -769,13 +801,32 @@ func createBuildOptions(query *BuildQuery, buildCtx *BuildContext, queryValues u
 		sbomScanOptions = append(sbomScanOptions, *sbomScanOption)
 	}
 
-	var compressionFormat *compression.Algorithm
-	if query.CompressionFormat != "" {
-		algo, err := compression.AlgorithmByName(query.CompressionFormat)
-		if err != nil {
-			return nil, cleanup, utils.GetBadRequestError("compressionFormat", query.CompressionFormat, err)
+	// Layer compression is resolved the same way the local build CLI does it,
+	// so a remote build compresses like a local one. A compression format is
+	// only selected when the request asks for one or containers.conf configures
+	// a non-gzip format, and selecting a format compresses the layers unless the
+	// caller already asked for compression. See cmd/podman/common/build.go.
+	_, compressionRequested := queryValues["compression"]
+	explicitUncompressed := compressionRequested && compressionIntent == archive.Uncompressed
+	if explicitUncompressed && query.CompressionFormat != "" {
+		return nil, cleanup, utils.GetGenericBadRequestError(errors.New("compression=0 and compressionFormat cannot be used together"))
+	}
+	compressionFormat, err := compressionFormatForBuild(query, conf, explicitUncompressed)
+	if err != nil {
+		return nil, cleanup, err
+	}
+	compressionLevel := query.CompressionLevel
+	if compressionLevel == nil {
+		compressionLevel = conf.Engine.CompressionLevel
+	}
+	forceCompressionFormat := query.ForceCompressionFormat
+	if compressionFormat != nil {
+		if compressionIntent == archive.Uncompressed {
+			compressionIntent = archive.Gzip
 		}
-		compressionFormat = &algo
+		if _, found := queryValues["forceCompressionFormat"]; !found {
+			forceCompressionFormat = true
+		}
 	}
 
 	// Create build options
@@ -817,9 +868,10 @@ func createBuildOptions(query *BuildQuery, buildCtx *BuildContext, queryValues u
 		},
 		CompatVolumes:                  compatVolumes,
 		CompressionFormat:              compressionFormat,
-		CompressionLevel:               query.CompressionLevel,
+		CompressionLevel:               compressionLevel,
 		CreatedAnnotation:              query.CreatedAnnotation,
 		Compression:                    compressionIntent,
+		ForceCompressionFormat:         forceCompressionFormat,
 		ConfigureNetwork:               parseNetworkConfigurationPolicy(query.ConfigureNetwork),
 		ContextDirectory:               buildCtx.ContextDirectory,
 		Devices:                        devices,
@@ -1164,7 +1216,7 @@ func buildImage(w http.ResponseWriter, r *http.Request, getBuildContextFunc getB
 	}
 
 	// Create build options
-	buildOptions, cleanup, err := createBuildOptions(query, buildContext, queryValues, r)
+	buildOptions, cleanup, err := createBuildOptions(query, conf, buildContext, queryValues, r)
 	if cleanup != nil {
 		defer cleanup()
 	}
