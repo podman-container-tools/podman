@@ -25,7 +25,12 @@ var (
 		Long:  restartDescription,
 		RunE:  restart,
 		Args: func(cmd *cobra.Command, args []string) error {
-			return validate.CheckAllLatestAndIDFile(cmd, args, false, "cidfile")
+			// --running alone is valid: restart all currently running containers.
+			// The shared validator does not know about --running, so allow an
+			// empty name/ID list when that flag is set while still enforcing
+			// the usual --all/--latest/--cidfile/--filter conflicts.
+			running, _ := cmd.Flags().GetBool("running")
+			return validate.CheckAllLatestAndIDFile(cmd, args, running && len(args) == 0, "cidfile")
 		},
 		ValidArgsFunction: common.AutocompleteContainers,
 		Example: `podman restart ctrID
