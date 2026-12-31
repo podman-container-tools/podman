@@ -1,3 +1,16 @@
+{{- if .HasCmp }}{{/* a number format with a Cmp method, such as strfmt.BigInt */}}
+{{- $cmp := .MinimumBound .Minimum .ExclusiveMinimum }}
+{
+  var bound {{ .UnderlyingType }}
+  if err := bound.UnmarshalJSON([]byte({{ if .MinimumConst }}{{ .MinimumConst }}{{ else }}{{ printf "%q" $cmp.Text }}{{ end }})); err != nil {
+    return err
+  }
+  data := {{ if .IsAliased }}{{ .UnderlyingType }}({{ end }}{{ if .IsNullable }}*{{ end }}{{ .ValueExpression }}{{ if .IsAliased }}){{ end }}
+  if err := validate.MinimumCmp({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ .CmpOperand "data" }}, {{ .CmpOperand "bound" }}, {{ $cmp.Exclusive }}); err != nil {
+    return err
+  }
+}
+{{- else }}
 {{- /* integer bounds render as integer literals; a bound that is not an integer, or does not fit the validator, falls back to the float64 validator */}}
 {{- $bound := integerBound .Minimum .UnderlyingType }}
 {{- if not (belowIntegerRange .Minimum .UnderlyingType) }}{{/* otherwise no value of the type is lower than the bound: nothing to check */}}
@@ -22,4 +35,5 @@ if err := validate.Minimum({{ .ErrPath }}, {{ printf "%q" .Location }}, float64(
 {{- end }}
   return err
 }
+{{- end }}
 {{- end }}

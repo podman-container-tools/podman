@@ -413,7 +413,7 @@ func (p parsedAssets) overridesOf(names []string) []reports.Override {
 
 	for _, name := range names {
 		declaring := p.declaring[p.declarations[name].address]
-		if len(declaring) < 2 { //nolint:mnd // one asset declaring a name overrides nothing
+		if len(declaring) < 2 { // one asset declaring a name overrides nothing
 			continue
 		}
 

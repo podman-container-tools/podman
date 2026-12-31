@@ -598,10 +598,23 @@ func stageDirectives(g *Grouper, at int, tk *TapeToken, out []*TapeToken) []*Tap
 		// emitted, and each is read below as it would be on its own.
 	}
 
-	if tk.Type() == token.DirectiveType {
+	switch tk.Type() {
+	case token.DirectiveType:
+		if d.opened {
+			// l-yaml-stream (section 9.2) allows a directive at the start of the stream or after a "...".
+			g.fail(yamlerrors.NewSyntax("a '...' line must end the document above a directive", tk.RawToken()))
+
+			return out
+		}
 		d.head = tk
 
 		return out
+	case token.DocumentHeaderType:
+		d.opened = true
+	case token.DocumentEndType:
+		d.opened = false
+	default:
+		// nothing to do
 	}
 
 	return g.pass(at, tk, out)

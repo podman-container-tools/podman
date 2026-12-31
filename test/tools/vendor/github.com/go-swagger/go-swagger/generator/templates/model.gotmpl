@@ -1,5 +1,6 @@
 {{ template "header" . }}
 {{- if .IncludeModel }}
+  {{- template "validationConstants" . }}
   {{- if .IsExported }}
 {{ template "docstring" (dict "Ctx" . "Lead" (printf "%s " .GoName)) }}
     {{- template "annotations" . }}
@@ -9,6 +10,7 @@
 
 {{ range .ExtraSchemas }}
   {{- if .IncludeModel }}
+    {{- template "validationConstants" . }}
     {{- if .IsExported }}
 {{ template "docstring" (dict "Ctx" . "Lead" (printf "%s " .GoName)) }}
       {{- template "annotations" . }}

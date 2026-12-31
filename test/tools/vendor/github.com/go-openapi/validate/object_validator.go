@@ -113,7 +113,7 @@ func (o *objectValidator) Validate(data any) *Result {
 
 		for _, pName := range patterns {
 			if v, ok := o.PatternProperties[pName]; ok {
-				r := newSchemaValidator(&v, o.Root, o.Path.child(key), o.KnownFormats, o.Options).Validate(value)
+				r := newSchemaValidatorAt(&v, o.Root, o.Path, pathToken{name: key}, o.KnownFormats, o.Options).Validate(value)
 				res.mergeForField(data.(map[string]any), key, r) //nolint:forcetypeassert // data is always map[string]any at this point
 			}
 		}
@@ -320,7 +320,7 @@ func (o *objectValidator) validateAdditionalProperties(val map[string]any, res *
 
 		// Cases: properties which are not regular properties and have not been matched by the PatternProperties validator
 		// AdditionalProperties as Schema
-		r := newSchemaValidator(o.AdditionalProperties.Schema, o.Root, o.Path.child(key), o.KnownFormats, o.Options).Validate(value)
+		r := newSchemaValidatorAt(o.AdditionalProperties.Schema, o.Root, o.Path, pathToken{name: key}, o.KnownFormats, o.Options).Validate(value)
 		res.mergeForField(val, key, r)
 	}
 	// Valid cases: additionalProperties: true or undefined
@@ -338,12 +338,11 @@ func (o *objectValidator) validatePropertiesSchema(val map[string]any, res *Resu
 
 	for _, pName := range sortedKeys(o.Properties) {
 		*pSchema = o.Properties[pName]
-		rName := o.Path.child(pName)
 
 		// Recursively validates each property against its schema
 		v, ok := val[pName]
 		if ok {
-			r := newSchemaValidator(pSchema, o.Root, rName, o.KnownFormats, o.Options).Validate(v)
+			r := newSchemaValidatorAt(pSchema, o.Root, o.Path, pathToken{name: pName}, o.KnownFormats, o.Options).Validate(v)
 			res.mergeForField(val, pName, r)
 
 			continue
@@ -409,7 +408,7 @@ func (o *objectValidator) validatePatternProperty(key string, value any, result 
 		*schema = o.PatternProperties[k]
 		patterns = append(patterns, k)
 		matched = true
-		validator := newSchemaValidator(schema, o.Root, o.Path.child(key), o.KnownFormats, o.Options)
+		validator := newSchemaValidatorAt(schema, o.Root, o.Path, pathToken{name: key}, o.KnownFormats, o.Options)
 
 		res := validator.Validate(value)
 		result.Merge(res)

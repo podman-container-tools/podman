@@ -52,6 +52,9 @@ type Source interface {
 // adds an import: see the package documentation for why. The blank lines the source wrote inside its
 // import block are ignored, so a path written in two groups is one import in the output.
 //
+// A comment on the line of an import, or just above it, is printed on the line of that import. Every
+// other comment inside an import block is removed. A block importing "C" keeps its comments.
+//
 // It returns [ErrInconsistentImports] when the imports left after pruning contradict each other —
 // one package under two names, or one name bound to two packages.
 //
@@ -101,14 +104,15 @@ func format(w io.Writer, src []byte, opts ...Option) (*ImportsReport, error) {
 		return nil, fmt.Errorf("cannot parse source: %w: %w", err, ErrFormat)
 	}
 
-	bindings, used := prune(fset, file, o)
+	comments := takeComments(file)
+	bindings, used := prune(fset, file, o, comments)
 
 	if o.simplifyAliases {
 		simplifyAliases(bindings)
 	}
 
-	mergeImports(file)
-	sortImports(fset.File(file.FileStart), file, o.groups)
+	mergeImports(file, comments)
+	sortImports(fset.File(file.FileStart), file, o.groups, comments)
 
 	report := newImportsReport(bindings, file, used)
 
@@ -116,17 +120,17 @@ func format(w io.Writer, src []byte, opts ...Option) (*ImportsReport, error) {
 		return report, fmt.Errorf("%w: %w", err, ErrFormat)
 	}
 
-	breaks := groupBreaks(fset, file, o.groups)
+	l := layout{breaks: groupBreaks(file, o.groups), comments: comments.lines(o.goFumpt)}
 
 	if extraRules != nil {
 		extraRules(fset, file)
 	}
 
 	if adjust != nil {
-		return report, printFragment(w, fset, file, src, breaks, adjust)
+		return report, printFragment(w, fset, file, src, l, adjust)
 	}
 
-	return report, printFile(w, fset, file, breaks)
+	return report, printFile(w, fset, file, l)
 }
 
 // printFile prints a whole file straight to w, one line at a time.
@@ -159,8 +163,8 @@ func parse(src []byte, resolved map[string]string) (*token.FileSet, *ast.File, a
 	return fset, file, adjust, nil
 }
 
-func printFile(w io.Writer, fset *token.FileSet, file *ast.File, breaks []string) error {
-	spaced := newSpacer(w, breaks)
+func printFile(w io.Writer, fset *token.FileSet, file *ast.File, l layout) error {
+	spaced := newSpacer(w, l)
 
 	if err := fprint(spaced, fset, file); err != nil {
 		return err
@@ -182,12 +186,12 @@ func printFragment(
 	fset *token.FileSet,
 	file *ast.File,
 	src []byte,
-	breaks []string,
+	l layout,
 	adjust adjustFunc,
 ) error {
 	var printed bytes.Buffer
 
-	spaced := newSpacer(&printed, breaks)
+	spaced := newSpacer(&printed, l)
 	if err := fprint(spaced, fset, file); err != nil {
 		return err
 	}

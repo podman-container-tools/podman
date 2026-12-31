@@ -9,9 +9,8 @@ import (
 
 // ExampleValidator validates example values defined in a spec.
 type exampleValidator struct {
-	SpecValidator  *SpecValidator
-	visitedSchemas map[string]struct{}
-	schemaOptions  *SchemaValidatorOptions
+	SpecValidator *SpecValidator
+	schemaOptions *SchemaValidatorOptions
 }
 
 // Validate validates the example values declared in the swagger spec
@@ -27,34 +26,9 @@ func (ex *exampleValidator) Validate() *Result {
 	if ex == nil || ex.SpecValidator == nil {
 		return errs
 	}
-	ex.resetVisited()
 	errs.Merge(ex.validateExampleValueValidAgainstSchema()) // error -
 
 	return errs
-}
-
-// resetVisited resets the internal state of visited schemas.
-func (ex *exampleValidator) resetVisited() {
-	if ex.visitedSchemas == nil {
-		ex.visitedSchemas = make(map[string]struct{})
-
-		return
-	}
-
-	// NOTE(go1.21): clear(ex.visitedSchemas)
-	for k := range ex.visitedSchemas {
-		delete(ex.visitedSchemas, k)
-	}
-}
-
-// beingVisited asserts a schema is being visited.
-func (ex *exampleValidator) beingVisited(path pathSegments) {
-	ex.visitedSchemas[path.pointer()] = struct{}{}
-}
-
-// isVisited tells if a path has already been visited.
-func (ex *exampleValidator) isVisited(path pathSegments) bool {
-	return isVisited(path, ex.visitedSchemas)
 }
 
 //nolint:gocognit // refactor in a forthcoming PR
@@ -76,9 +50,6 @@ func (ex *exampleValidator) validateExampleValueValidAgainstSchema() *Result {
 
 				// As of swagger 2.0, Examples are not supported in simple parameters
 				// However, it looks like it is supported by go-openapi
-
-				// reset explored schemas to get depth-first recursive-proof exploration
-				ex.resetVisited()
 
 				// Check simple parameters first
 				// default values provided must validate against their inline definition (no explicit schema)
@@ -136,8 +107,6 @@ func (ex *exampleValidator) validateExampleValueValidAgainstSchema() *Result {
 		}
 	}
 	if s.spec.Spec().Definitions != nil { // Safeguard
-		// reset explored schemas to get depth-first recursive-proof exploration
-		ex.resetVisited()
 		definitions := s.spec.Spec().Definitions
 		for _, nm := range sortedKeys(definitions) {
 			sch := definitions[nm]
@@ -147,7 +116,6 @@ func (ex *exampleValidator) validateExampleValueValidAgainstSchema() *Result {
 	return res
 }
 
-//nolint:dupl // maintainers: should refactor since default is almost a mirror of examples
 func (ex *exampleValidator) validateExampleInResponse(
 	resp *spec.Response, responseType, path, method string, responseCode int, operationID string,
 ) *Result {
@@ -162,9 +130,6 @@ func (ex *exampleValidator) validateExampleInResponse(
 	if response.Headers != nil { // Safeguard
 		for _, nm := range sortedKeys(response.Headers) {
 			h := response.Headers[nm]
-			// reset explored schemas to get depth-first recursive-proof exploration
-			ex.resetVisited()
-
 			if h.Example != nil {
 				red := newHeaderValidator(nm, &h, s.KnownFormats, ex.schemaOptions).Validate(h.Example) //#nosec
 				red.relocate(responseHeaderPath(path, method, responseCodeAsStr, nm).child(swaggerExample))
@@ -195,9 +160,6 @@ func (ex *exampleValidator) validateExampleInResponse(
 		}
 	}
 	if response.Schema != nil {
-		// reset explored schemas to get depth-first recursive-proof exploration
-		ex.resetVisited()
-
 		red := ex.validateExampleValueSchemaAgainstSchema(
 			responsePath(path, method, responseCodeAsStr).structuralChild(jsonSchema), "response", response.Schema)
 		if red.HasErrorsOrWarnings() {
@@ -227,18 +189,17 @@ func (ex *exampleValidator) validateExampleInResponse(
 	return res
 }
 
+// validateExampleValueSchemaAgainstSchema validates the examples declared by a schema and by its nested schemas.
+//
+// Nested schemas come first. They hold an unexpanded $ref wherever a definition refers to itself,
+// so the walk stops there without tracking the schemas it has visited.
 func (ex *exampleValidator) validateExampleValueSchemaAgainstSchema(path pathSegments, in string, schema *spec.Schema) *Result {
-	if schema == nil || ex.isVisited(path) {
-		// Avoids recursing if we are already done with that check
+	if schema == nil {
 		return nil
 	}
-	ex.beingVisited(path)
 	s := ex.SpecValidator
 	res := validatorPools.results.Borrow()
 
-	if schema.Example != nil {
-		res.MergeAsWarnings(s.validateValueAgainstSchema(schema, path.child(swaggerExample), schema.Example, ex.schemaOptions))
-	}
 	if schema.Items != nil {
 		if schema.Items.Schema != nil {
 			res.Merge(ex.validateExampleValueSchemaAgainstSchema(path.child(jsonItems), in, schema.Items.Schema))
@@ -272,6 +233,11 @@ func (ex *exampleValidator) validateExampleValueSchemaAgainstSchema(path pathSeg
 		for i, aoSch := range schema.AllOf {
 			res.Merge(ex.validateExampleValueSchemaAgainstSchema(path.child(jsonAllOf).item(i), in, &aoSch)) //#nosec
 		}
+	}
+	// Keep this last: validating the example expands the $ref found in schema in place.
+	// On a recursive schema, a walk entering what was just expanded would never end.
+	if schema.Example != nil {
+		res.MergeAsWarnings(s.validateValueAgainstSchema(schema, path.child(swaggerExample), schema.Example, ex.schemaOptions))
 	}
 	return res
 }

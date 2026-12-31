@@ -8,6 +8,9 @@ type loadingError string
 const (
 	// ErrLoader is an error raised by the file loader utility
 	ErrLoader loadingError = "loader error"
+
+	// ErrNoLoader is returned by a [LoaderChain] when no loader matches the path.
+	ErrNoLoader loadingError = "no loader matched"
 )
 
 func (e loadingError) Error() string {

@@ -15,7 +15,6 @@ import (
 	"github.com/go-openapi/analysis/internal/flatten/replace"
 	"github.com/go-openapi/analysis/internal/flatten/schutils"
 	"github.com/go-openapi/analysis/internal/flatten/sortref"
-	"github.com/go-openapi/jsonpointer"
 	"github.com/go-openapi/spec"
 )
 
@@ -138,7 +137,14 @@ func (c *context) isInsideOAIGen(pointer string) bool {
 //   - Expand: expand all $ref's in the document (inoperant if Minimal set to true)
 //   - Verbose: croaks about name conflicts detected
 //   - OnDiagnostic: receives a [Diagnostic] for each name conflict, removed definition or $ref to something else than a schema
-//   - RemoveUnused: removes unused parameters, responses and definitions after expansion/flattening
+//   - RemoveUnused: removes the parameters, responses and definitions that no operation uses
+//
+// NOTE: RemoveUnused keeps the subtypes of a base type in use: the definitions with an allOf that refers to a definition
+// with a discriminator.
+// When an operation uses only one subtype, its siblings are removed.
+//
+// Subtypes are not kept with Expand, which replaces the $ref to the base type by a copy.
+// [Flatten] does not import the subtypes declared in a remote document, unless a $ref leads to them.
 //
 // NOTE: expansion removes all $ref save circular $ref, which remain in place
 //
@@ -171,7 +177,7 @@ func Flatten(opts FlattenOpts) error {
 
 	// 3. Optionally remove shared parameters and responses already expanded (now unused).
 	//
-	// Operation parameters (i.e. under paths) remain.
+	// Operation parameters (i.e. under paths) remain, as well as the shared objects that a $ref still points into.
 	if opts.RemoveUnused {
 		removeUnusedShared(&opts)
 	}
@@ -194,7 +200,7 @@ func Flatten(opts FlattenOpts) error {
 		return err
 	}
 
-	// 7. Strip the spec from unused definitions
+	// 7. Strip the spec from unused definitions, and from the shared objects kept at step 3
 	if opts.RemoveUnused {
 		removeUnused(&opts)
 	}
@@ -249,13 +255,6 @@ func normalizeRef(opts *FlattenOpts) error {
 	return nil
 }
 
-func removeUnusedShared(opts *FlattenOpts) {
-	opts.Swagger().Parameters = nil
-	opts.Swagger().Responses = nil
-
-	opts.Spec.reload() // re-analyze
-}
-
 func importReferences(opts *FlattenOpts) error {
 	var (
 		imported bool
@@ -306,37 +305,6 @@ func nameInlinedSchemas(opts *FlattenOpts) error {
 	return nil
 }
 
-func removeUnused(opts *FlattenOpts) {
-	for removeUnusedSinglePass(opts) {
-		// continue until no unused definition remains
-	}
-}
-
-func removeUnusedSinglePass(opts *FlattenOpts) (hasRemoved bool) {
-	unused := make(map[string]string, len(opts.Swagger().Definitions)) // names by pointer
-	for name := range opts.Swagger().Definitions {
-		unused[path.Join(definitionsPath, jsonpointer.Escape(name))] = name
-	}
-
-	for _, ref := range opts.Spec.AllDefinitionReferences() {
-		delete(unused, normalize.UnescapePointer(ref))
-	}
-
-	for _, ref := range opts.Spec.references.unmappedRefs {
-		delete(unused, normalize.UnescapePointer(ref.String()))
-	}
-
-	for _, name := range unused {
-		hasRemoved = true
-		opts.flattenContext.removed = append(opts.flattenContext.removed, name)
-		delete(opts.Swagger().Definitions, name)
-	}
-
-	opts.Spec.reload() // re-analyze
-
-	return hasRemoved
-}
-
 func importKnownRef(entry sortref.RefRevIdx, newName string, opts *FlattenOpts) error {
 	// rewrite ref with already resolved external ref (useful for cyclical refs):
 	// rewrite external refs to local ones
@@ -366,6 +334,7 @@ func importNewRef(entry sortref.RefRevIdx, refStr string, opts *FlattenOpts) err
 		references: referenceAnalysis{},
 		patterns:   patternAnalysis{},
 		enums:      enumAnalysis{},
+		formats:    formatAnalysis{},
 	}
 	partialAnalyzer.reset()
 	partialAnalyzer.analyzeSchema("", sch, "/")

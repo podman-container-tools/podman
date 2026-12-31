@@ -183,7 +183,7 @@ func ServeError(rw http.ResponseWriter, r *http.Request, err error) {
 
 	case errors.As(err, &errError):
 		value := reflect.ValueOf(errError)
-		if value.Kind() == reflect.Ptr && value.IsNil() {
+		if value.Kind() == reflect.Pointer && value.IsNil() {
 			rw.WriteHeader(http.StatusInternalServerError)
 			_, _ = rw.Write(errorAsJSON(New(http.StatusInternalServerError, "Unknown error")))
 

@@ -9,10 +9,11 @@ import (
 	"log"
 	"strings"
 
-	"github.com/go-openapi/strfmt"
 	"github.com/go-openapi/validate"
 
+	"github.com/go-swagger/go-swagger/cmd/swagger/internal/linked"
 	"github.com/go-swagger/go-swagger/cmd/swagger/internal/yamlflags"
+	"github.com/go-swagger/go-swagger/generator"
 )
 
 const (
@@ -27,6 +28,7 @@ const (
 // against the swagger specification.
 type ValidateSpec struct {
 	yamlflags.Flags
+	validatePlugin
 
 	// SchemaURL string `long:"schema" description:"The schema url to use" default:"http://swagger.io/v2/schema.json"`
 	SkipWarnings bool `description:"when present will not show up warnings upon validation"                    long:"skip-warnings"`
@@ -53,10 +55,15 @@ func (c *ValidateSpec) Execute(args []string) error {
 		return err
 	}
 
+	formats, err := generator.RegistryWithPlugin(c.pluginPath(), linked.Formats()...)
+	if err != nil {
+		return err
+	}
+
 	// Attempts to report about all errors
 	validate.SetContinueOnErrors(!c.StopOnError)
 
-	v := validate.NewSpecValidator(specDoc.Schema(), strfmt.Default, validate.WithPathLoader(c.DocLoader()))
+	v := validate.NewSpecValidator(specDoc.Schema(), formats, validate.WithPathLoader(c.DocLoader()))
 	result, _ := v.Validate(specDoc) // returns fully detailed result with errors and warnings
 
 	if result.IsValid() {

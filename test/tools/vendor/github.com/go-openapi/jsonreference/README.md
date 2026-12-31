@@ -16,12 +16,17 @@ An implementation of JSON Reference for golang.
 
 ## Announcements
 
-* **2026-07-07** : landing v1.0.0
-  * stable API pledge
+* **2026-12-28** : landing v1.0.5
 
 ## Status
 
-API is stable.
+API is stable and feature-complete.
+
+The project continues to receive regular updates, bug fixes and hygiene maintenance (CI, linting, etc).
+
+See the activity of all go-openapi projects at a glance [here][dashboard-url].
+
+Monitor all security fixes and releases at a glance [there][security-url].
 
 ## Import this library in your project
 
@@ -119,3 +124,5 @@ Maintainers can cut a new release by either:
 [contributing-doc-site]: https://go-openapi.github.io/doc-site/contributing/contributing/index.html
 [maintainers-doc-site]: https://go-openapi.github.io/doc-site/maintainers/index.html
 [style-doc-site]: https://go-openapi.github.io/doc-site/contributing/style/index.html
+[dashboard-url]: https://go-openapi.github.io/doc-site/dashboard
+[security-url]: https://go-openapi.github.io/doc-site/security

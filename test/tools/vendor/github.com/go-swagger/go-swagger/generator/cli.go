@@ -20,6 +20,20 @@ func (g GenOperation) CmdName() string {
 	return "Operation" + mangler.GoName(g.Package+" "+g.Name+" Cmd")
 }
 
+// FlagPrefix returns the prefix of the flag that sets a parameter of this operation.
+//
+// It is the location of the parameter when another parameter has the same name, e.g. "path" and "query" for the flags
+// --path.id and --query.id. Otherwise it is empty: the flag is named after the parameter only.
+func (g GenOperation) FlagPrefix(param GenParameter) string {
+	for _, other := range g.Params {
+		if other.Name == param.Name && other.Location != param.Location {
+			return param.Location
+		}
+	}
+
+	return ""
+}
+
 // CmdGroupName builds a group name within a command.
 func (g GenOperationGroup) CmdGroupName() string {
 	mangler := g.GenOpts.LanguageOpts.Mangler

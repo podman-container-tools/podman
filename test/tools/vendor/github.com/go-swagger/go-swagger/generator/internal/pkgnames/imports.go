@@ -5,7 +5,9 @@ package pkgnames
 
 import (
 	"fmt"
+	"maps"
 	"path"
+	"slices"
 )
 
 // ImportAlias returns the last element of an import path, as the default alias of that package.
@@ -14,44 +16,25 @@ func ImportAlias(pkg string) string {
 	return k
 }
 
-// EnsureDedupedImports ensures that extra imports are not already in default imports.
+// EnsureDedupedImports removes from extraImports the imports that defaultImports holds under the same name.
 //
-// Besides it also check that:
+// It returns an error if a name refers to one package in defaultImports and to another in extraImports.
 //
-//   - the same package is not imported twice with a different alias
-//   - the same alias found in default imports point to the same package
-//
-// It prunes redundant keys from extraImports, or errors if checks don't pass.
+// A package may be imported under several names: x-go-type lets a spec name the import of each type.
 func EnsureDedupedImports(defaultImports, extraImports map[string]string) error {
-	pkgIndex := make(map[string]string, len(extraImports))
-	for alias, pkg := range defaultImports {
-		pkgIndex[pkg] = alias
-	}
-
-	for alias, pkg := range extraImports {
-		seenAlias, foundAlias := defaultImports[alias]
-		seenPackage, alreadyImported := pkgIndex[pkg]
-
-		if !foundAlias && !alreadyImported {
+	for _, alias := range slices.Sorted(maps.Keys(extraImports)) {
+		pkg := extraImports[alias]
+		defaultPkg, isDefault := defaultImports[alias]
+		if !isDefault {
 			continue
 		}
 
-		if foundAlias && alias != seenAlias {
+		if pkg != defaultPkg {
 			return fmt.Errorf(
-				"dev error: the same package %q imported with different aliases: %q and %q",
-				pkg, alias, seenAlias,
+				"import name %q refers to 2 packages: generated code imports %q, and the spec imports %q. Set another import alias in x-go-type",
+				alias, defaultPkg, pkg,
 			)
 		}
-
-		if alreadyImported && pkg != seenPackage {
-			return fmt.Errorf(
-				"dev error: package aliased as %q points to different packages: %q and %q",
-				alias, pkg, seenPackage,
-			)
-		}
-
-		// true duplicate, consistent with defaultImports: may be safely pruned
-		pkgIndex[pkg] = alias
 
 		delete(extraImports, alias)
 	}

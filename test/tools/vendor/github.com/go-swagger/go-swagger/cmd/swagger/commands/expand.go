@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log"
 	"os"
 
 	flags "github.com/jessevdk/go-flags"
@@ -69,7 +68,6 @@ func writeToFile(swspec *spec.Swagger, pretty bool, format string, output string
 		err error
 	)
 	asJSON := format == "json"
-	log.Println("format = ", format)
 
 	switch {
 	case pretty && asJSON:

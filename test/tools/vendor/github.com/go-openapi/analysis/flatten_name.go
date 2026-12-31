@@ -55,7 +55,7 @@ func (isn *InlineSchemaNamer) Name(key string, schema *spec.Schema, aschema *Ana
 		}
 
 		// NOTE: this extension is currently not used by go-swagger (provided for information only)
-		sch.AddExtension("x-go-gen-location", GenLocation(parts))
+		sch.AddExtension(genLocationExtension, GenLocation(parts))
 
 		isn.flattenContext.moveConflicts(key, path.Join(definitionsPath, newName))
 		if isOAIGen {

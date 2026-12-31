@@ -1,3 +1,121 @@
+{{ define "enumConstants" }}{{/* the constants of one enum: . is a GenEnum */}}
+  {{- with .DeclaredType }}
+
+{{ lineComment $.ConstType " is the type of the values of the " $.Holder "." }}
+type {{ $.ConstType }} {{ . }}
+  {{- end }}
+  {{- if .Consts }}
+const (
+    {{- range .Consts }}
+
+  // {{ .Name }} captures enum value {{ .Literal }}.
+      {{- with .Description }}
+  //
+{{ lineComment . }}
+      {{- end }}
+  {{ .Name }} {{ $.ConstType }} = {{ .Literal }}
+    {{- end }}
+)
+  {{- end }}
+{{- end }}
+{{ define "enumValuesFunc" }}{{/* the function that returns the values of an enum of a parameter or header: .Enum is a GenEnum, .Clone tells that the slice variable of the enum is declared */}}
+  {{- with .Enum }}
+    {{- if .ValuesFunc }}
+
+{{ lineComment .ValuesFunc " returns the allowed values of the " .Holder "." }}
+      {{- if $.Clone }}
+//
+// The returned slice is a shallow copy.
+func {{ .ValuesFunc }}() []{{ .ConstType }} {
+  return slices.Clone({{ .SliceVar }})
+}
+      {{- else }}
+func {{ .ValuesFunc }}() []{{ .ConstType }} {
+  return []{{ .ConstType }}{
+        {{- range .Elements }}
+    {{ . }},
+        {{- end }}
+  }
+}
+      {{- end }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+{{ define "valueString" }}{{/* the string of a primitive value for the wire: .T is a GenParameter, GenHeader or GenItems, .Value the Go expression of the value, .Pointer tells that .Value is a pointer */}}
+  {{- $t := .T }}
+  {{- $value := .Value }}
+  {{- if and .Pointer (or $t.Formatter (not $t.IsCustomFormatter) $t.IsEnumType) }}
+    {{- $value = print "*" $value }}
+  {{- end }}
+  {{- $value = $t.Untyped $value }}
+  {{- if $t.Formatter }}{{ $t.Formatter }}({{ $value }}){{ else }}{{ $value }}{{ if $t.IsCustomFormatter }}.String(){{ end }}{{ end }}
+{{- end }}
+{{ define "enumDeclarations" }}{{/* the constants, values and validator of one enum: . is a GenEnum */}}
+  {{- template "enumConstants" . }}
+
+  {{- if .Elements }}
+
+var {{ .SliceVar }} = []{{ template "dereffedSchemaType" .ValueSchema }}{
+    {{- range .Elements }}
+  {{ . }},
+    {{- end }}
+}
+  {{- else }}
+
+var {{ .SliceVar }} []{{ template "dereffedSchemaType" .ValueSchema }}
+
+func init() {
+  if err := json.Unmarshal([]byte(`{{ escapeBackticks (json .Values) }}`), &{{ .SliceVar }}); err != nil {
+    panic(fmt.Errorf("enum values of %s do not match the schema: %w", {{ printf "%q" .Holder }}, err))
+  }
+}
+  {{- end }}
+
+  {{- if not .Receiver }}
+
+{{ lineComment .ValidateFunc " returns an error when value is not one of the values of the enum of " .Holder "." }}
+//
+// It stands for a Validate method, which an interface type cannot have.
+func {{ .ValidateFunc }}{{ else }}
+
+func ({{ .Receiver }}) {{ .ValidateFunc }}{{ end }}(path, location string, value {{ if .ValuePointer }}*{{ end }}{{ template "dereffedSchemaType" .ValueSchema }}) error {
+  {{- if .Cases }}
+  switch {{ .SwitchExpr }} {
+  case {{ range $i, $c := .Cases }}{{ if $i }}, {{ end }}{{ $c }}{{ end }}:
+    return nil
+  default:
+    return errors.EnumFailT(path, location, value, {{ .SliceVar }})
+  }
+  {{- else if .ValueSchema.IsInterface }}
+  // a JSON consumer may decode numbers as json.Number, and the values hold float64: compare the decoded JSON
+  var decoded any
+  if err := jsonutils.FromDynamicJSON(value, &decoded); err != nil {
+    return errors.EnumFailT(path, location, value, {{ .SliceVar }})
+  }
+  if err := validate.EnumCase(path, location, decoded, {{ .SliceVar }}, {{ if .IsCI }}false{{ else }}true{{ end }}); err != nil {
+    return err
+  }
+  return nil
+  {{- else if .CmpFunc }}
+  if err := validate.EnumFunc(path, location, value, {{ .SliceVar }}, {{ .CmpFunc }}); err != nil {
+    return err
+  }
+  return nil
+  {{- else }}
+  if err := validate.EnumCase(path, location, value, {{ .SliceVar }}, {{ if .IsCI }}false{{ else }}true{{ end }}); err != nil {
+    return err
+  }
+  return nil
+  {{- end }}
+}
+
+// {{ .ValuesFunc }} returns the allowed values{{ if .IsNamedType }} for [{{ .ConstType }}]{{ end }}.
+//
+// The returned slice is a shallow copy.
+func {{ .ValuesFunc }}() []{{ template "dereffedSchemaType" .ValueSchema }} {
+  return slices.Clone({{ .SliceVar }})
+}
+{{ end }}
 {{ define "primitivefieldcontextvalidator" }}
   {{- if .ReadOnly }}
     if err := validate.ReadOnly(ctx, {{ .ErrPath }}, {{ printf "%q" .Location }}, {{.ValueExpression }}); err != nil{
@@ -49,7 +167,7 @@
   {{ end }}
   {{ if .Enum }}
   // value enum
-  if err := {{.ReceiverName }}.validate{{ .GoName }}{{ .Suffix }}Enum({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ if .IsNullable }}*{{ end }}{{.ValueExpression }}); err != nil {
+  if err := {{.ReceiverName }}.{{ if .GenEnum }}{{ .GenEnum.ValidateFunc }}{{ else }}validate{{ .GoName }}{{ .Suffix }}Enum{{ end }}({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ if .IsNullable }}*{{ end }}{{.ValueExpression }}); err != nil {
     return err
   }
   {{- end }}
@@ -116,18 +234,33 @@
     }
   {{ end }}
   {{ if .UniqueItems }}
-    if err := validate.UniqueItems({{ .ErrPath }}, {{ printf "%q" .Location }}, {{.ValueExpression }}); err != nil {
+    {{- $unique := "UniqueItems" }}
+    {{- if and .ElemType .ElemType.IsScalar }}
+      {{- $unique = "UniqueScalarItems" }}
+      {{- if .ElemType.IsNullable }}
+        {{- $unique = "UniqueScalarPointerItems" }}
+      {{- end }}
+    {{- end }}
+    {{- $cmp := "" }}
+    {{- if and (eq $unique "UniqueItems") .ElemType .ElemType.CmpFunc }}
+      {{- $cmp = .ElemType.CmpFunc }}
+      {{- $unique = "UniqueItemsFunc" }}
+      {{- if .ElemType.IsNullable }}
+        {{- $unique = "UniquePointerItemsFunc" }}
+      {{- end }}
+    {{- end }}
+    if err := validate.{{ $unique }}({{ .ErrPath }}, {{ printf "%q" .Location }}, {{.ValueExpression }}{{ if $cmp }}, {{ $cmp }}{{ end }}); err != nil {
       return err
     }
   {{ end }}
   {{ if .Enum }}
     // for slice
-    if err := {{.ReceiverName }}.validate{{ .GoName }}Enum({{ .ErrPath }}, {{ printf "%q" .Location }}, {{.ValueExpression }}); err != nil {
+    if err := {{.ReceiverName }}.{{ if .GenEnum }}{{ .GenEnum.ValidateFunc }}{{ else }}validate{{ .GoName }}Enum{{ end }}({{ .ErrPath }}, {{ printf "%q" .Location }}, {{.ValueExpression }}); err != nil {
       return err
     }
   {{ end }}
   {{ if .Items }}
-    {{- if and (or .Items.Required .Items.HasValidations .Items.IsBaseType .Items.IsAliased) (not .Items.IsInterface) (not .Items.IsStream) (not .Items.SkipExternalValidation) }}
+    {{- if and (or .Items.Required .Items.HasValidations .Items.IsBaseType .Items.IsAliased) (or (not .Items.IsInterface) .Items.Enum .Items.UntypedEnumValidator) (not .Items.IsStream) (not .Items.SkipExternalValidation) }}
       for {{.IndexVar }} := 0; {{.IndexVar }} < len({{.ValueExpression }}); {{.IndexVar }}++ {
       {{- with .Items }}
         {{- if and .IsNullable (not .Required) (not .IsMapNullOverride) }}
@@ -181,7 +314,7 @@
 {{ define "mapcontextvalidator" }}
   {{- if and .Required }}
     {{- if or .IsNullable .IsInterface }}
-    if {{ .ReceiverName }}.{{ .GoName }} == nil {
+    if {{ .ValueExpression }} == nil {
       return errors.Required({{ .ErrPath }}, {{ printf "%q" .Location }}, nil)
     }
     {{- else }}
@@ -241,7 +374,7 @@
           {{ template "mapcontextvalidator" . }}
         {{- else if and .IsMap .IsInterface }}
           {{ if .Enum }}
-      if err := {{ .ReceiverName }}.validate{{ .GoName }}ValueEnum({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ $validatedValues }}[{{ $keyVar }}]); err != nil {
+      if err := {{ .ReceiverName }}.{{ if .GenEnum }}{{ .GenEnum.ValidateFunc }}{{ else }}validate{{ .GoName }}ValueEnum{{ end }}({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ $validatedValues }}[{{ $keyVar }}]); err != nil {
         return err
       }
           {{- end }}
@@ -305,7 +438,7 @@
 {{ define "mapvalidator" }}{{/* validates additionalProperties */}}
   {{- if and .Required }}
     {{- if or .IsNullable .IsInterface }}
-    if {{ .ReceiverName }}.{{ .GoName }} == nil {
+    if {{ .ValueExpression }} == nil {
       return errors.Required({{ .ErrPath }}, {{ printf "%q" .Location }}, nil)
     }
     {{- else }}
@@ -338,7 +471,11 @@
       }
           {{- end }}
         {{- end }}
-        {{- if and  .IsPrimitive (not .SkipExternalValidation ) }}
+        {{- if and .IsInterface .UntypedEnumValidator }}{{/* a $ref to a definition with an enum without a type */}}
+      if err := {{ .UntypedEnumValidator }}({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ $validatedValues }}[{{ $keyVar }}]); err != nil {
+        return err
+      }
+        {{- else if and  .IsPrimitive (not .SkipExternalValidation ) }}
           {{- if .IsAliased }}
             {{- if not .IsAnonymous }}
       if val, ok := {{ $validatedValues }}[{{ $keyVar }}]; ok {
@@ -364,11 +501,11 @@
             {{- else }}{{/* validation of anonymous objects */}}
               {{ range .AllOf }}
                 {{ range .Properties }}
-                  {{ template "propertyvalidator" . }}
+                  {{ template "inlinepropertyvalidator" . }}
                 {{ end }}
               {{- end }}
               {{ range .Properties }}
-                {{ template "propertyvalidator" . }}
+                {{ template "inlinepropertyvalidator" . }}
               {{ end }}
             {{- end }}
             {{ if and .IsTuple .AdditionalItems }}
@@ -393,13 +530,13 @@
           {{ template "minmaxProperties" .}}
           {{ template "mapvalidator" . }}
           {{ if .Enum }}
-      if err := {{ .ReceiverName }}.validate{{ .GoName }}ValueEnum({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ $validatedValues }}[{{ $keyVar }}]); err != nil {
+      if err := {{ .ReceiverName }}.{{ if .GenEnum }}{{ .GenEnum.ValidateFunc }}{{ else }}validate{{ .GoName }}ValueEnum{{ end }}({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ $validatedValues }}[{{ $keyVar }}]); err != nil {
         return err
       }
           {{- end }}
         {{- else if and .IsMap .IsInterface }}
           {{ if .Enum }}
-      if err := {{ .ReceiverName }}.validate{{ .GoName }}ValueEnum({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ $validatedValues }}[{{ $keyVar }}]); err != nil {
+      if err := {{ .ReceiverName }}.{{ if .GenEnum }}{{ .GenEnum.ValidateFunc }}{{ else }}validate{{ .GoName }}ValueEnum{{ end }}({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ $validatedValues }}[{{ $keyVar }}]); err != nil {
         return err
       }
           {{- end }}
@@ -428,11 +565,11 @@
           {{- else }}
             {{ range .AllOf }}
               {{ range .Properties }}
-                {{ template "propertyvalidator" . }}
+                {{ template "inlinepropertyvalidator" . }}
               {{ end }}
             {{- end }}
             {{ range .Properties }}
-              {{ template "propertyvalidator" . }}
+              {{ template "inlinepropertyvalidator" . }}
             {{- end }}
           {{- end }}
           {{ if and .IsTuple .AdditionalItems }}
@@ -445,7 +582,7 @@
     {{ end }}
     {{ if .Enum }}
     // from map
-    if err := {{ .ReceiverName }}.validate{{ .GoName }}Enum({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ .ValueExpression }}); err != nil {
+    if err := {{ .ReceiverName }}.{{ if .GenEnum }}{{ .GenEnum.ValidateFunc }}{{ else }}validate{{ .GoName }}Enum{{ end }}({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ .ValueExpression }}); err != nil {
       return err
     }
     {{ end }}
@@ -475,7 +612,7 @@
     {{- end }}
   {{- else if .Enum }}
     // from map without additionalProperties
-    if err := {{ .ReceiverName }}.validate{{ .GoName }}Enum({{ if .Path }}{{ .Path }}{{ else }}""{{ end }}, {{ printf "%q" .Location }}, {{ .ValueExpression }}); err != nil {
+    if err := {{ .ReceiverName }}.{{ if .GenEnum }}{{ .GenEnum.ValidateFunc }}{{ else }}validate{{ .GoName }}Enum{{ end }}({{ if .Path }}{{ .Path }}{{ else }}""{{ end }}, {{ printf "%q" .Location }}, {{ .ValueExpression }}); err != nil {
       return err
     }
   {{- end }}
@@ -608,6 +745,10 @@
         return nil
       }
       {{- end }}
+    {{ else if and .Required .IsInterface (ne .ValueExpression .ReceiverName) }}{{/* e.g. a $ref to an external interface */}}
+      if {{ .ValueExpression }} == nil {
+        return errors.Required({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ .ValueExpression }})
+      }
     {{ end }}
     {{- if and (or .IsAliased (ne .ValueExpression .ReceiverName)) (not .SkipExternalValidation) }}{{/* prevents generated code to call itself: case of aliased types */}}
       {{- if or (and (or .IsNullable) (not .IsMapNullOverride)) .IsMap .IsArray }}
@@ -633,11 +774,11 @@
     {{ template "minmaxProperties" .}}
     {{ range .AllOf }}
       {{ range .Properties }}
-        {{ template "propertyvalidator" . }}
+        {{ template "inlinepropertyvalidator" . }}
       {{ end }}
     {{ end }}
     {{ range .Properties }}
-      {{ template "propertyvalidator" . }}
+      {{ template "inlinepropertyvalidator" . }}
     {{ end }}
   {{- end }}
   {{- if and .IsTuple .AdditionalItems }}
@@ -677,8 +818,34 @@
 
 {{end}}
 
+{{ define "inlinepropertyvalidator" }}{{/* validates a property of an anonymous struct, in the validator of the type that holds it: the enum of an optional property applies only when it is set */}}
+  {{- if and .Enum .GenEnum (not .Required) }}
+    {{- if .IsInterface }}
+  if {{ .ValueExpression }} != nil {
+    {{- else }}
+  if !typeutils.IsZero({{ .ValueExpression }}) {
+    {{- end }}
+    {{ template "propertyvalidator" . }}
+  }
+  {{- else }}
+    {{ template "propertyvalidator" . }}
+  {{- end }}
+{{ end }}
 {{define "propertyvalidator" }}
-  {{- if .IsPrimitive }}
+  {{- if and .IsInterface .Required (or (and .Enum .GenEnum) .UntypedEnumValidator) }}
+  if {{ .ValueExpression }} == nil {
+    return errors.Required({{ .ErrPath }}, {{ printf "%q" .Location }}, nil)
+  }
+  {{- end }}
+  {{- if and .IsInterface .Enum .GenEnum }}{{/* an enum without a type: compare the values only */}}
+  if err := {{ .ReceiverName }}.{{ .GenEnum.ValidateFunc }}({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ .ValueExpression }}); err != nil {
+    return err
+  }
+  {{- else if and .IsInterface .UntypedEnumValidator }}{{/* a $ref to a definition with an enum without a type */}}
+  if err := {{ .UntypedEnumValidator }}({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ .ValueExpression }}); err != nil {
+    return err
+  }
+  {{- else if .IsPrimitive }}
     {{- if .IsAliased }}
       {{- if and .Required (not .IsAnonymous) }}
   if err := validate.Required{{ if and (eq .GoType "string") (not .IsNullable) }}String{{ end }}({{ .ErrPath }}, {{ printf "%q" .Location }}, {{.ValueExpression }}); err != nil {
@@ -716,7 +883,7 @@
       {{- end }}
     {{- end }}
     {{ template "objectvalidator" . }}
-  {{- else if and .IsExternal .Required }}
+  {{- else if and (or .IsExternal .IsStream) .Required }}{{/* IsExternal is not set by a $ref to an external stream */}}
     {{- if or .IsNullable .IsInterface }}
       if {{ .ValueExpression }} == nil {
         return errors.Required({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ .ValueExpression }})
@@ -768,17 +935,17 @@
 {{ end }}
 
 {{define "schemacontextvalidator" }}
-// ContextValidate validate this {{ humanize .Name }} based on the context it is used
+// ContextValidate this {{ humanize .Name }} based on the context (e.g. read-only).
 func ({{.ReceiverName }} {{ if or .IsTuple .IsComplexObject .IsAdditionalProperties }}*{{ end }}{{ if .Discriminates }}{{ camelize .Name }}{{ else if .IsExported }}{{ .GoName }}{{ else }}{{ .Name }}{{ end }}) ContextValidate(ctx context.Context, formats strfmt.Registry) error {
   var res []error
   {{ range .AllOf }}
     {{- if not .Properties }}
       // validation for a type composition with {{ .GoType }}
     {{- end }}
-    {{- if and (or .IsInterface .IsAnonymous .IsBaseType) (or .HasContextValidations) }}
+    {{- if and (or .IsInterface .IsAnonymous .IsBaseType .IsFlatMember) (or .HasContextValidations) }}
       {{ template "fieldcontextvalidator" . }}
       {{ range .Properties }}
-        {{ if and (ne $.DiscriminatorField .Name) (or .HasContextValidations) }}
+        {{ if and (not ($.IsDiscriminator .OriginalName)) (or .HasContextValidations) }}
           if err := {{.ReceiverName }}.contextValidate{{ .GoName }}(ctx, formats); err != nil {
             res = append(res, err)
           }
@@ -841,94 +1008,12 @@ func ({{.ReceiverName }} *{{ if $.Discriminates }}{{ camelize $.Name }}{{ else i
 {{end}} {{/*schemacontextvalidator*/}}
 
 {{define "schemavalidator" }}
-  {{ if .Enum }}
-    {{ if and (eq .SwaggerType "string") (or (not .IsCustomFormatter) (stringContains .Zero "(\"")) }}
-      {{ $gotype := .GoType }}
-const (
-      {{ range .Enum }}
-      {{- if ne . nil }}
-      {{- $variant := print $gotype (pascalize (cleanupEnumVariant .)) }}
-  // {{ $variant }} captures enum value {{ printf "%q" . }}
-	{{ $variant }} {{ $gotype }} = {{ printf "%q" . }}
-      {{- end }}
-      {{ end }}
-)
-    {{ end }}
-
-// for schema
-var {{ camelize .Name }}Enum []any
-func init() {
-  var res []{{ template "dereffedSchemaType" . }}
-  if err := json.Unmarshal([]byte(`{{ escapeBackticks (json .Enum) }}`), &res); err != nil {
-    panic(err)
-  }
-  for _, v := range res {
-    {{ camelize .Name }}Enum = append({{ camelize .Name }}Enum, v)
-  }
-}
-
-func ({{ .ReceiverName }} {{ if not .IsPrimitive }}*{{ end }}{{ if .IsExported }}{{ .GoName }}{{ else }}{{ .Name }}{{ end }}) validate{{ .GoName }}Enum(path, location string, value {{ if or .IsTuple .IsComplexObject .IsAdditionalProperties }}*{{ end }}{{ template "dereffedSchemaType" . }}) error {
-  if err := validate.EnumCase(path, location, value, {{ camelize .Name }}Enum, {{ if .IsEnumCI }}false{{ else }}true{{ end }}); err != nil {
-    return err
-  }
-  return nil
-}
-  {{ end }}
-  {{ if .ItemsEnum }}
-    {{ if (eq .ItemsEnumSchema.SwaggerType "string") }}
-      {{ $gotype := .ItemsEnumSchema.GoType }}
-      {{ $modelname := .GoName }}
-const (
-      {{ range .ItemsEnum }}
-      {{- $variant := print $modelname "Items" (pascalize (cleanupEnumVariant .)) }}
-  // {{ $variant }} captures enum value {{ printf "%q" . }}
-	{{ $variant }} {{ $gotype }} = {{ printf "%q" . }}
-      {{ end }}
-)
-    {{ end }}
-var {{ camelize .Name }}ItemsEnum []any
-
-func init() {
-  var res []{{ template "dereffedSchemaType" .ItemsEnumSchema }}
-  if err := json.Unmarshal([]byte(`{{ escapeBackticks (json .ItemsEnum) }}`), &res); err != nil {
-    panic(err)
-  }
-  for _, v := range res {
-    {{ camelize .Name }}ItemsEnum = append({{ camelize .Name }}ItemsEnum, v)
-  }
-}
-
-func ({{ .ReceiverName }} *{{ if $.IsExported }}{{ $.GoName }}{{ else }}{{  $.Name }}{{ end }}) validate{{ .GoName }}ItemsEnum(path, location string, value {{ if or .IsTuple .IsComplexObject .IsAdditionalProperties }}*{{ end }}{{ template "dereffedSchemaType" .ItemsEnumSchema }}) error {
-  if err := validate.EnumCase(path, location, value, {{ camelize .Name }}ItemsEnum, {{ if .IsEnumCI }}false{{ else }}true{{ end }}); err != nil {
-    return err
-  }
-  return nil
-}
-  {{ end }}
+  {{ with .GenEnum }}{{ template "enumDeclarations" . }}{{ end }}
+  {{ with .ItemsGenEnum }}{{ template "enumDeclarations" . }}{{ end }}
   {{ with .AdditionalProperties }}
-    {{ if .Enum }}
-// for additional props
-var {{ camelize .Name }}ValueEnum []any
-
-func init() {
-  var res []{{ template "dereffedSchemaType" . }}
-  if err := json.Unmarshal([]byte(`{{ escapeBackticks (json .Enum) }}`), &res); err != nil {
-    panic(err)
-  }
-  for _, v := range res {
-    {{ camelize .Name }}ValueEnum = append({{ camelize .Name }}ValueEnum, v)
-  }
-}
-
-func ({{ .ReceiverName }} *{{ if .IsExported }}{{ .GoName }}{{ else }}{{ .Name }}{{ end }}) validate{{ .GoName }}ValueEnum(path, location string, value {{ if or .IsTuple .IsComplexObject .IsAdditionalProperties }}*{{ end }}{{ template "dereffedSchemaType" . }}) error {
-  if err := validate.EnumCase(path, location, value, {{ camelize .Name }}ValueEnum, {{ if .IsEnumCI }}false{{ else }}true{{ end }}); err != nil {
-    return err
-  }
-  return nil
-}
-    {{- end }}
+    {{ with .GenEnum }}{{ template "enumDeclarations" . }}{{ end }}
   {{ end }}
-// Validate validates this {{ humanize .Name }}
+// Validate this {{ humanize .Name }}.
 func ({{.ReceiverName }} {{ if or .IsTuple .IsComplexObject .IsAdditionalProperties }}*{{ end }}{{ if .Discriminates }}{{ camelize .Name }}{{ else if .IsExported }}{{ .GoName }}{{ else }}{{ .Name }}{{ end }}) Validate(formats strfmt.Registry) error {
   var res []error
   {{ template "minmaxProperties" .}}
@@ -936,11 +1021,11 @@ func ({{.ReceiverName }} {{ if or .IsTuple .IsComplexObject .IsAdditionalPropert
     {{- if not .Properties }}
       // validation for a type composition with {{ .GoType }}
     {{- end }}
-    {{- if and (or .IsInterface .IsAnonymous .IsBaseType) (or .Required .HasValidations) }}
+    {{- if and (or .IsInterface .IsAnonymous .IsBaseType .IsFlatMember) (or .Required .HasValidations) }}
       {{ template "fieldvalidator" . }}
 
       {{ range .Properties }}
-        {{ if and (ne $.DiscriminatorField .Name) (or .Required .HasValidations) }}
+        {{ if and (not ($.IsDiscriminator .OriginalName)) (or .Required .HasValidations) }}
           if err := {{.ReceiverName }}.validate{{ .GoName }}(formats); err != nil {
             res = append(res, err)
           }
@@ -954,6 +1039,12 @@ func ({{.ReceiverName }} {{ if or .IsTuple .IsComplexObject .IsAdditionalPropert
         res = append(res, err)
       }
       {{ end }}
+    {{- else if and .HasValidations .IsFormatType }}{{/* e.g. strfmt.DateTime has no Validate method */}}
+      {{- if not (or .IsBase64 .IsBinary) }}
+      if err := validate.FormatOf("", {{ printf "%q" .Location }}, {{ printf "%q" .RegistryFormat }}, {{ .ReceiverName }}.{{ pascalize (dropPackage .GoType) }}.String(), formats); err != nil {
+        res = append(res, err)
+      }
+      {{- end }}
     {{- else if (or .Required .HasValidations) }}
       if err := {{ .ReceiverName }}.{{ pascalize (dropPackage .GoType) }}.Validate(formats); err != nil {
         res = append(res, err)
@@ -962,7 +1053,7 @@ func ({{.ReceiverName }} {{ if or .IsTuple .IsComplexObject .IsAdditionalPropert
   {{- end }}
   {{ template "fieldvalidator" . }}
   {{ range .Properties }}
-    {{ if and (ne $.DiscriminatorField .Name) (or .Required .HasValidations) }}
+    {{ if and (not ($.IsDiscriminator .OriginalName)) (or .Required .HasValidations) }}
       if err := {{.ReceiverName }}.validate{{ .GoName }}(formats); err != nil {
         res = append(res, err)
       }
@@ -978,7 +1069,7 @@ func ({{.ReceiverName }} {{ if or .IsTuple .IsComplexObject .IsAdditionalPropert
   {{ end }}
   {{ if and .Enum (not .IsPrimitive) (not .IsMap) }}
     // value enum
-    if err := {{ .ReceiverName }}.validate{{ .GoName }}Enum("", "body", {{ .ReceiverName }}); err != nil {
+    if err := {{ .ReceiverName }}.{{ if .GenEnum }}{{ .GenEnum.ValidateFunc }}{{ else }}validate{{ .GoName }}Enum{{ end }}("", "body", {{ .ReceiverName }}); err != nil {
       res = append(res, err)
     }
   {{ end }}
@@ -991,122 +1082,20 @@ func ({{.ReceiverName }} {{ if or .IsTuple .IsComplexObject .IsAdditionalPropert
 
   {{ range .Properties }}
     {{ if or .Required .HasValidations }}
-      {{ if .Enum }}
-var {{ camelize $.Name }}Type{{ .GoName }}PropEnum []any
-
-func init() {
-  var res []{{ template "dereffedSchemaType" . }}
-  if err := json.Unmarshal([]byte(`{{ escapeBackticks (json .Enum) }}`), &res); err != nil {
-    panic(err)
-  }
-  for _, v := range res {
-    {{ camelize $.Name }}Type{{ .GoName }}PropEnum = append({{ camelize $.Name }}Type{{ .GoName }}PropEnum, v)
-  }
-}
-
-        {{ if (eq .SwaggerType "string") }}
-          {{ $gotype := .GoType }}
-          {{ $propname := .Name }}
-const (
-          {{ range .Enum }}
-          {{- if ne . nil }}
-          {{- $variant := print ($.GoName) (pascalize $propname) (pascalize (cleanupEnumVariant .)) }}
-  // {{ $variant }} captures enum value {{ printf "%q" . }}
-	{{ $variant }} {{ $gotype }} = {{ printf "%q" . }}
-          {{- end }}
-          {{ end }}
-)
-        {{ end }}
-
-// prop value enum
-func ({{ .ReceiverName }} *{{ if $.Discriminates }}{{ camelize $.Name }}{{ else if $.IsExported }}{{ $.GoName }}{{ else }}{{ $.Name }}{{ end }}) validate{{ .GoName }}Enum(path, location string, value {{ if or .IsTuple .IsComplexObject .IsAdditionalProperties }}*{{ end }}{{ template "dereffedSchemaType" . }}) error {
-  if err := validate.EnumCase(path, location, value, {{ camelize $.Name }}Type{{ .GoName }}PropEnum, {{ if .IsEnumCI }}false{{ else }}true{{ end }}); err != nil {
-    return err
-  }
-  return nil
-}
-      {{ end }}
-      {{ if .ItemsEnum }}
-        {{ if (eq .ItemsEnumSchema.SwaggerType "string") }}
-          {{ $gotype := .ItemsEnumSchema.GoType }}
-          {{ $propname := .GoName }}
-const (
-          {{ range .ItemsEnum }}
-          {{- $variant := print ($.GoName) $propname "Items" (pascalize (cleanupEnumVariant .)) }}
-  // {{ $variant }} captures enum value {{ printf "%q" . }}
-	{{ $variant }} {{ $gotype }} = {{ printf "%q" . }}
-          {{ end }}
-)
-        {{ end }}
-var {{ camelize $.Name }}{{ .GoName }}ItemsEnum []any
-func init() {
-  var res []{{ template "dereffedSchemaType" .ItemsEnumSchema }}
-  if err := json.Unmarshal([]byte(`{{ escapeBackticks (json .ItemsEnum) }}`), &res); err != nil {
-    panic(err)
-  }
-  for _, v := range res {
-    {{ camelize $.Name }}{{ .GoName }}ItemsEnum = append({{ camelize $.Name }}{{ .GoName }}ItemsEnum, v)
-  }
-}
-
-func ({{ .ReceiverName }} *{{ if $.Discriminates }}{{ camelize $.Name }}{{ else if $.IsExported }}{{ $.GoName }}{{ else }}{{ $.Name }}{{ end }}) validate{{ .GoName }}ItemsEnum(path, location string, value {{ if or .ItemsEnumSchema.IsTuple .ItemsEnumSchema.IsComplexObject .ItemsEnumSchema.IsAdditionalProperties }}*{{ end }}{{ template "dereffedSchemaType" .ItemsEnumSchema }}) error {
-  if err := validate.EnumCase(path, location, value, {{ camelize $.Name }}{{ .GoName }}ItemsEnum, {{ if .IsEnumCI }}false{{ else }}true{{ end }}); err != nil {
-    return err
-  }
-  return nil
-}
-      {{ end }}
+      {{ with .GenEnum }}{{ template "enumDeclarations" . }}{{ end }}
+      {{ with .ItemsGenEnum }}{{ template "enumDeclarations" . }}{{ end }}
       {{ if .AdditionalItems }}
-        {{ if .AdditionalItems.Enum }}
-var {{ camelize $.Name }}Type{{ .GoName }}PropEnum []any
-
-func init() {
-  var res []{{ template "dereffedSchemaType" .AdditionalItems }}
-  if err := json.Unmarshal([]byte(`{{ escapeBackticks (json .AdditionalItems.Enum) }}`), &res); err != nil {
-    panic(err)
-  }
-  for _, v := range res {
-    {{ camelize $.Name }}Type{{ .GoName }}PropEnum = append({{ camelize $.Name }}Type{{ .GoName }}PropEnum, v)
-  }
-}
-
-func ({{ .ReceiverName }} *{{ if $.Discriminates }}{{ camelize $.Name }}{{ else if $.IsExported }}{{ $.GoName }}{{ else }}{{ $.Name }}{{ end }}) validate{{ .GoName }}Enum(path, location string, value {{ if or .AdditionalItems.IsTuple .AdditionalItems.IsComplexObject .AdditionalItems.IsAdditionalProperties }}*{{ end }}{{ template "dereffedSchemaType" .AdditionalItems }}) error {
-  if err := validate.EnumCase(path, location, value, {{ camelize $.Name }}Type{{ .GoName }}PropEnum, {{ if .IsEnumCI }}false{{ else }}true{{ end }}); err != nil {
-    return err
-  }
-  return nil
-}
-        {{ end }}
+        {{ with .AdditionalItems.GenEnum }}{{ template "enumDeclarations" . }}{{ end }}
       {{ end }}
       {{ with .AdditionalProperties }}
-        {{ if .Enum }}
-// additional properties value enum
-var {{ camelize $.Name }}{{ .GoName }}ValueEnum []any
-
-func init() {
-  var res []{{ template "dereffedSchemaType" . }}
-  if err := json.Unmarshal([]byte(`{{ escapeBackticks (json .Enum) }}`), &res); err != nil {
-    panic(err)
-  }
-  for _, v := range res {
-    {{ camelize $.Name }}{{ .GoName }}ValueEnum = append({{ camelize $.Name }}{{ .GoName }}ValueEnum, v)
-  }
-}
-
-func ({{ .ReceiverName }} *{{ if $.Discriminates }}{{ camelize $.Name }}{{ else if $.IsExported }}{{ $.GoName }}{{ else }}{{ $.Name }}{{ end }}) validate{{ .GoName }}ValueEnum(path, location string, value {{ if or .IsTuple .IsComplexObject .IsAdditionalProperties }}*{{ end }}{{ template "dereffedSchemaType" . }}) error {
-  if err := validate.EnumCase(path, location, value, {{ camelize $.Name }}{{ .GoName }}ValueEnum, {{ if .IsEnumCI }}false{{ else }}true{{ end }}); err != nil {
-    return err
-  }
-  return nil
-}
-        {{ end }}
+        {{ with .GenEnum }}{{ template "enumDeclarations" . }}{{ end }}
       {{ end }}
 
-      {{ if and (ne $.DiscriminatorField .Name) (or .Required .HasValidations) }}
+      {{ if and (not ($.IsDiscriminator .OriginalName)) (or .Required .HasValidations) }}
 func ({{.ReceiverName }} *{{ if $.Discriminates }}{{ camelize $.Name }}{{ else if $.IsExported }}{{ $.GoName }}{{ else }}{{ $.Name }}{{ end }}) validate{{ .GoName }}(formats strfmt.Registry) error {
         {{- if not .Required }}
           {{- if .IsInterface }}
-  if .ValueExpression == nil { // not required
+  if {{ .ValueExpression }} == nil { // not required
           {{- else }}
   if typeutils.IsZero({{ .ValueExpression }}) { // not required
           {{- end }}
@@ -1137,102 +1126,14 @@ func ({{.ReceiverName }} *{{ if $.Discriminates }}{{ camelize $.Name }}{{ else i
   {{ end }}
   {{ range .AllOf }}
     {{ range .Properties }}
-      {{ if and (ne $.DiscriminatorField .Name) (or .Required .HasValidations) }}
-        {{ if .Enum }}
-var {{ camelize $.Name }}Type{{ .GoName }}PropEnum []any
-
-func init() {
-  var res []{{ template "dereffedSchemaType" . }}
-  if err := json.Unmarshal([]byte(`{{ escapeBackticks (json .Enum) }}`), &res); err != nil {
-    panic(err)
-  }
-  for _, v := range res {
-    {{ camelize $.Name }}Type{{ .GoName }}PropEnum = append({{ camelize $.Name }}Type{{ .GoName }}PropEnum, v)
-  }
-}
-
-// property enum
-func ({{ .ReceiverName }} *{{ if $.Discriminates }}{{ camelize $.Name }}{{ else if $.IsExported }}{{ $.GoName }}{{ else }}{{ $.Name }}{{ end }}) validate{{ .GoName }}Enum(path, location string, value {{ if or .IsTuple .IsComplexObject .IsAdditionalProperties }}*{{ end }}{{ template "dereffedSchemaType" . }}) error {
-  if err := validate.EnumCase(path, location, value, {{ camelize $.Name }}Type{{ .GoName }}PropEnum, {{ if .IsEnumCI }}false{{ else }}true{{ end }}); err != nil {
-    return err
-  }
-  return nil
-}
-        {{ end }}
-        {{ if .ItemsEnum }}
-          {{ if (eq .ItemsEnumSchema.SwaggerType "string") }}
-            {{ $gotype := .ItemsEnumSchema.GoType }}
-            {{ $propname := .GoName }}
-const (
-            {{ range .ItemsEnum }}
-            {{- $variant := print ($.GoName) $propname "Items" (pascalize (cleanupEnumVariant .)) }}
-  // {{ $variant }} captures enum value {{ printf "%q" . }}
-	{{ $variant }} {{ $gotype }} = {{ printf "%q" . }}
-            {{ end }}
-)
-          {{ end }}
-var {{ camelize $.Name }}{{ .GoName }}ItemsEnum []any
-
-func init() {
-  var res []{{ template "dereffedSchemaType" .ItemsEnumSchema }}
-  if err := json.Unmarshal([]byte(`{{ escapeBackticks (json .ItemsEnum) }}`), &res); err != nil {
-    panic(err)
-  }
-  for _, v := range res {
-    {{ camelize $.Name }}{{ .GoName }}ItemsEnum = append({{ camelize $.Name }}{{ .GoName }}ItemsEnum, v)
-  }
-}
-
-func ({{ .ReceiverName }} *{{ if $.Discriminates }}{{ camelize $.Name }}{{ else if $.IsExported }}{{ $.GoName }}{{ else }}{{ $.Name }}{{ end }}) validate{{ .GoName }}ItemsEnum(path, location string, value {{ if or .ItemsEnumSchema.IsTuple .ItemsEnumSchema.IsComplexObject .ItemsEnumSchema.IsAdditionalProperties }}*{{ end }}{{ template "dereffedSchemaType" .ItemsEnumSchema }}) error {
-  if err := validate.EnumCase(path, location, value, {{ camelize $.Name }}{{ .GoName }}ItemsEnum, {{ if .IsEnumCI }}false{{ else }}true{{ end }}); err != nil {
-    return err
-  }
-  return nil
-}
-        {{ end }}
+      {{ if and (not ($.IsDiscriminator .OriginalName)) (or .Required .HasValidations) }}
+        {{ with .GenEnum }}{{ template "enumDeclarations" . }}{{ end }}
+        {{ with .ItemsGenEnum }}{{ template "enumDeclarations" . }}{{ end }}
         {{ if .AdditionalItems }}
-          {{ if .AdditionalItems.Enum }}
-var {{ camelize $.Name }}Type{{ .GoName }}PropEnum []any
-
-func init() {
-  var res []{{ template "dereffedSchemaType" .AdditionalItems }}
-  if err := json.Unmarshal([]byte(`{{ escapeBackticks (json .AdditionalItems.Enum) }}`), &res); err != nil {
-    panic(err)
-  }
-  for _, v := range res {
-    {{ camelize $.Name }}Type{{ .GoName }}PropEnum = append({{ camelize $.Name }}Type{{ .GoName }}PropEnum, v)
-  }
-}
-
-func ({{ .ReceiverName }} *{{ if $.Discriminates }}{{ camelize $.Name }}{{ else if $.IsExported }}{{ $.GoName }}{{ else }}{{ $.Name }}{{ end }}) validate{{ .GoName }}Enum(path, location string, value {{ if or .AdditionalItems.IsTuple .AdditionalItems.IsComplexObject .AdditionalItems.IsAdditionalProperties }}*{{ end }}{{ template "dereffedSchemaType" .AdditionalItems }}) error {
-  if err := validate.EnumCase(path, location, value, {{ camelize $.Name }}Type{{ .GoName }}PropEnum, {{ if .IsEnumCI }}false{{ else }}true{{ end }}); err != nil {
-    return err
-  }
-  return nil
-}
-          {{ end }}
+          {{ with .AdditionalItems.GenEnum }}{{ template "enumDeclarations" . }}{{ end }}
         {{ end }}
         {{ with .AdditionalProperties }}
-          {{ if .Enum }}
-var {{ camelize $.Name }}{{ .GoName }}ValueEnum []any
-func init() {
-  var res []{{ template "dereffedSchemaType" . }}
-  if err := json.Unmarshal([]byte(`{{ escapeBackticks (json .Enum) }}`), &res); err != nil {
-    panic(err)
-  }
-  for _, v := range res {
-    {{ camelize $.Name }}{{ .GoName }}ValueEnum = append({{ camelize $.Name }}{{ .GoName }}ValueEnum, v)
-  }
-}
-
-// additional properties value enum
-func ({{ .ReceiverName }} *{{ if $.Discriminates }}{{ camelize $.Name }}{{ else if $.IsExported }}{{ $.GoName }}{{ else }}{{ $.Name }}{{ end }}) validate{{ .GoName }}ValueEnum(path, location string, value {{ if or .IsTuple .IsComplexObject .IsAdditionalProperties }}*{{ end }}{{ template "dereffedSchemaType" . }}) error {
-  if err := validate.EnumCase(path, location, value, {{ camelize $.Name }}{{ .GoName }}ValueEnum, {{ if .IsEnumCI }}false{{ else }}true{{ end }}); err != nil {
-    return err
-  }
-  return nil
-}
-          {{ end }}
+          {{ with .GenEnum }}{{ template "enumDeclarations" . }}{{ end }}
         {{ end }}
 
 
@@ -1255,26 +1156,7 @@ func ({{.ReceiverName }} *{{ if $.Discriminates }}{{ camelize $.Name }}{{ else i
   {{ end }}
 
   {{ if .HasAdditionalItems }}
-    {{ if .AdditionalItems.Enum }}
-var {{ camelize .Name }}ItemsEnum []any
-
-func init() {
-  var res []{{ template "dereffedSchemaType" .AdditionalItems }}
-  if err := json.Unmarshal([]byte(`{{ escapeBackticks (json .AdditionalItems.Enum) }}`), &res); err != nil {
-    panic(err)
-  }
-  for _, v := range res {
-    {{ camelize .Name }}ItemsEnum = append({{ camelize .Name }}ItemsEnum, v)
-  }
-}
-
-func ({{ .ReceiverName }} *{{ if $.Discriminates }}{{ camelize $.Name }}{{ else if $.IsExported }}{{ $.GoName }}{{ else }}{{ $.Name }}{{ end }}) validate{{ .GoName }}ItemsEnum(path, location string, value {{ if or .AdditionalItems.IsTuple .AdditionalItems.IsComplexObject .AdditionalItems.IsAdditionalProperties }}*{{ end }}{{ template "dereffedSchemaType" .AdditionalItems }}) error {
-  if err := validate.EnumCase(path, location, value, {{ camelize .Name }}ItemsEnum, {{ if .IsEnumCI }}false{{ else }}true{{ end }}); err != nil {
-    return err
-  }
-  return nil
-}
-    {{ end }}
+    {{ with .AdditionalItems.GenEnum }}{{ template "enumDeclarations" . }}{{ end }}
 func ({{.ReceiverName }} *{{ .GoName }}) validate{{ .GoName }}Items(formats strfmt.Registry) error {
     {{ if and (or .AdditionalItems.Required .AdditionalItems.HasValidations) (not .AdditionalItems.SkipExternalValidation) }}
   for {{ .IndexVar }} := range {{ .ValueExpression }}.{{ .GoName }}Items {
@@ -1284,4 +1166,6 @@ func ({{.ReceiverName }} *{{ .GoName }}) validate{{ .GoName }}Items(formats strf
   return nil
 }
   {{ end }}
+
+  {{- range .NestedEnums }}{{ template "enumDeclarations" . }}{{ end }}
 {{ end }}

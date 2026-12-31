@@ -33,6 +33,7 @@ const (
 // "github.com/jessevdk/go-flags" format.
 type MixinSpec struct {
 	yamlflags.Flags
+	withDiagnostics
 
 	ExpectedCollisionCount uint           `description:"expected # of rejected mixin paths, defs, etc due to existing key. Non-zero exit if does not match actual." short:"c"`
 	Compact                bool           `description:"applies to JSON formatted specs. When present, doesn't prettify the json"                                   long:"compact"`
@@ -77,11 +78,6 @@ func (c *MixinSpec) Execute(args []string) error {
 	log.Printf("args[0] = %v\n", args[0])
 	log.Printf("args[1:] = %v\n", args[1:])
 	collisions, err := c.MixinFiles(args[0], args[1:], os.Stdout)
-
-	for _, warn := range collisions {
-		log.Println(warn)
-	}
-
 	if err != nil {
 		return err
 	}
@@ -101,6 +97,8 @@ func (c *MixinSpec) Execute(args []string) error {
 	}
 
 	if len(collisions) > 0 {
+		// duplicates are hints: without this message, the command could fail silently
+		log.Printf("found %d collisions: use --min-severity=hint to show them all, or --ignore-conflicts to accept them", len(collisions))
 		// return non-zero exit code on merge with collisions
 		os.Exit(exitCodeOnCollisions)
 	}
@@ -116,17 +114,18 @@ func (c *MixinSpec) Execute(args []string) error {
 // Returns the warning messages for collisions that occurred during the mixin
 // process and any error.
 func (c *MixinSpec) MixinFiles(primaryFile string, mixinFiles []string, _ io.Writer) ([]string, error) {
-	primaryDoc, err := c.Spec(primaryFile)
+	ldr := c.DocLoader()
+	if c.KeepSpecOrder {
+		ldr = generator.XOrderLoader(c.YAMLOptions()...)
+	}
+
+	primaryDoc, err := loads.Spec(primaryFile, c.LoaderOptions(ldr)...)
 	if err != nil {
 		return nil, err
 	}
 	primary := primaryDoc.Spec()
 
 	mixins := make([]*spec.Swagger, 0, len(mixinFiles))
-	ldr := c.DocLoader()
-	if c.KeepSpecOrder {
-		ldr = generator.XOrderLoader(c.YAMLOptions()...)
-	}
 
 	for _, mixinFile := range mixinFiles {
 		mixin, lerr := loads.Spec(mixinFile, c.LoaderOptions(ldr)...)
@@ -136,7 +135,15 @@ func (c *MixinSpec) MixinFiles(primaryFile string, mixinFiles []string, _ io.Wri
 		mixins = append(mixins, mixin.Spec())
 	}
 
-	collisions := analysis.Mixin(primary, mixins...)
+	onDiagnostic, err := c.diagnosticCallback()
+	if err != nil {
+		return nil, err
+	}
+
+	collisions := analysis.MixinWithOptions(primary, mixins,
+		analysis.WithMixinNames(mixinFiles...),
+		analysis.WithMixinDiagnostics(onDiagnostic),
+	)
 	analysis.FixEmptyResponseDescriptions(primary)
 
 	return collisions, writeToFile(primary, !c.Compact, c.Format, string(c.Output))

@@ -103,16 +103,46 @@ func UniqueItems(path, in string, data any) *errors.Validation {
 	if val.Kind() != reflect.Slice {
 		return nil
 	}
-	unique := make([]any, 0, val.Len())
-	for i := range val.Len() {
-		v := val.Index(i).Interface()
-		for _, u := range unique {
-			if reflect.DeepEqual(v, u) {
-				return errors.DuplicateItems(path, in)
-			}
-		}
-		unique = append(unique, v)
+
+	if hasDuplicateItems(val) {
+		return errors.DuplicateItems(path, in)
 	}
+
+	return nil
+}
+
+// Scalar is the set of types whose values [UniqueScalarItems] compares with ==.
+//
+// For these types, == gives the same result as [reflect.DeepEqual]: a NaN differs from every number,
+// both zeros are equal.
+type Scalar interface {
+	~string | ~bool |
+		~int | ~int8 | ~int16 | ~int32 | ~int64 |
+		~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64 |
+		~float32 | ~float64
+}
+
+// UniqueScalarItems validates that the provided slice of scalars has unique elements.
+//
+// It returns the same result as [UniqueItems] without using reflection.
+// Use [UniqueScalarPointerItems] for a slice of pointers to scalars, and [UniqueItems] for any other slice.
+func UniqueScalarItems[T Scalar](path, in string, data []T) *errors.Validation {
+	if hasDuplicateScalar(data) {
+		return errors.DuplicateItems(path, in)
+	}
+
+	return nil
+}
+
+// UniqueScalarPointerItems validates that the provided slice of pointers to scalars has unique elements.
+//
+// Like [UniqueItems], it compares the values behind the pointers: two nil pointers are equal,
+// two pointers to equal values are equal. It does not use reflection.
+func UniqueScalarPointerItems[T Scalar](path, in string, data []*T) *errors.Validation {
+	if hasDuplicateScalarPointer(data) {
+		return errors.DuplicateItems(path, in)
+	}
+
 	return nil
 }
 

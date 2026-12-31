@@ -24,6 +24,7 @@ const JSONFormat = "json"
 // There are no specific options for this expansion.
 type DiffCommand struct {
 	yamlflags.Flags
+	withDiagnostics
 
 	OnlyBreakingChanges bool   `description:"When present, only shows incompatible changes" long:"break"                                                                        short:"b"`
 	Format              string `choice:"txt"                                                choice:"json"                                                                       default:"txt" description:"When present, writes output as json" long:"format" short:"f"`
@@ -74,6 +75,17 @@ func (c *DiffCommand) Execute(_ []string) error {
 		log.Printf("Diff Report Ignored Items from IgnoreFile")
 		for _, eachItem := range ignores {
 			log.Printf("%s", eachItem.String())
+		}
+	}
+
+	if c.onDiagnostic != nil || c.Destination != "stdout" { // otherwise, the report shows the same changes
+		onDiagnostic, ers := c.diagnosticCallback()
+		if ers != nil {
+			return ers
+		}
+
+		for _, diagnostic := range diffs.Diagnostics() {
+			onDiagnostic(diagnostic)
 		}
 	}
 

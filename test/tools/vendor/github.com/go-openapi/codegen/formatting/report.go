@@ -136,6 +136,7 @@ func (r *ImportsReport) InDoubt() []ImportRecord {
 		case ImportInDoubt, ImportCollision, ImportDot:
 			doubtful = append(doubtful, record)
 		case ImportUsed, ImportPruned, ImportBlank, ImportCgo:
+		default:
 		}
 	}
 
@@ -159,6 +160,7 @@ func (r *ImportsReport) External() []ImportRecord {
 		case ImportPruned, ImportCgo:
 			continue
 		case ImportUsed, ImportInDoubt, ImportCollision, ImportBlank, ImportDot:
+		default:
 		}
 
 		if IsStandardLibrary(record.Path) {

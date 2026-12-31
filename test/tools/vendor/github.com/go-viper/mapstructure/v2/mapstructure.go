@@ -282,6 +282,8 @@ type DecoderConfig struct {
 	// ZeroFields, if set to true, will zero fields before writing them.
 	// For example, a map will be emptied before decoded values are put in
 	// it. If this is false, a map will be merged.
+	// When weakly converting a slice of maps, the destination is cleared once
+	// before the input maps are merged.
 	ZeroFields bool
 
 	// If WeaklyTypedInput is true, the decoder will make the following
@@ -476,7 +478,7 @@ func WeakDecodeMetadata(input any, output any, metadata *Metadata) error {
 // again.
 func NewDecoder(config *DecoderConfig) (*Decoder, error) {
 	val := reflect.ValueOf(config.Result)
-	if val.Kind() != reflect.Ptr {
+	if val.Kind() != reflect.Pointer {
 		return nil, errors.New("result must be a pointer")
 	}
 
@@ -547,7 +549,7 @@ func isNil(input any) bool {
 		return true
 	}
 	val := reflect.ValueOf(input)
-	return val.Kind() == reflect.Ptr && val.IsNil()
+	return val.Kind() == reflect.Pointer && val.IsNil()
 }
 
 // Decodes an unknown data type into a specific reflection value.
@@ -644,7 +646,7 @@ func (d *Decoder) decode(name string, input any, outVal reflect.Value) error {
 			err = d.decodeStruct(name, input, outVal)
 		case reflect.Map:
 			err = d.decodeMap(name, input, outVal)
-		case reflect.Ptr:
+		case reflect.Pointer:
 			addMetaKey, err = d.decodePtr(name, input, outVal)
 		case reflect.Slice:
 			err = d.decodeSlice(name, input, outVal)
@@ -706,7 +708,7 @@ func (d *Decoder) decodeBasic(name string, data any, val reflect.Value) error {
 	// If the input data is a pointer, and the assigned type is the dereference
 	// of that exact pointer, then indirect it so that we can assign it.
 	// Example: *string to string
-	if dataVal.Kind() == reflect.Ptr && dataVal.Type().Elem() == val.Type() {
+	if dataVal.Kind() == reflect.Pointer && dataVal.Type().Elem() == val.Type() {
 		dataVal = reflect.Indirect(dataVal)
 	}
 
@@ -756,10 +758,10 @@ func (d *Decoder) decodeString(name string, data any, val reflect.Value) error {
 			if dataKind == reflect.Array {
 				uints = make([]uint8, dataVal.Len())
 				for i := range uints {
-					uints[i] = dataVal.Index(i).Interface().(uint8)
+					uints[i] = uint8(dataVal.Index(i).Uint())
 				}
 			} else {
-				uints = dataVal.Interface().([]uint8)
+				uints = dataVal.Bytes()
 			}
 			val.SetString(string(uints))
 		default:
@@ -814,7 +816,7 @@ func (d *Decoder) decodeInt(name string, data any, val reflect.Value) error {
 			})
 		}
 	case dataType.PkgPath() == "encoding/json" && dataType.Name() == "Number":
-		jn := data.(json.Number)
+		jn := dataVal.Interface().(json.Number)
 		i, err := jn.Int64()
 		if err != nil {
 			return newDecodeError(name, &ParseError{
@@ -885,7 +887,7 @@ func (d *Decoder) decodeUint(name string, data any, val reflect.Value) error {
 			})
 		}
 	case dataType.PkgPath() == "encoding/json" && dataType.Name() == "Number":
-		jn := data.(json.Number)
+		jn := dataVal.Interface().(json.Number)
 		i, err := strconv.ParseUint(string(jn), 0, 64)
 		if err != nil {
 			return newDecodeError(name, &ParseError{
@@ -976,7 +978,7 @@ func (d *Decoder) decodeFloat(name string, data any, val reflect.Value) error {
 			})
 		}
 	case dataType.PkgPath() == "encoding/json" && dataType.Name() == "Number":
-		jn := data.(json.Number)
+		jn := dataVal.Interface().(json.Number)
 		i, err := jn.Float64()
 		if err != nil {
 			return newDecodeError(name, &ParseError{
@@ -1066,9 +1068,23 @@ func (d *Decoder) decodeMapFromSlice(name string, dataVal reflect.Value, val ref
 	}
 
 	for i := 0; i < dataVal.Len(); i++ {
+		currentVal := val
+		if d.config.ZeroFields {
+			// Decode each item separately so ZeroFields does not erase maps
+			// already merged from earlier items in the slice.
+			currentVal = reflect.New(val.Type()).Elem()
+			currentVal.Set(val)
+		}
+
 		err := d.decode(
 			name+"["+strconv.Itoa(i)+"]",
-			dataVal.Index(i).Interface(), val)
+			dataVal.Index(i).Interface(), currentVal)
+		if d.config.ZeroFields {
+			for _, key := range currentVal.MapKeys() {
+				valMap.SetMapIndex(key, currentVal.MapIndex(key))
+			}
+			val.Set(valMap)
+		}
 		if err != nil {
 			return err
 		}
@@ -1089,7 +1105,7 @@ func (d *Decoder) decodeMapFromMap(name string, dataVal reflect.Value, val refle
 	if dataVal.Len() == 0 {
 		if dataVal.IsNil() {
 			if !val.IsNil() {
-				val.Set(dataVal)
+				val.Set(reflect.Zero(valType))
 			}
 		} else {
 			// Set to empty allocated value
@@ -1138,11 +1154,11 @@ func (d *Decoder) decodeMapFromStruct(name string, dataVal reflect.Value, val re
 
 		// Next get the actual value of this field and verify it is assignable
 		// to the map value.
-		v := dataVal.Field(i)
-		if !v.Type().AssignableTo(valMap.Type().Elem()) {
+		fieldValue := dataVal.Field(i)
+		if !fieldValue.Type().AssignableTo(valMap.Type().Elem()) {
 			return newDecodeError(
 				name+"."+f.Name,
-				fmt.Errorf("cannot assign type %q to map value field of type %q", v.Type(), valMap.Type().Elem()),
+				fmt.Errorf("cannot assign type %q to map value field of type %q", fieldValue.Type(), valMap.Type().Elem()),
 			)
 		}
 
@@ -1154,12 +1170,12 @@ func (d *Decoder) decodeMapFromStruct(name string, dataVal reflect.Value, val re
 		}
 
 		// If Squash is set in the config, we squash the field down.
-		squash := d.config.Squash && v.Kind() == reflect.Struct && f.Anonymous
+		squash := d.config.Squash && fieldValue.Kind() == reflect.Struct && f.Anonymous
 
 		// If Deep is set in the config, set as default value.
 		deep := d.config.Deep
 
-		v = dereferencePtrToStructIfNeeded(v, d.config.TagName)
+		v := dereferencePtrToStructIfNeeded(fieldValue, d.config.TagName)
 
 		// Determine the name of the key in the map
 		if index := strings.Index(tagValue, ","); index != -1 {
@@ -1172,7 +1188,7 @@ func (d *Decoder) decodeMapFromStruct(name string, dataVal reflect.Value, val re
 			}
 
 			// If "omitzero" is specified in the tag, it ignores zero values.
-			if strings.Contains(tagValue[index+1:], "omitzero") && v.IsZero() {
+			if strings.Contains(tagValue[index+1:], "omitzero") && fieldValue.IsZero() {
 				continue
 			}
 
@@ -1180,7 +1196,7 @@ func (d *Decoder) decodeMapFromStruct(name string, dataVal reflect.Value, val re
 			squash = squash || strings.Contains(tagValue[index+1:], d.config.SquashTagOption)
 			if squash {
 				// When squashing, the embedded type can be a pointer to a struct.
-				if v.Kind() == reflect.Ptr && v.Elem().Kind() == reflect.Struct {
+				if v.Kind() == reflect.Pointer && v.Elem().Kind() == reflect.Struct {
 					v = v.Elem()
 				}
 
@@ -1313,7 +1329,7 @@ func (d *Decoder) decodePtr(name string, data any, val reflect.Value) (bool, err
 			reflect.Func,
 			reflect.Interface,
 			reflect.Map,
-			reflect.Ptr,
+			reflect.Pointer,
 			reflect.Slice:
 			isNil = v.IsNil()
 		}
@@ -1447,35 +1463,34 @@ func (d *Decoder) decodeArray(name string, data any, val reflect.Value) error {
 
 	valArray := val
 
-	if isComparable(valArray) && valArray.Interface() == reflect.Zero(valArray.Type()).Interface() || d.config.ZeroFields {
-		// Check input type
-		if dataValKind != reflect.Array && dataValKind != reflect.Slice {
-			if d.config.WeaklyTypedInput {
-				switch {
-				// Empty maps turn into empty arrays
-				case dataValKind == reflect.Map:
-					if dataVal.Len() == 0 {
-						val.Set(reflect.Zero(arrayType))
-						return nil
-					}
-
-				// All other types we try to convert to the array type
-				// and "lift" it into it. i.e. a string becomes a string array.
-				default:
-					// Just re-try this function with data as a slice.
-					return d.decodeArray(name, []any{data}, val)
+	// Check input type even when reusing an existing array.
+	if dataValKind != reflect.Array && dataValKind != reflect.Slice {
+		if d.config.WeaklyTypedInput {
+			switch {
+			// Empty maps turn into empty arrays
+			case dataValKind == reflect.Map:
+				if dataVal.Len() == 0 {
+					val.Set(reflect.Zero(arrayType))
+					return nil
 				}
+
+			// All other types we try to convert to the array type
+			// and "lift" it into it. i.e. a string becomes a string array.
+			default:
+				// Just re-try this function with data as a slice.
+				return d.decodeArray(name, []any{data}, val)
 			}
-
-			return newDecodeError(name,
-				fmt.Errorf("source data must be an array or slice, got %s", dataValKind))
-
-		}
-		if dataVal.Len() > arrayType.Len() {
-			return newDecodeError(name,
-				fmt.Errorf("expected source data to have length less or equal to %d, got %d", arrayType.Len(), dataVal.Len()))
 		}
 
+		return newDecodeError(name,
+			fmt.Errorf("source data must be an array or slice, got %s", dataValKind))
+	}
+	if dataVal.Len() > arrayType.Len() {
+		return newDecodeError(name,
+			fmt.Errorf("expected source data to have length less or equal to %d, got %d", arrayType.Len(), dataVal.Len()))
+	}
+
+	if isComparable(valArray) && valArray.Interface() == reflect.Zero(valArray.Type()).Interface() || d.config.ZeroFields {
 		// Make a new array to hold our result, same size as the original data.
 		valArray = reflect.New(arrayType).Elem()
 	}
@@ -1588,7 +1603,7 @@ func (d *Decoder) decodeStructFromMap(name string, dataVal, val reflect.Value) e
 		for i := 0; i < structType.NumField(); i++ {
 			fieldType := structType.Field(i)
 			fieldVal := structVal.Field(i)
-			if fieldVal.Kind() == reflect.Ptr && fieldVal.Elem().Kind() == reflect.Struct {
+			if fieldVal.Kind() == reflect.Pointer && fieldVal.Elem().Kind() == reflect.Struct {
 				// Handle embedded struct pointers as embedded structs.
 				fieldVal = fieldVal.Elem()
 			}
@@ -1622,9 +1637,16 @@ func (d *Decoder) decodeStructFromMap(name string, dataVal, val reflect.Value) e
 					if !fieldVal.IsNil() {
 						structs = append(structs, fieldVal.Elem().Elem())
 					}
-				case reflect.Ptr:
+				case reflect.Pointer:
 					if fieldVal.Type().Elem().Kind() == reflect.Struct {
 						if fieldVal.IsNil() {
+							if !fieldVal.CanSet() {
+								errs = append(errs, newDecodeError(
+									name+"."+fieldType.Name,
+									fmt.Errorf("unsupported type for squash: %s", fieldVal.Kind()),
+								))
+								continue
+							}
 							fieldVal.Set(reflect.New(fieldVal.Type().Elem()))
 						}
 						structs = append(structs, fieldVal.Elem())
@@ -1691,7 +1713,7 @@ func (d *Decoder) decodeStructFromMap(name string, dataVal, val reflect.Value) e
 			if !rawMapVal.IsValid() {
 				// There was no matching key in the map for the value in
 				// the struct. Remember it for potential errors and metadata.
-				if !(d.config.AllowUnsetPointer && fieldValue.Kind() == reflect.Ptr) {
+				if !(d.config.AllowUnsetPointer && fieldValue.Kind() == reflect.Pointer) {
 					targetValKeysUnused[fieldName] = struct{}{}
 				}
 				continue
@@ -1745,7 +1767,7 @@ func (d *Decoder) decodeStructFromMap(name string, dataVal, val reflect.Value) e
 	if d.config.ErrorUnused && len(dataValKeysUnused) > 0 {
 		keys := make([]string, 0, len(dataValKeysUnused))
 		for rawKey := range dataValKeysUnused {
-			keys = append(keys, rawKey.(string))
+			keys = append(keys, fmt.Sprint(rawKey))
 		}
 		sort.Strings(keys)
 
@@ -1781,7 +1803,7 @@ func (d *Decoder) decodeStructFromMap(name string, dataVal, val reflect.Value) e
 	// Add the unused keys to the list of unused keys if we're tracking metadata
 	if d.config.Metadata != nil {
 		for rawKey := range dataValKeysUnused {
-			key := rawKey.(string)
+			key := fmt.Sprint(rawKey)
 			if name != "" {
 				key = name + "." + key
 			}
@@ -1813,7 +1835,7 @@ func isEmptyValue(v reflect.Value) bool {
 		return v.Uint() == 0
 	case reflect.Float32, reflect.Float64:
 		return v.Float() == 0
-	case reflect.Interface, reflect.Ptr:
+	case reflect.Interface, reflect.Pointer:
 		return v.IsNil()
 	}
 	return false
@@ -1850,7 +1872,7 @@ func isStructTypeConvertibleToMap(typ reflect.Type, checkMapstructureTags bool, 
 }
 
 func dereferencePtrToStructIfNeeded(v reflect.Value, tagName string) reflect.Value {
-	if v.Kind() != reflect.Ptr {
+	if v.Kind() != reflect.Pointer {
 		return v
 	}
 

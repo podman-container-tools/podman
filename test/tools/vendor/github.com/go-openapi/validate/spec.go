@@ -172,6 +172,8 @@ func (s *SpecValidator) Validate(data any) (*Result, *Result) {
 	errs.Merge(s.validateDuplicateOperationIDs())
 	errs.Merge(s.validateDuplicatePropertyNames()) // error -
 	errs.Merge(s.validateParameters())             // error -
+	errs.Merge(s.validateUniquePathItemParams())   // error -
+	errs.Merge(s.validateUniqueResponseHeaders())  // error -
 	errs.Merge(s.validateItems())                  // error -
 	errs.Merge(s.validateSecurityRequirements())   // error and warning
 	errs.Merge(s.validateDiscriminators())         // error -
@@ -199,9 +201,10 @@ func (s *SpecValidator) Validate(data any) (*Result, *Result) {
 	errs.Merge(s.validateNonEmptyPathParamNames())
 
 	// errs.Merge(s.validateRefNoSibling()) // warning only
-	errs.Merge(s.validateReferenced())   // warning only
-	errs.Merge(s.validateDubiousRefs())  // warning only
-	errs.Merge(s.validateDubiousNames()) // warning only
+	errs.Merge(s.validateReferenced())     // warning only
+	errs.Merge(s.validateDubiousRefs())    // warning only
+	errs.Merge(s.validateDubiousNames())   // warning only
+	errs.Merge(s.validateUnknownFormats()) // warning only
 
 	return errs, warnings
 }
@@ -316,34 +319,31 @@ func (s *SpecValidator) validateDuplicatePropertyNames() *Result {
 	// definition can't declare a property that's already defined by one of its ancestors
 	res := validatorPools.results.Borrow()
 	definitions := s.spec.Spec().Definitions
+	resolve := s.cachedRefResolver()
 	for _, k := range sortedKeys(definitions) {
 		sch := definitions[k]
 		if len(sch.AllOf) == 0 {
 			continue
 		}
 
-		knownanc := map[string]struct{}{
-			"#/definitions/" + k: {},
+		ancestry := walkAncestry(k, &sch, resolve)
+		if ancestry.res.HasErrors() {
+			res.Merge(ancestry.res)
 		}
 
-		ancs, rec := s.validateCircularAncestry(k, sch, knownanc)
-		if rec != nil && (rec.HasErrors() || !rec.HasWarnings()) {
-			res.Merge(rec)
-		}
-		if len(ancs) > 0 {
-			res.addErrorsAt(newPathSegments(swaggerDefinitions, k), circularAncestryDefinitionMsg(k, ancs))
+		if err := ancestry.fault(); err != nil {
+			res.addErrorsAt(newPathSegments(swaggerDefinitions, k), err)
 			if !s.Options.ContinueOnErrors {
 				return res
 			}
 
-			// the ancestry loops back on itself: searching it for duplicate
-			// property names would not terminate, so this definition stops here
-			// and the next one is examined.
+			// Skip the search for duplicate property names: it does not terminate on a cycle,
+			// it has no depth cap, and on a diamond it finds every property of the shared ancestor.
 			continue
 		}
 
 		knowns := make(map[string]struct{})
-		dups, rep := s.validateSchemaPropertyNames(k, sch, knowns)
+		dups, rep := s.validateSchemaPropertyNames(k, sch, knowns, resolve)
 		if rep != nil && (rep.HasErrors() || rep.HasWarnings()) {
 			res.Merge(rep)
 		}
@@ -367,7 +367,9 @@ func (s *SpecValidator) resolveRef(ref *spec.Ref) (*spec.Schema, error) {
 	return spec.ResolveRef(s.spec.Spec(), ref)
 }
 
-func (s *SpecValidator) validateSchemaPropertyNames(nm string, sch spec.Schema, knowns map[string]struct{}) ([]dupProp, *Result) {
+func (s *SpecValidator) validateSchemaPropertyNames(
+	nm string, sch spec.Schema, knowns map[string]struct{}, resolve refResolver,
+) ([]dupProp, *Result) {
 	var dups []dupProp
 
 	schn := nm
@@ -376,7 +378,7 @@ func (s *SpecValidator) validateSchemaPropertyNames(nm string, sch spec.Schema, 
 
 	for schc.Ref.String() != "" {
 		// gather property names
-		reso, err := s.resolveRef(&schc.Ref)
+		reso, err := resolve(&schc.Ref)
 		if err != nil {
 			errorHelp.addPointerError(res, err, schc.Ref.String(), nm)
 			return dups, res
@@ -387,7 +389,7 @@ func (s *SpecValidator) validateSchemaPropertyNames(nm string, sch spec.Schema, 
 
 	if len(schc.AllOf) > 0 {
 		for _, chld := range schc.AllOf {
-			dup, rep := s.validateSchemaPropertyNames(schn, chld, knowns)
+			dup, rep := s.validateSchemaPropertyNames(schn, chld, knowns, resolve)
 			if rep != nil && (rep.HasErrors() || rep.HasWarnings()) {
 				res.Merge(rep)
 			}
@@ -406,55 +408,6 @@ func (s *SpecValidator) validateSchemaPropertyNames(nm string, sch spec.Schema, 
 	}
 
 	return dups, res
-}
-
-func (s *SpecValidator) validateCircularAncestry(nm string, sch spec.Schema, knowns map[string]struct{}) ([]string, *Result) {
-	res := validatorPools.results.Borrow()
-
-	if sch.Ref.String() == "" && len(sch.AllOf) == 0 { // Safeguard. We should not be able to actually get there
-		return nil, res
-	}
-	var ancs []string
-
-	schn := nm
-	schc := &sch
-
-	for schc.Ref.String() != "" {
-		reso, err := s.resolveRef(&schc.Ref)
-		if err != nil {
-			errorHelp.addPointerError(res, err, schc.Ref.String(), nm)
-			return ancs, res
-		}
-		schc = reso
-		schn = sch.Ref.String()
-	}
-
-	if schn != nm && schn != "" {
-		if _, ok := knowns[schn]; ok {
-			ancs = append(ancs, schn)
-		}
-		knowns[schn] = struct{}{}
-
-		if len(ancs) > 0 {
-			return ancs, res
-		}
-	}
-
-	if len(schc.AllOf) > 0 {
-		for _, chld := range schc.AllOf {
-			if chld.Ref.String() != "" || len(chld.AllOf) > 0 {
-				anc, rec := s.validateCircularAncestry(schn, chld, knowns)
-				if rec != nil && (rec.HasErrors() || !rec.HasWarnings()) {
-					res.Merge(rec)
-				}
-				ancs = append(ancs, anc...)
-				if len(ancs) > 0 {
-					return ancs, res
-				}
-			}
-		}
-	}
-	return ancs, res
 }
 
 //nolint:gocognit // refactor in a forthcoming PR
@@ -770,7 +723,7 @@ func (s *SpecValidator) validateParameters() *Result {
 	// - for each method, path is unique, regardless of path parameters
 	//   e.g. GET:/petstore/{id}, GET:/petstore/{pet}, GET:/petstore are
 	//   considered duplicate paths, if StrictPathParamUniqueness is enabled.
-	// - each parameter should have a unique `name` and `type` combination
+	// - each parameter should have a unique `name` and `in` combination
 	// - each operation should have only 1 parameter of type body
 	// - there must be at most 1 parameter in body
 	// - parameters with pattern property must specify valid patterns
@@ -778,6 +731,7 @@ func (s *SpecValidator) validateParameters() *Result {
 	// - path param must be required
 	res := validatorPools.results.Borrow()
 	rexGarbledPathSegment := mustCompileRegexp(`.*[{}\s]+.*`)
+	var paramSchema *spec.Schema // shared by all operations: the first validator built on it expands it
 	operations := s.expandedAnalyzer().Operations()
 	for _, method := range sortedKeys(operations) {
 		pi := operations[method]
@@ -819,20 +773,13 @@ func (s *SpecValidator) validateParameters() *Result {
 			// NOTE: should be done after param expansion
 			res.Merge(s.checkUniqueParams(path, method, op))
 
-			// pick the root schema from the swagger specification which describes a parameter
-			origSchema, ok := s.schema.Definitions["parameter"]
-			if !ok {
-				panic("unexpected swagger schema: missing #/definitions/parameter")
-			}
-			// clone it once to avoid expanding a global schema (e.g. swagger spec)
-			paramSchema, err := deepCloneSchema(origSchema)
-			if err != nil {
-				panic(fmt.Errorf("can't clone schema: %w", err))
+			if paramSchema == nil {
+				paramSchema = s.cloneParameterSchema()
 			}
 
 			for _, pr := range paramHelp.safeExpandedParamsFor(path, method, op.ID, res, s) {
 				// An expanded parameter must validate the Parameter schema (an unexpanded $ref always passes high-level schema validation)
-				schv := newSchemaValidator(&paramSchema, s.schema, s.parameterPath(path, method, pr.In, pr.Name), s.KnownFormats, s.schemaOptions)
+				schv := newSchemaValidator(paramSchema, s.schema, s.parameterPath(path, method, pr.In, pr.Name), s.KnownFormats, s.schemaOptions)
 				var obj any
 				if err := jsonutils.FromDynamicJSON(pr, &obj); err != nil {
 					res.addErrorsAt(s.parameterPath(path, method, pr.In, pr.Name), err)
@@ -997,35 +944,6 @@ func (s *SpecValidator) firstUnresolvableRef() pathSegments {
 	return first
 }
 
-func (s *SpecValidator) checkUniqueParams(path, method string, op *spec.Operation) *Result {
-	// Check for duplicate parameters declaration in param section.
-	// Each parameter should have a unique `name` and `type` combination
-	// NOTE: this could be factorized in analysis (when constructing the params map)
-	// However, there are some issues with such a factorization:
-	// - analysis does not seem to fully expand params
-	// - param keys may be altered by x-go-name
-	res := validatorPools.results.Borrow()
-	pnames := make(map[string]struct{})
-
-	if op.Parameters != nil { // Safeguard
-		for _, ppr := range op.Parameters {
-			var ok bool
-			pr, red := paramHelp.resolveParam(path, method, op.ID, &ppr, s) //#nosec
-			res.Merge(red)
-
-			if pr != nil && pr.Name != "" { // params with empty name does no participate the check
-				key := fmt.Sprintf("%s#%s", pr.In, pr.Name)
-
-				if _, ok = pnames[key]; ok {
-					res.addErrorsAt(s.parameterPath(path, method, pr.In, pr.Name), duplicateParamNameMsg(pr.In, pr.Name, op.ID))
-				}
-				pnames[key] = struct{}{}
-			}
-		}
-	}
-	return res
-}
-
 // expandedAnalyzer returns expanded.Analyzer when it is available.
 // otherwise just analyzer.
 func (s *SpecValidator) expandedAnalyzer() *analysis.Spec {
@@ -1033,6 +951,23 @@ func (s *SpecValidator) expandedAnalyzer() *analysis.Spec {
 		return s.expanded.Analyzer
 	}
 	return s.analyzer
+}
+
+// cloneParameterSchema returns a copy of the schema which describes a parameter in the swagger specification.
+//
+// Validators expand the schema they are given in place. The copy keeps s.schema unchanged.
+func (s *SpecValidator) cloneParameterSchema() *spec.Schema {
+	origSchema, ok := s.schema.Definitions["parameter"]
+	if !ok {
+		panic("unexpected swagger schema: missing #/definitions/parameter")
+	}
+
+	paramSchema, err := deepCloneSchema(origSchema)
+	if err != nil {
+		panic(fmt.Errorf("can't clone schema: %w", err))
+	}
+
+	return &paramSchema
 }
 
 // deepCloneSchema returns a copy of src that shares nothing with it.

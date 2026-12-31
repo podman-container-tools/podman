@@ -18,19 +18,22 @@ Supports JSON and YAML documents.
 
 ## Announcements
 
+* **2026-12-28** : v0.27.1 is out
+
 * **2026-12-15** : deprecation notice for YAML helpers
   * `fmts.YAMLToJSON` and `fmts.BytesToYAMLDoc` are deprecated and will be moved to a noop in a forthcoming release.
     Other go-openapi libraries and go-swagger have already migrated.
     Please use instead `github.com/go-openapi/swag/yamlutils.BytesToJSON`.
-
-* **2025-12-19** : new community chat on discord
-  * a new discord community channel is available to be notified of changes and support users
 
 You may join the discord community by clicking the invite link on the discord badge (also above). [![Discord Channel][discord-badge]][discord-url]
 
 ## Status
 
 API is stable.
+
+See the activity of all go-openapi projects at a glance [here][dashboard-url].
+
+Monitor all security fixes and releases at a glance [there][security-url].
 
 ## Import this library in your project
 
@@ -154,3 +157,5 @@ Maintainers can cut a new release by either:
 [contributing-doc-site]: https://go-openapi.github.io/doc-site/contributing/contributing/index.html
 [maintainers-doc-site]: https://go-openapi.github.io/doc-site/maintainers/index.html
 [style-doc-site]: https://go-openapi.github.io/doc-site/contributing/style/index.html
+[dashboard-url]: https://go-openapi.github.io/doc-site/dashboard
+[security-url]: https://go-openapi.github.io/doc-site/security

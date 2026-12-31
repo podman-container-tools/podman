@@ -6,7 +6,7 @@ This policy outlines the commitment and practices of the go-openapi maintainers 
 
 | Version | Supported          |
 | ------- | ------------------ |
-| O.x     | :white_check_mark: |
+| 1.x     | :white_check_mark: |
 
 ## Vulnerability checks in place
 
@@ -19,6 +19,8 @@ We use:
 * [`govulncheck`][govulncheck-url]
 
 Reports are centralized in github security reports and visible only to the maintainers.
+
+See also our daily security report for all go-openapi projects [here][security-url].
 
 ## Reporting a vulnerability
 
@@ -35,3 +37,4 @@ Please follow the instructions provided by github to [Privately report a securit
 [trivy-url]: https://trivy.dev/docs/latest/getting-started
 [govulncheck-url]: https://go.dev/blog/govulncheck
 [github-guidance-url]: https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability#privately-reporting-a-security-vulnerability
+[security-url]: https://go-openapi.github.io/doc-site/security

@@ -11,11 +11,13 @@ type {{ .GoName }} interface {
         runtime.ContextValidatable
   {{- end }}
   {{ range .AllOf }}
-    {{- if .IsAnonymous }}
+    {{- if or .IsAnonymous .IsFlatMember }}
       {{ range .Properties }}
         {{ if $.IsTuple }}{{ template "tuplefieldIface" . }}{{ else }}{{template "iface" . }}{{ end }}
       {{- end }}
-      {{ template "mapOrSliceGetter" . }}
+      {{- if not .HasAdditionalProperties }}{{/* the impl holds the map as an exported field: no getter */}}
+        {{ template "mapOrSliceGetter" . }}
+      {{- end }}
     {{- else }}
       {{ .GoType }}
     {{- end }}
@@ -31,11 +33,11 @@ type {{ .GoName }} interface {
   }
 
   type {{ camelize .Name }} {{ template "schemaBody" . }}{{/* unexported implementation of the interface (TODO(fred): atm, this is not used, issue #232) */}}
-  {{- range .Properties }}
+  {{- range (or .ChainProperties .Properties) }}
 
     // {{ .GoName}} gets the {{ humanize .Name }} of this polymorphic type
     func ({{ $.ReceiverName}} *{{ camelize $.Name}}) {{ .GoName}}() {{ template "schemaType" . }}{
-      {{- if eq $.DiscriminatorField .Name }}
+      {{- if $.IsDiscriminator .OriginalName }}
         return {{ printf "%q" $.DiscriminatorValue }}
       {{- else }}
         return {{ $.ReceiverName }}.{{camelize .Name}}Field
@@ -44,10 +46,236 @@ type {{ .GoName }} interface {
 
     // Set{{ .GoName}} sets the {{ humanize .Name }} of this polymorphic type
     func ({{ $.ReceiverName}} *{{ camelize $.Name}}) Set{{ .GoName}}(val {{ template "schemaType" . }}) {
-      {{- if ne $.DiscriminatorField .Name }}
+      {{- if not ($.IsDiscriminator .OriginalName) }}
         {{ $.ReceiverName }}.{{camelize .Name}}Field = val
       {{- end }}
     }
   {{- end }}{{/* TODO(fred): AdditionalProperties */}}
+  {{ template "polymorphicImplSerializer" . }}
+  {{- if .WantsDeepCopy }}
+    {{ template "serializersDeepCopy" . }}
+  {{- end }}
   {{ template "serializersPolymorphic" . }}
 {{- end }}
+
+{{- define "undeclaredKeysRejected" }}{{/* a GenUndeclaredKeys with Reject, after the keys are read in _keys */}}
+  // reject the keys that no member declares
+  for k := range _keys {
+    {{- if .Declared }}
+    switch k {
+    case {{ range $i, $k := .Declared }}{{ if $i }}, {{ end }}{{ printf "%q" $k }}{{ end }}:
+      continue
+    }
+    {{- end }}
+    return fmt.Errorf("json: unknown field %q", k)
+  }
+{{- end }}
+
+{{- define "polymorphicDecoder" }}
+  {{- /*
+    polymorphicDecoder renders a function literal that decodes a JSON value into a polymorphic value, or into an array
+    or a map of them, at any depth: func(json.RawMessage) (GoType, error).
+
+    Each level of a container is a closure of its own, which calls the decoder of its elements.
+  */ -}}
+func(raw json.RawMessage) ({{ .GoType }}, error) {
+  {{- if .PolyKind.IsPolymorphicValue }}
+  if len(raw) == 0 || string(raw) == "null" {
+    return nil, nil
+  }
+
+  return {{ .PolyFactory }}(bytes.NewReader(raw), runtime.JSONConsumer())
+  {{- else if .IsArray }}
+  if len(raw) == 0 { // an absent property
+    return nil, nil
+  }
+  var elements []json.RawMessage
+  if err := json.Unmarshal(raw, &elements); err != nil {
+    return nil, err
+  }
+  if elements == nil {
+    return nil, nil
+  }
+
+  decode := {{ template "polymorphicDecoder" .Items }}
+  result := make({{ .GoType }}, 0, len(elements))
+  for _, element := range elements {
+    value, err := decode(element)
+    if err != nil {
+      return nil, err
+    }
+    result = append(result, value)
+  }
+
+  return result, nil
+  {{- else }}
+  if len(raw) == 0 { // an absent property
+    return nil, nil
+  }
+  var elements map[string]json.RawMessage
+  if err := json.Unmarshal(raw, &elements); err != nil {
+    return nil, err
+  }
+  if elements == nil {
+    return nil, nil
+  }
+
+  decode := {{ template "polymorphicDecoder" .AdditionalProperties }}
+  result := make({{ .GoType }}, len(elements))
+  for key, element := range elements {
+    value, err := decode(element)
+    if err != nil {
+      return nil, err
+    }
+    result[key] = value
+  }
+
+  return result, nil
+  {{- end }}
+}
+{{- end }}
+
+
+{{- define "polymorphicImplSerializer" }}
+  {{- /*
+    polymorphicImplSerializer renders the JSON methods of the unexported struct behind a base or an intermediate type.
+    The factory decodes into it a value whose discriminator names this type: its fields are unexported, so json would
+    fill none of them.
+  */ -}}
+  {{- $impl := camelize .Name }}
+// UnmarshalJSON unmarshals a {{ $impl }} from a JSON value whose {{ escapeDoubleQuoted .DiscriminatorField }} is {{ printf "%q" .DiscriminatorValue }}
+func ({{ .ReceiverName }} *{{ $impl }}) UnmarshalJSON(raw []byte) error {
+  {{- if and .UndeclaredKeys .UndeclaredKeys.Reject }}
+  var _keys map[string]json.RawMessage
+  if err := json.Unmarshal(raw, &_keys); err != nil {
+    return err
+  }
+    {{- template "undeclaredKeysRejected" .UndeclaredKeys }}
+
+  {{- end }}
+  var data struct {
+  {{- range (or .ChainProperties .Properties) }}
+    {{- if $.IsDiscriminator .OriginalName }}
+    {{ .GoName }} {{ template "schemaType" . }} {{ jsonFieldTag .OriginalName false false }}
+    {{- else if .PolyKind.HoldsPolymorphic }}
+    {{ .GoName }} json.RawMessage {{ jsonFieldTag .OriginalName (and (not .Required) .IsEmptyOmitted) .IsJSONString }}
+    {{- else }}
+    {{ .GoName }} {{ template "schemaType" . }} {{ jsonFieldTag .OriginalName (and (not .Required) .IsEmptyOmitted) .IsJSONString }}
+    {{- end }}
+  {{- end }}
+  }
+  dec := json.NewDecoder(bytes.NewReader(raw))
+  dec.UseNumber()
+  if err := dec.Decode(&data); err != nil {
+    return err
+  }
+
+  var result {{ $impl }}
+  {{- range (or .ChainProperties .Properties) }}
+    {{- if $.IsDiscriminator .OriginalName }}
+  if data.{{ .GoName }} != result.{{ .GoName }}() {
+    /* Not the type we're looking for. */
+    return errors.New(422, "invalid {{ escapeDoubleQuoted .OriginalName }} value: %q", data.{{ .GoName }})
+  }
+    {{- else if .PolyKind.HoldsPolymorphic }}
+  {
+    decode := {{ template "polymorphicDecoder" . }}
+    decoded, err := decode(data.{{ .GoName }})
+    if err != nil {
+      return err
+    }
+    result.{{ camelize .Name }}Field = decoded
+  }
+    {{- else }}
+  result.{{ camelize .Name }}Field = data.{{ .GoName }}
+    {{- end }}
+  {{- end }}
+  {{- with .ImplKeys }}
+
+  // the keys that no property declares
+  var rawProps map[string]json.RawMessage
+  if err := json.Unmarshal(raw, &rawProps); err != nil {
+    return err
+  }
+  for k, v := range rawProps {
+    {{- if .Declared }}
+    switch k {
+    case {{ range $i, $k := .Declared }}{{ if $i }}, {{ end }}{{ printf "%q" $k }}{{ end }}:
+      continue
+    }
+    {{- end }}
+    var value {{ template "schemaType" .Value }}
+    if err := json.Unmarshal(v, &value); err != nil {
+      return err
+    }
+    if result.{{ .Field }} == nil {
+      result.{{ .Field }} = make(map[string]{{ template "schemaType" .Value }})
+    }
+    result.{{ .Field }}[k] = value
+  }
+  {{- end }}
+  *{{ .ReceiverName }} = result
+
+  return nil
+}
+
+// MarshalJSON marshals a {{ $impl }} to a JSON value, {{ escapeDoubleQuoted .DiscriminatorField }} included
+func ({{ .ReceiverName }} {{ $impl }}) MarshalJSON() ([]byte, error) {
+  {{- if or .ImplKeys .DiscriminatorUndeclared }}
+  props, err := json.Marshal(struct {
+  {{- else }}
+  return json.Marshal(struct {
+  {{- end }}
+  {{- range (or .ChainProperties .Properties) }}
+    {{- if $.IsDiscriminator .OriginalName }}
+    {{ .GoName }} {{ template "schemaType" . }} {{ jsonFieldTag .OriginalName false false }}
+    {{- else }}
+    {{ .GoName }} {{ template "schemaType" . }} {{ jsonFieldTag .OriginalName (and (not .Required) .IsEmptyOmitted) .IsJSONString }}
+    {{- end }}
+  {{- end }}
+  }{
+  {{- range (or .ChainProperties .Properties) }}
+    {{ .GoName }}: {{ $.ReceiverName }}.{{ .GoName }}(),
+  {{- end }}
+  })
+  {{- if .DiscriminatorUndeclared }}
+  if err != nil {
+    return nil, err
+  }
+  parts := [][]byte{props}
+  // the discriminator is not a property
+  discriminator, err := json.Marshal(map[string]string{ {{ $value := .DiscriminatorValue }}{{ range .UndeclaredDiscriminators }}{{ printf "%q" . }}: {{ printf "%q" $value }}, {{ end }} })
+  if err != nil {
+    return nil, err
+  }
+  parts = append(parts, discriminator)
+    {{- with .ImplKeys }}
+  if len({{ $.ReceiverName }}.{{ .Field }}) > 0 {
+    additional, err := json.Marshal({{ $.ReceiverName }}.{{ .Field }})
+    if err != nil {
+      return nil, err
+    }
+    parts = append(parts, additional)
+  }
+    {{- end }}
+
+  return jsonutils.ConcatJSON(parts...), nil
+  {{- else }}
+    {{- with .ImplKeys }}
+  if err != nil {
+    return nil, err
+  }
+  if len({{ $.ReceiverName }}.{{ .Field }}) == 0 {
+    return props, nil
+  }
+  additional, err := json.Marshal({{ $.ReceiverName }}.{{ .Field }})
+  if err != nil {
+    return nil, err
+  }
+
+  return jsonutils.ConcatJSON(props, additional), nil
+    {{- end }}
+  {{- end }}
+}
+{{- end }}
+

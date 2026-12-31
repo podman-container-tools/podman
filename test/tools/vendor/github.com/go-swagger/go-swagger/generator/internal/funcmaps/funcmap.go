@@ -72,7 +72,7 @@ func namingFuncMap(lang *language.Options) template.FuncMap {
 // goswaggerFuncMap returns the functions that only go-swagger uses.
 func goswaggerFuncMap() template.FuncMap {
 	return template.FuncMap{
-		"cleanupEnumVariant": cleanupEnumVariant,
+		"cleanupEnumVariant": CleanupEnumVariant,
 		"hasInsecure": func(schemes []string) bool {
 			return stringutils.ContainsStringsCI(schemes, "http") || stringutils.ContainsStringsCI(schemes, "ws")
 		},
@@ -85,7 +85,27 @@ func goswaggerFuncMap() template.FuncMap {
 		"belowIntegerRange": belowIntegerRange,
 		"formatNumber":      formatNumber,
 		"toSlash":           filepath.ToSlash,
+		"hasExtension":      hasExtension,
+		"extension":         extension,
 	}
+}
+
+// hasExtension returns true when ext holds the vendor extension key.
+//
+// The key matches as written in the spec: "x-Foo" does not match "x-foo".
+// Use it in a custom template, on the Extensions field of the data: {{ if hasExtension .Extensions "x-foo" }}.
+func hasExtension(ext map[string]any, key string) bool {
+	_, ok := ext[key]
+
+	return ok
+}
+
+// extension returns the value of the vendor extension key in ext, or nil.
+//
+// The key matches as written in the spec. The value is decoded from JSON or YAML: a string, a bool,
+// a float64, a []any or a map[string]any.
+func extension(ext map[string]any, key string) any {
+	return ext[key]
 }
 
 // debugFuncMap returns functions to explore and debug templates.
@@ -118,9 +138,9 @@ var enumVariantReplacer = strings.NewReplacer(
 	"/", "-Slash-",
 )
 
-// cleanupEnumVariant spells out the symbols of an enum value before it becomes the name of a constant:
+// CleanupEnumVariant spells out the symbols of an enum value before it becomes the name of a constant:
 // "2.4Ghz" gives "2-Dot-4Ghz".
-func cleanupEnumVariant(in string) string {
+func CleanupEnumVariant(in string) string {
 	return enumVariantReplacer.Replace(in)
 }
 

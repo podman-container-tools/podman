@@ -215,8 +215,7 @@ func BindForm(r *http.Request, opts ...BindOption) (fatal bool, err error) {
 		// Body-cap hit gets the 413 status; everything else maps to a
 		// 400 ParseError. parseFormBody returns the raw stdlib error
 		// in both cases — the HTTP-aware wrapping happens here.
-		var maxBytesErr *http.MaxBytesError
-		if stderrors.As(perr, &maxBytesErr) {
+		if _, ok := stderrors.AsType[*http.MaxBytesError](perr); ok {
 			return true, errors.New(http.StatusRequestEntityTooLarge, "formData: %v", perr)
 		}
 		return true, errors.NewParseError("body", "formData", "", perr)

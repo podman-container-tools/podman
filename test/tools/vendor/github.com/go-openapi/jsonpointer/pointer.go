@@ -241,7 +241,32 @@ func (p *Pointer) parse(jsonPointerString string) error {
 	}
 
 	referenceTokens := strings.Split(jsonPointerString, pointerSeparator)
+
+	for _, token := range referenceTokens[1:] {
+		if err := validateEscapes(token); err != nil {
+			return err
+		}
+	}
+
 	p.referenceTokens = append(p.referenceTokens, referenceTokens[1:]...)
+
+	return nil
+}
+
+// validateEscapes reports whether token only uses "~" as part of the RFC 6901
+// escape sequences "~0" and "~1". A "~" followed by anything else (or ending
+// the token) is not a valid reference token: the key it meant to address must
+// be written with "~0" instead, e.g. the key "~2" is addressed as "~02".
+func validateEscapes(token string) error {
+	for i := 0; i < len(token); i++ {
+		if token[i] != '~' {
+			continue
+		}
+		if i+1 >= len(token) || (token[i+1] != '0' && token[i+1] != '1') {
+			return errInvalidEscape(token)
+		}
+		i++
+	}
 
 	return nil
 }

@@ -10,8 +10,7 @@
 //   - Keys. [MapKeyString] names a decoded mapping key, [KeyText] names a scalar key for a JSON object,
 //     and [StandsOnNothing] finds a key with no node under it.
 //   - Entries. [EachEntryOwnFirst] and [MapEntriesOwnFirst] return a mapping's own entries before the ones a "<<"
-//     merges in, and [EachMergedEntry] reads the merged ones. A reader that fills a field only once then gives an
-//     own key precedence over a merged one.
+//     merges in. A reader that fills a field only once then gives an own key precedence over a merged one.
 //   - Repeated keys. The parser records a repeated key and rejects nothing. [RefuseDuplicateKeys], [RefuseRepeats]
 //     and [RefuseOrderedMapDuplicates] return an error for the first repeat it recorded, and [NewAllowedRepeat]
 //     finds the repeats [github.com/go-openapi/go-yaml/codec.AllowDuplicateMapKey] lets through.

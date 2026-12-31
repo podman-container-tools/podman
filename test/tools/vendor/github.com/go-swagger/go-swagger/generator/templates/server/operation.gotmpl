@@ -120,6 +120,7 @@ func ({{ .ReceiverName }} *{{ pascalize .Name }}) ServeHTTP(rw http.ResponseWrit
 }
 
 {{ range .ExtraSchemas }}
+{{- template "validationConstants" . }}
 {{ template "docstring" (dict "Ctx" . "Lead" (printf "%s " .GoName)) }}
 //
 // swagger:model {{ escapeDoubleQuoted .Name }}

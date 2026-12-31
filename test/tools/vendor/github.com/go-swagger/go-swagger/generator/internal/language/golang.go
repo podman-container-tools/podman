@@ -7,19 +7,12 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"io"
-	"io/fs"
-	"os"
-	"path/filepath"
-	"regexp"
-	goruntime "runtime"
 	"strings"
 
 	"github.com/go-openapi/codegen/formatting"
 	"github.com/go-openapi/codegen/formatting/enable/gofumpt"
+	"github.com/go-openapi/codegen/genapp"
 )
-
-var moduleRe = regexp.MustCompile(`module[ \t]+([^\s]+)`)
 
 // GolangOpts returns [Options] for rendering items as golang code.
 func GolangOpts(extraInitialisms ...string) *Options {
@@ -42,29 +35,36 @@ func GolangOpts(extraInitialisms ...string) *Options {
 	return opts
 }
 
-// defaultGoFormatFunc formats go code with [formatting.Format].
+// GoFormatOptions returns the [formatting] options that format generated go code, for fmtOpts
+// applied on top of [DefaultFormatOpts].
 //
-// It never adds an import: a template writes every import its code may need, and the formatter
-// drops those the code does not use. Pruning is forced, so a bare import is taken to bind the name
-// its path ends with. A template imports a package whose name differs from its path with an alias.
+// The formatter never adds an import: a template writes every import its code may need, and the
+// formatter drops those the code does not use. Pruning is forced, so a bare import is taken to bind
+// the name its path ends with. A template imports a package whose name differs from its path with
+// an alias.
 //
 // A package may be imported under several names, since x-go-type lets a spec name the import of each
 // type. A name bound to two packages fails.
+func GoFormatOptions(fmtOpts ...FormatOption) []formatting.Option {
+	o := FormatOptsWithDefault(fmtOpts)
+
+	opts := []formatting.Option{
+		formatting.WithImportGroups(o.LocalPrefixes...),
+		formatting.WithForceImportsPruning(),
+		formatting.WithPackagesUnderSeveralNames(),
+	}
+	if o.GoFumpt {
+		opts = append(opts, formatting.WithGoFumpt())
+	}
+
+	return opts
+}
+
+// defaultGoFormatFunc formats go code with [formatting.Format] and [GoFormatOptions].
 func defaultGoFormatFunc() FormatterFunc {
 	return func(_ string, content []byte, fmtOpts ...FormatOption) ([]byte, error) {
-		o := FormatOptsWithDefault(fmtOpts)
-
-		opts := []formatting.Option{
-			formatting.WithImportGroups(o.LocalPrefixes...),
-			formatting.WithForceImportsPruning(),
-			formatting.WithPackagesUnderSeveralNames(),
-		}
-		if o.GoFumpt {
-			opts = append(opts, formatting.WithGoFumpt())
-		}
-
 		var buf bytes.Buffer
-		if _, err := formatting.Format(&buf, content, opts...); err != nil {
+		if _, err := formatting.Format(&buf, content, GoFormatOptions(fmtOpts...)...); err != nil {
 			return nil, err
 		}
 
@@ -110,191 +110,26 @@ func defaultGoDirnameFunc() MangleFunc {
 
 // DefaultGoBaseImportErr resolves the Go import path for the given target directory.
 //
-// It uses the enclosing go.mod. It reads GOPATH, or the home directory when GOPATH is unset, only when no go.mod
-// encloses target.
+// It calls [genapp.PackagePath]: the module path of the enclosing go.mod, followed by the way down to target. Without
+// a go.mod, it uses the path under GOPATH/src, reading GOPATH or the home directory when GOPATH is unset.
 func DefaultGoBaseImportErr(target string) (string, error) {
 	return defaultGoBaseImportErr(target)
 }
 
 func defaultGoBaseImportErr(target string) (string, error) {
-	target = filepath.Clean(target)
 	if target == "" {
 		target = "."
 	}
 
-	targetAbsPath, err := filepath.Abs(target)
-	if err != nil {
-		return "", fmt.Errorf("could not evaluate base import path with target %q: %w", target, err)
+	pth, err := genapp.PackagePath(target)
+	if errors.Is(err, genapp.ErrNoModule) {
+		return "", fmt.Errorf(
+			`target must reside inside a location within $GOPATH/src or be a module: generate with --init-module, or run "go mod init" in the target: %w`,
+			err,
+		)
 	}
 
-	targetAbsPathExtended, err := filepath.EvalSymlinks(targetAbsPath)
-	if err != nil {
-		return "", fmt.Errorf("could not evaluate base import path with target %q (with symlink resolution): %w", targetAbsPath, err)
-	}
-
-	mod, goModuleAbsPath, err := tryResolveModule(targetAbsPath)
-	switch {
-	case err != nil:
-		return "", fmt.Errorf("failed to resolve module using go.mod file: %w", err)
-	case mod != "":
-		relTgt := relPathToRelGoPath(goModuleAbsPath, targetAbsPath)
-		if !strings.HasSuffix(mod, relTgt) {
-			return filepath.ToSlash(mod + relTgt), nil
-		}
-
-		return filepath.ToSlash(mod), nil
-	}
-
-	gopath := os.Getenv("GOPATH")
-	if gopath == "" {
-		homeDir, herr := os.UserHomeDir()
-		if herr != nil {
-			return "", fmt.Errorf("could not evaluate home dir for current user: %w", herr)
-		}
-
-		gopath = filepath.Join(homeDir, "go")
-	}
-
-	pth, err := exploreGoPath(gopath, targetAbsPath, targetAbsPathExtended)
-	if err != nil {
-		return "", err
-	}
-
-	if pth == "" {
-		return "", errors.New(`target must reside inside a location within $GOPATH/src or be a module: generate with --init-module, or run "go mod init" in the target`)
-	}
-
-	return filepath.ToSlash(pth), nil
-}
-
-func exploreGoPath(gopath, targetAbsPath, targetAbsPathExtended string) (pth string, err error) {
-	for _, gp := range filepath.SplitList(gopath) {
-		_, err := os.Stat(filepath.Join(gp, "src")) //nolint:gosec // GOPATH traversal is expected
-		if err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
-
-			return "", err
-		}
-
-		gopathExtended, err := filepath.EvalSymlinks(gp)
-		if err != nil {
-			return "", err
-		}
-
-		gopathExtended = filepath.Join(gopathExtended, "src")
-		gp = filepath.Join(gp, "src")
-
-		if ok, relativepath := CheckPrefixAndFetchRelativePath(targetAbsPath, gp); ok {
-			pth = relativepath
-			break
-		}
-
-		if ok, relativepath := CheckPrefixAndFetchRelativePath(targetAbsPath, gopathExtended); ok {
-			pth = relativepath
-			break
-		}
-
-		if ok, relativepath := CheckPrefixAndFetchRelativePath(targetAbsPathExtended, gopathExtended); ok {
-			pth = relativepath
-			break
-		}
-	}
-
-	return pth, nil
-}
-
-// resolveGoModFile opens the first go.mod found walking up from dir.
-//
-// Like the go command, it skips a go.mod it cannot stat, whatever the reason: a WASI runtime, for one, returns EBADF
-// for a path outside its preopened directories. It returns [fs.ErrNotExist] when the walk reaches the root.
-func resolveGoModFile(dir string) (*os.File, string, error) {
-	goModPath := filepath.Join(dir, "go.mod")
-	if info, err := os.Stat(goModPath); err != nil || info.IsDir() {
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return nil, "", fs.ErrNotExist
-		}
-
-		return resolveGoModFile(parent)
-	}
-
-	f, err := os.Open(goModPath)
-	if err != nil {
-		return nil, "", err
-	}
-
-	return f, dir, nil
-}
-
-func relPathToRelGoPath(modAbsPath, absPath string) string {
-	if absPath == "." {
-		return ""
-	}
-
-	path := strings.TrimPrefix(absPath, modAbsPath)
-	pathItems := strings.Split(path, string(filepath.Separator))
-	return strings.Join(pathItems, "/")
-}
-
-// EnclosingModule finds the go.mod that BaseImport reads for dir.
-//
-// It walks up from the absolute path of dir and returns the module path declared by the first go.mod it finds, and the
-// directory holding it. It returns empty strings when no go.mod encloses dir.
-func EnclosingModule(dir string) (modulePath, moduleDir string, err error) {
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		return "", "", fmt.Errorf("could not resolve %q: %w", dir, err)
-	}
-
-	return tryResolveModule(abs)
-}
-
-func tryResolveModule(baseTargetPath string) (string, string, error) {
-	f, goModAbsPath, err := resolveGoModFile(baseTargetPath)
-	switch {
-	case os.IsNotExist(err):
-		return "", "", nil
-	case err != nil:
-		return "", "", err
-	}
-	defer func() {
-		_ = f.Close()
-	}()
-
-	src, err := io.ReadAll(f)
-	if err != nil {
-		return "", "", err
-	}
-
-	match := moduleRe.FindSubmatch(src)
-	const matchSubExpression = 2
-	if len(match) != matchSubExpression {
-		return "", "", nil
-	}
-
-	return string(match[1]), goModAbsPath, nil
-}
-
-// CheckPrefixAndFetchRelativePath checks if childpath is under parentpath
-// and returns the relative path if so.
-func CheckPrefixAndFetchRelativePath(childpath string, parentpath string) (bool, string) {
-	cp, pp := childpath, parentpath
-	if goruntime.GOOS == "windows" {
-		cp = strings.ToLower(cp)
-		pp = strings.ToLower(pp)
-	}
-
-	if strings.HasPrefix(cp, pp) {
-		pth, err := filepath.Rel(parentpath, childpath)
-		if err != nil {
-			return false, ""
-		}
-		return true, pth
-	}
-
-	return false, ""
+	return pth, err
 }
 
 func goOtherReservedSuffixes() map[string]bool {

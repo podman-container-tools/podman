@@ -61,33 +61,49 @@ func (x *KeyIndex) grow(n int, keyAt func(int) any) {
 	}
 }
 
-// NameIndex reports whether a name is among the member names of a JSON object.
+// NameIndex finds a name among the member names of a JSON object.
 //
 // The caller holds the names in a slice, and only appends to it. The zero value is ready to use.
 type NameIndex struct {
-	names map[string]struct{}
+	names map[string]int
 	// indexed counts the names already entered in names.
 	indexed int
 }
 
 // Holds reports whether name is one of the n names that nameAt returns.
 func (x *NameIndex) Holds(n int, nameAt func(int) string, name string) bool {
+	return x.Index(n, nameAt, name) >= 0
+}
+
+// Index returns the index of the first of the n names that nameAt returns to equal name, or -1.
+func (x *NameIndex) Index(n int, nameAt func(int) string, name string) int {
 	if n < indexFrom {
 		for i := range n {
 			if nameAt(i) == name {
-				return true
+				return i
 			}
 		}
 
-		return false
+		return -1
 	}
 
 	if x.names == nil {
-		x.names = make(map[string]struct{}, 2*n)
+		x.names = make(map[string]int, 2*n)
 	}
 	for ; x.indexed < n; x.indexed++ {
-		x.names[nameAt(x.indexed)] = struct{}{}
+		if name := nameAt(x.indexed); !x.holds(name) {
+			x.names[name] = x.indexed
+		}
 	}
+	if i, held := x.names[name]; held {
+		return i
+	}
+
+	return -1
+}
+
+// holds reports whether names has an entry for name. Index keeps the first entry for a name a slice repeats.
+func (x *NameIndex) holds(name string) bool {
 	_, held := x.names[name]
 
 	return held

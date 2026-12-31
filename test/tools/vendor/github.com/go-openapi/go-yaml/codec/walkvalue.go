@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
 	"reflect"
 	"slices"
@@ -20,6 +21,7 @@ import (
 	"github.com/go-openapi/go-yaml/ast"
 	yamlerrors "github.com/go-openapi/go-yaml/errors"
 	"github.com/go-openapi/go-yaml/internal/limits"
+	"github.com/go-openapi/go-yaml/internal/merges"
 	"github.com/go-openapi/go-yaml/parser"
 	"github.com/go-openapi/go-yaml/token"
 )
@@ -136,10 +138,10 @@ type buildFrame struct {
 	keyIsString bool
 	hasKey      bool
 	merging     bool
-	// broughtByValue records that a "<<" brought in a key that a Go map lookup
-	// cannot match by value: a time.Time, a *big.Int, a *big.Float. An own key
-	// equal to it in YAML then replaces that entry.
-	broughtByValue bool
+	// source holds the value of the first "<<" until the mapping closes, and sources the values of the others, in
+	// document order. Few mappings hold a second one, and the first allocates nothing. See applySources.
+	source  heldSource
+	sources []heldSource
 	// floatKeys holds, for each float64 an own key decoded to, the name of that key. Two YAML keys may decode to
 	// one float64: "1.0" and "1.00000000000000000001". The parse records no repeat for them, so the mapping checks.
 	// keyTk holds the token of the key being written, for the error.
@@ -157,8 +159,11 @@ type buildFrame struct {
 	// element must be a mapping. deliver checks each one as it arrives, while
 	// its node is at hand for the error to point at.
 	mergeSource bool
-	// sources adds up the Source costs of the elements.
-	sources int
+	// holdsSources records that the sequence is the value of a "<<", directly or under an anchor or a tag, so that
+	// its mappings stay unmerged. See heldMapping.
+	holdsSources bool
+	// sourceCost adds up the Source costs of the elements.
+	sourceCost int
 
 	// property
 	//
@@ -208,7 +213,7 @@ func (b *valueBuilder) Enter(node ast.Node, at parser.Cursor) error {
 	}
 
 	if key, isKey := node.(ast.MapKeyNode); isKey && b.standsForAKey(at) && key.IsMergeKey() {
-		// "<<" names no key of its own. merge folds its entries into the
+		// "<<" names no key of its own. holdSource keeps its value for the
 		// mapping when the value below it arrives.
 		//
 		// Asked of a key alone. A TagNode is a MapKeyNode wherever it stands,
@@ -233,7 +238,10 @@ func (b *valueBuilder) Enter(node ast.Node, at parser.Cursor) error {
 		// tree-walking decoder does the same, and a caller comparing against
 		// "[]any{}" expects it.
 		b.stack = append(b.stack,
-			buildFrame{kind: frameSequence, asKey: at.IsKey(), seq: []any{}, mergeSource: b.mergingValue(at.IsKey())})
+			buildFrame{
+				kind: frameSequence, asKey: at.IsKey(), seq: []any{},
+				mergeSource: b.mergingValue(at.IsKey()), holdsSources: !at.IsKey() && b.standsAsSource(false),
+			})
 	case *ast.AnchorNode:
 		b.open = append(b.open, astutils.AnchorName(n.Name))
 		b.stack = append(b.stack, buildFrame{kind: frameProperty, asKey: at.IsKey(), node: node, mergedAt: b.merged})
@@ -273,6 +281,8 @@ func (b *valueBuilder) Leave(node ast.Node, _ parser.Closing) error {
 	}
 
 	frame := b.stack[len(b.stack)-1]
+	// The slot is cleared, so that the value built there does not live as long as the stack.
+	b.stack[len(b.stack)-1] = buildFrame{}
 	b.stack = b.stack[:len(b.stack)-1]
 
 	switch frame.kind {
@@ -287,6 +297,11 @@ func (b *valueBuilder) Leave(node ast.Node, _ parser.Closing) error {
 
 			return b.fail(err)
 		}
+		// A source with no "<<" of its own is delivered as any mapping is.
+		held := frame.source.value != nil && !frame.asKey && b.standsAsSource(true)
+		if !held && frame.source.value != nil {
+			frame = b.applySources(frame)
+		}
 		if frame.keyErr != nil {
 			if errors.Is(frame.keyErr, yamlerrors.ErrDuplicateKey) {
 				b.stack = append(b.stack, frame) // stands as decoded, like a repeat the parse records
@@ -295,11 +310,16 @@ func (b *valueBuilder) Leave(node ast.Node, _ parser.Closing) error {
 			return b.fail(frame.keyErr)
 		}
 		b.source = 1 + frame.entries
+		if held {
+			b.deliver(&heldMapping{frame: frame}, node, false)
+
+			break
+		}
 		built := frame.value()
 		b.keepFloatNames(built, frame.floatKeys)
 		b.deliver(built, node, frame.asKey)
 	case frameSequence:
-		b.source = frame.sources
+		b.source = frame.sourceCost
 		b.deliver(frame.seq, node, frame.asKey)
 	case frameProperty:
 		if frame.mergeKey {
@@ -522,6 +542,8 @@ func (b *valueBuilder) countMerged(read int) {
 func (b *valueBuilder) aliasValue(n *ast.AliasNode) any {
 	name := astutils.AnchorName(n.Value)
 	if v, named := b.named[name]; named {
+		v = b.settle(v)
+		b.named[name] = v
 		if b.share {
 			return v
 		}
@@ -707,7 +729,7 @@ func (b *valueBuilder) deliver(v any, node ast.Node, key bool) {
 			return
 		}
 		top.seq = append(top.seq, v)
-		top.sources = limits.Add(top.sources, b.source)
+		top.sourceCost = limits.Add(top.sourceCost, b.source)
 	default:
 		panic(fmt.Sprintf("codec: unknown frame kind %d", top.kind))
 	}
@@ -744,7 +766,7 @@ func (b *valueBuilder) deliverToMapping(top *buildFrame, v any, node ast.Node, k
 	if top.merging {
 		top.entries++
 		b.countMerged(b.source)
-		b.merge(top, v, node)
+		b.holdSource(top, v, node)
 		top.merging = false
 
 		return
@@ -803,14 +825,6 @@ func (f *buildFrame) put(value any) {
 		f.widen()
 	}
 	key := f.mapKey()
-	if f.broughtByValue {
-		// The mapping's own key replaces the entry brought in by a "<<" under an
-		// equal key: for a timestamp the same instant in any zone, for a wide number
-		// the same value.
-		if held, found := codecutils.SameKeyIn(f.anyKeyed, key); found {
-			delete(f.anyKeyed, held)
-		}
-	}
 	f.anyKeyed[key] = value
 }
 
@@ -874,7 +888,7 @@ func (f *buildFrame) bringOrdered(item MapItem) {
 	}
 }
 
-// holds reports whether the mapping already writes key. merge calls it before
+// holds reports whether the mapping already writes key. bringItem calls it before
 // bringing a key in.
 func (f *buildFrame) holds(key any) bool {
 	if f.anyKeyed != nil {
@@ -904,37 +918,129 @@ func (f *buildFrame) bring(key any, value any) {
 	if f.anyKeyed == nil {
 		f.widen()
 	}
-	if codecutils.ComparesByValue(key) {
-		f.broughtByValue = true
-	}
 	f.anyKeyed[key] = value
 }
 
-// merge folds the value named by a "<<" into the mapping holding it.
+// heldSource holds the value of a "<<", or an element of the sequence it names. at holds a copy of the token of its
+// node, for the error of a float key, and is nil for a mapping with none.
+type heldSource struct {
+	value any
+	at    *token.Token
+}
+
+// heldMapping holds a mapping written in place as the source of a "<<", when it merges sources in turn. It keeps them
+// beside its own entries.
 //
-// The merged entries are defaults: a key written by the mapping itself wins,
-// whichever side of the "<<" it stands on. merge writes them without
-// overwriting, and that gives the same result either way. A "<<" written first
-// fills an empty mapping, and the mapping's own keys replace the entries they
-// repeat. A "<<" written last finds those keys already there.
+// The mapping it merges into reads both. Merging the sources here would copy them again at each closing brace.
+// An alias of the mapping needs it whole: see settle.
+type heldMapping struct {
+	frame buildFrame
+	// built holds the merged mapping, once settle has built it.
+	built any
+}
+
+// holdSource keeps v, the value named by a "<<", for applySources to merge once the mapping closes.
 //
-// A "<<" takes a mapping or a sequence of them, and an earlier mapping of the
-// sequence wins over a later one.
-func (b *valueBuilder) merge(top *buildFrame, v any, node ast.Node) {
+// A "<<" takes a mapping or a sequence of them, and nothing else. A null is no mapping: holdSource rejects "<<:"
+// with no value, as the tree does.
+func (b *valueBuilder) holdSource(top *buildFrame, v any, node ast.Node) {
+	valid := isMappingValue(v)
 	switch t := v.(type) {
+	case MapSliceSeq:
+		// An "!!omap" is a sequence of one-entry mappings.
+		valid = true
+	case []any:
+		// The walk reaches a sequence through an anchor or an alias here, where the element's own node is not at
+		// hand. deliver checked a sequence written in place element by element as it was built.
+		valid = !slices.ContainsFunc(t, func(one any) bool { return !isMappingValue(one) })
+	}
+	if !valid {
+		top.refuseMerge(b.notAMapping(node))
+
+		return
+	}
+
+	held := heldSource{value: v}
+	if mayHoldFloatKeys(v) {
+		if tk := node.GetToken(); tk != nil {
+			c := *tk
+			held.at = &c
+		}
+	}
+	if top.source.value == nil {
+		top.source = held
+
+		return
+	}
+	top.sources = append(top.sources, held)
+}
+
+// mayHoldFloatKeys reports whether v, the value of a "<<", may bring in a float key.
+func mayHoldFloatKeys(v any) bool {
+	switch t := v.(type) {
+	case map[string]any:
+		return false
+	case MapSlice:
+		return slices.ContainsFunc(t.items, func(item MapItem) bool {
+			_, isFloat := item.Key.(float64)
+
+			return isFloat
+		})
+	default:
+		return true
+	}
+}
+
+// applySources merges the sources of f, whose own entries are written. It returns f with the merged entries added.
+func (b *valueBuilder) applySources(f buildFrame) buildFrame {
+	top := &f
+	first, others := [1]heldSource{top.source}, top.sources
+	top.source, top.sources = heldSource{}, nil
+
+	// read returns no error: bringFloat keeps its own on the mapping.
+	read := func(src heldSource) ([]heldSource, error) {
+		value := src.value
+		var nested []heldSource
+		if held, isHeld := value.(*heldMapping); isHeld {
+			value = held.built
+			if value == nil {
+				value, nested = held.frame.value(), append([]heldSource{held.frame.source}, held.frame.sources...)
+				b.bringAll(top, value, held.frame.floatKeys, src.at)
+
+				return nested, nil
+			}
+		}
+		if seq, isSeq := value.([]any); isSeq {
+			for _, one := range seq {
+				nested = append(nested, heldSource{value: one, at: src.at})
+			}
+
+			return nested, nil
+		}
+		b.bringAll(top, value, b.floatNamesOf(value), src.at)
+
+		return nil, nil
+	}
+	_ = merges.Fold(first[:], read)
+	_ = merges.Fold(others, read)
+
+	return f
+}
+
+// bringAll brings the entries of source, a mapping already built, into top. names holds the names of its float keys.
+func (b *valueBuilder) bringAll(top *buildFrame, source any, names codecutils.FloatNames, at *token.Token) {
+	switch t := source.(type) {
 	case MapSlice:
 		// Under UseOrderedMap every mapping the walk builds is a MapSlice, and so is every frame.
-		names := b.floatNamesOf(t)
 		for _, item := range t.items {
-			b.bringFloat(top, item.Key, names, node)
-			top.bringOrdered(item)
+			b.bringFloat(top, item.Key, names, at)
+			b.bringItem(top, item)
 		}
 	case MapSliceSeq:
-		// An "!!omap" is a sequence of one-entry mappings, and the merge reads each in turn. Its keys are unique,
+		// The merge reads each entry of an "!!omap" in turn. Its keys are unique,
 		// so the order of the entries decides nothing between them.
-		names := b.floatNamesOf(t)
 		for _, item := range t.items {
-			b.bringFloat(top, item.Key, names, node)
+			b.bringFloat(top, item.Key, names, at)
 			b.bringItem(top, item)
 		}
 	case map[string]any:
@@ -944,30 +1050,64 @@ func (b *valueBuilder) merge(top *buildFrame, v any, node ast.Node) {
 			}
 		}
 	case map[any]any:
-		names := b.floatNamesOf(t)
 		for key, value := range t {
-			b.bringFloat(top, key, names, node)
+			b.bringFloat(top, key, names, at)
 			if !top.holds(key) {
 				top.bring(key, value)
 			}
 		}
-	case []any:
-		for _, one := range t {
-			if !isMappingValue(one) {
-				// The walk reaches this case through an anchor or an alias, where
-				// the element's own node is not at hand. deliver checked a sequence
-				// written in place element by element as it was built.
-				top.refuseMerge(b.notAMapping(node))
-
-				return
-			}
-			b.merge(top, one, node)
-		}
-	default:
-		// "<<" takes a mapping or a sequence of them, and nothing else. A null
-		// is no mapping: merge rejects "<<:" with no value, as the tree does.
-		top.refuseMerge(b.notAMapping(node))
 	}
+}
+
+// settle returns v with every heldMapping in it merged, for an alias to read. It merges each one once.
+func (b *valueBuilder) settle(v any) any {
+	switch t := v.(type) {
+	case *heldMapping:
+		if t.built == nil {
+			frame := t.frame
+			// The copy leaves the frame's own entries as they are: the mapping it merges into still reads them.
+			frame.m, frame.anyKeyed = maps.Clone(frame.m), maps.Clone(frame.anyKeyed)
+			frame.own.items = slices.Clip(frame.own.items)
+			frame = b.applySources(frame)
+			t.built = frame.value()
+			b.keepFloatNames(t.built, frame.floatKeys)
+			t.frame = buildFrame{}
+		}
+
+		return t.built
+	case []any:
+		for i, one := range t {
+			if _, isHeld := one.(*heldMapping); isHeld {
+				t[i] = b.settle(one)
+			}
+		}
+	}
+
+	return v
+}
+
+// standsAsSource reports whether the node on top of the stack is the value of a "<<", directly or under anchors and
+// tags. With elements, it also reports true for an element of a sequence that is.
+//
+// It reports false under an "!!omap", which reads its mappings whole to count their entries.
+func (b *valueBuilder) standsAsSource(elements bool) bool {
+	for i := len(b.stack) - 1; i >= 0; i-- {
+		frame := &b.stack[i]
+		switch frame.kind {
+		case frameMapping:
+			return frame.merging
+		case frameSequence:
+			return elements && frame.holdsSources
+		case frameProperty:
+			if tag, isTag := frame.node.(*ast.TagNode); frame.asKey || isTag && codecutils.NamesOrderedMap(tag.URI) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+
+	return false
 }
 
 // bringFloat records the name of a float key that a "<<" brings in, and keeps an error for the mapping when another
@@ -975,14 +1115,14 @@ func (b *valueBuilder) merge(top *buildFrame, v any, node ast.Node) {
 //
 // names holds the names recorded for the source mapping. A key with no recorded name has the name its float64
 // gives, because its digits fit the float64.
-func (b *valueBuilder) bringFloat(top *buildFrame, key any, names codecutils.FloatNames, at ast.Node) {
+func (b *valueBuilder) bringFloat(top *buildFrame, key any, names codecutils.FloatNames, at *token.Token) {
 	f, isFloat := key.(float64)
 	if !isFloat || b.allowRepeats || b.stringKeys {
 		return
 	}
 	name := names.NameOf(f)
 	if held, collides := top.floatKeys.Collision(f, name); collides && top.keyErr == nil {
-		top.keyErr = yamlerrors.NewDuplicateKey(codecutils.FloatCollision(held, name), at.GetToken())
+		top.keyErr = yamlerrors.NewDuplicateKey(codecutils.FloatCollision(held, name), at)
 	}
 }
 
@@ -1099,7 +1239,8 @@ func underProperties(node ast.Node) ast.Node {
 
 // isMappingValue reports whether v is a mapping built by the walk: a Go map, or a MapSlice under UseOrderedMap.
 func isMappingValue(v any) bool {
-	if _, ordered := v.(MapSlice); ordered {
+	switch v.(type) {
+	case MapSlice, *heldMapping:
 		return true
 	}
 
@@ -1154,6 +1295,9 @@ func (b *valueBuilder) unwind() {
 			if frame.merging {
 				// The "<<" counts as an entry written, as on the tree, though unwind merges nothing.
 				frame.entries++
+			}
+			if frame.source.value != nil {
+				frame = b.applySources(frame)
 			}
 			v = frame.value()
 		case frameSequence:

@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/go-openapi/go-yaml/internal/limits"
+	"github.com/go-openapi/go-yaml/internal/merges"
 )
 
 // ErrMergeRefused is returned by [FoldMerges] for a "<<" entry whose value is neither a mapping nor a sequence of
@@ -31,12 +32,14 @@ var ErrMergeRefused = errors.New("the merge names no mapping")
 // 1.2 -- is an ordinary key, and stays.
 //
 // FoldMerges returns [ErrMergeRefused] for a "<<" that names no mapping, [ErrAliasCycle] for a merge whose source
-// holds it, and [ErrAliasBudget] for a tree whose merges read too many entries. The tree may be partly folded when it returns an error.
+// holds it, and [ErrAliasBudget] for a tree whose merges read too many entries or copy too many nodes. The tree may be partly folded when it returns an error.
 func FoldMerges(n Node) error {
 	names := &foldKeyNames{targets: make(map[Node]string)}
+	nodes := countNodes(n)
 	f := folder{folding: &folding{
 		dropped: make(map[Node]bool),
-		reader:  newMergeReader(countNodes(n), names.name),
+		reader:  newMergeReader(nodes, names.name),
+		budget:  limits.Values(nodes),
 	}}
 	Walk(f, n)
 	if f.err != nil || len(f.dropped) == 0 {
@@ -60,6 +63,9 @@ type folding struct {
 	// dropped holds every node under the "<<" entries the fold removed.
 	dropped map[Node]bool
 	reader  *mergeReader
+	// copied counts the nodes of the merged entries, which the fold clones, and budget bounds them. The reader counts
+	// an entry for one, whatever its value holds.
+	copied, budget int
 }
 
 // folder walks the tree.
@@ -91,6 +97,12 @@ func (f folder) Visit(n Node) Visitor {
 	}
 	for i, entry := range entries {
 		if merged[entry] {
+			f.copied += countNodes(entry)
+			if f.copied > f.budget {
+				f.err = fmt.Errorf("%w: the merged entries", ErrAliasBudget)
+
+				return nil
+			}
 			copied, _ := Clone(entry).(*MappingValueNode)
 			dropComments(copied)
 			entries[i] = copied
@@ -151,9 +163,10 @@ func (commentDropper) Visit(n Node) Visitor {
 type mergeReader struct {
 	// read counts the entries read from merge sources, and budget bounds them. See limits.Merges.
 	read, budget int
-	// costs holds what the merges of each mapping cost to read. FoldMerges folds a source before the mappings that
-	// name it, which then read it at no cost. Its cost still counts, so a chain of merges returns ErrAliasBudget
-	// whether the fold starts at the document or at the last mapping of the chain.
+	// costs holds what each mapping expanded so far costs as a source: itself, its entries, and its own merges.
+	// FoldMerges folds a source before the mappings that name it, which then find no "<<" in it. The cost still
+	// counts, so a chain of merges returns ErrAliasBudget whether the fold starts at the document or at the last
+	// mapping of the chain.
 	costs map[MapNode]int
 	// name returns the text two keys are compared by, and false for a key to leave uncompared.
 	name mergeKeyName
@@ -244,73 +257,79 @@ func (f *foldKeyNames) alias(alias *AliasNode) (string, bool) {
 // A "<<" that does not merge -- written bare without [github.com/go-openapi/go-yaml/parser.WithMergeKeys] under YAML
 // 1.2 -- is an ordinary key, and is written "<<".
 func (r *mergeReader) mergedEntries(mapping MapNode) ([]*MappingValueNode, map[*MappingValueNode]bool, error) {
-	return r.mergeWithin(mapping, make(map[MapNode]bool))
-}
-
-// mergeWithin is mergedEntries for a source being expanded. merging holds the sources open, to stop a merge that
-// reaches back into itself.
-func (r *mergeReader) mergeWithin(
-	mapping MapNode, merging map[MapNode]bool,
-) ([]*MappingValueNode, map[*MappingValueNode]bool, error) {
 	entries := entriesOf(mapping)
 	if !slices.ContainsFunc(entries, func(e *MappingValueNode) bool { return MergeOf(e).Verdict != NotAMerge }) {
-		// A mapping already folded holds no merge any more.
-		return entries, nil, r.count(r.costs[mapping])
+		return entries, nil, nil
 	}
-	before := r.read
 
 	var (
-		out     []*MappingValueNode
-		held    = make(map[int]bool)
-		merged  = make(map[*MappingValueNode]bool)
-		sources []MapNode
+		out    []*MappingValueNode
+		held   = make(map[int]bool)
+		merged = make(map[*MappingValueNode]bool)
+		// open holds the sources being expanded, outermost first, to stop a merge that reaches back into itself.
+		open   []MapNode
+		isOpen = make(map[MapNode]bool)
 	)
-	for _, entry := range entries {
-		merge := MergeOf(entry)
-		switch merge.Verdict {
-		case Folds:
-			sources = append(sources, merge.Sources...)
-		case Refused:
-			return nil, nil, fmt.Errorf("%w: %s", ErrMergeRefused, entry.Key)
-		default:
-			id, err := r.keyID(entry.Key)
-			if err != nil {
-				return nil, nil, err
-			}
-			if id == unnamedKey || !held[id] {
-				held[id] = true
-				out = append(out, entry)
+	read := func(src mergeSource) ([]mergeSource, error) {
+		for _, closed := range open[src.depth:] {
+			delete(isOpen, closed)
+		}
+		open = open[:src.depth]
+		if isOpen[src.mapping] {
+			return nil, fmt.Errorf("%w: a merge reaches back into its own mapping", ErrAliasCycle)
+		}
+		open = append(open, src.mapping)
+		isOpen[src.mapping] = true
+
+		var sources []mergeSource
+		for _, entry := range entriesOf(src.mapping) {
+			merge := MergeOf(entry)
+			switch merge.Verdict {
+			case Folds:
+				for _, one := range merge.Sources {
+					sources = append(sources, mergeSource{mapping: one, depth: src.depth + 1})
+				}
+			case Refused:
+				return nil, fmt.Errorf("%w: %s", ErrMergeRefused, entry.Key)
+			default:
+				id, err := r.keyID(entry.Key)
+				if err != nil {
+					return nil, err
+				}
+				if id == unnamedKey || !held[id] {
+					held[id] = true
+					out = append(out, entry)
+					if src.depth > 0 {
+						merged[entry] = true
+					}
+				}
 			}
 		}
+		if src.depth == 0 {
+			return sources, nil
+		}
+		cost, folded := r.costs[src.mapping]
+		if !folded || len(sources) > 0 {
+			cost = 1 + len(entriesOf(src.mapping))
+		}
+
+		return sources, r.count(cost)
 	}
-	for _, src := range sources {
-		if merging[src] {
-			return nil, nil, fmt.Errorf("%w: a merge reaches back into its own mapping", ErrAliasCycle)
-		}
-		merging[src] = true
-		brought, _, err := r.mergeWithin(src, merging)
-		delete(merging, src)
-		if err != nil {
-			return nil, nil, err
-		}
-		if err := r.count(1 + len(brought)); err != nil {
-			return nil, nil, err
-		}
-		for _, entry := range brought {
-			id, err := r.keyID(entry.Key)
-			if err != nil {
-				return nil, nil, err
-			}
-			if id == unnamedKey || !held[id] {
-				held[id] = true
-				merged[entry] = true
-				out = append(out, entry)
-			}
-		}
+
+	before := r.read
+	if err := merges.Fold([]mergeSource{{mapping: mapping}}, read); err != nil {
+		return nil, nil, err
 	}
-	r.costs[mapping] = r.read - before
+	r.costs[mapping] = 1 + len(entries) + r.read - before
 
 	return out, merged, nil
+}
+
+// mergeSource is a mapping read by a fold. depth counts the "<<" keys followed to reach it, and is 0 for the mapping
+// being folded.
+type mergeSource struct {
+	mapping MapNode
+	depth   int
 }
 
 // count adds read to the entries read. It returns ErrAliasBudget past the budget.

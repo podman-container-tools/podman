@@ -19,6 +19,7 @@ const (
 	codeDeprecatedOption generator.Code = "cmd.deprecated-option"
 	codeIgnoredOption    generator.Code = "cmd.ignored-option"
 	codeImports          generator.Code = "cmd.imports"
+	codeLinkedPackages   generator.Code = "cmd.linked-packages"
 )
 
 // diagnosticCallback returns the callback set with SetOnDiagnostic, or one that logs according to the diagnostics

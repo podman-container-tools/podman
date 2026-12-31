@@ -5,7 +5,7 @@ package strfmt
 
 // Default is the default formats registry.
 //
-// NOTE: format "duration" is wire by default onto "duration-human".
+// NOTE: format "duration" is wired by default onto "duration-human".
 var Default Registry //nolint:gochecknoglobals // package-level default registry, by design
 
 // JSONSchema2020Registry is the format registry with JSONSchema draft 2020 formats (e.g. duration is an iso8601 duration).
@@ -37,106 +37,59 @@ func init() { //nolint:gochecknoinits // registers all default string formats in
 	//   - ulid
 	//   - date, date-time
 	//   - duration, duration-human, duration-iso8601
-	//   - objectid
+	//   - bsonobjectid, with the aliases objectid and ObjectId
 	//   - currency, country
 	//   - binary
-	Default = NewSeededFormats(nil, nil)
+	//
+	// and the number formats:
+	//   - bigint (integer)
+	//   - bigfloat (number)
+	def := &defaultFormats{normalizeName: DefaultNameNormalizer}
 
-	u := URI("")
-	Default.Add("uri", &u, isRequestURI)
+	def.Add("uri", new(URI("")), isRequestURI)
+	def.Add("email", new(Email("")), IsEmail)
+	def.Add("hostname", new(Hostname("")), IsHostname)
+	def.Add("ipv4", new(IPv4("")), isIPv4)
+	def.Add("ipv6", new(IPv6("")), isIPv6)
+	def.Add("cidr", new(CIDR("")), isCIDR)
+	def.Add("mac", new(MAC("")), isMAC)
+	def.Add("uuid", new(UUID("")), IsUUID)
+	def.Add("uuid3", new(UUID3("")), IsUUID3)
+	def.Add("uuid4", new(UUID4("")), IsUUID4)
+	def.Add("uuid5", new(UUID5("")), IsUUID5)
+	def.Add("uuid7", new(UUID7("")), IsUUID7)
+	def.Add("isbn", new(ISBN("")), func(str string) bool { return isISBN10(str) || isISBN13(str) })
+	def.Add("isbn10", new(ISBN10("")), isISBN10)
+	def.Add("isbn13", new(ISBN13("")), isISBN13)
+	def.Add("creditcard", new(CreditCard("")), isCreditCard)
+	def.Add("ssn", new(SSN("")), isSSN)
+	def.Add("hexcolor", new(HexColor("")), isHexcolor)
+	def.Add("rgbcolor", new(RGBColor("")), isRGBcolor)
+	def.Add("byte", new(Base64([]byte(nil))), isBase64)
+	def.Add("binary", new(Binary(nil)), func(_ string) bool { return true }) // any sequence of octets
+	def.Add("password", new(Password("")), func(_ string) bool { return true })
+	def.Add("date", new(Date{}), IsDate)
+	def.Add("date-time", new(DateTime{}), IsDateTime)
+	def.Add("duration", new(Duration(0)), IsDuration)
+	def.Add("duration-human", new(Duration(0)), IsDuration)
+	def.Add("duration-iso8601", new(DurationISO8601(0)), IsDurationISO8601)
+	def.Add("bsonobjectid", new(ObjectId), IsBSONObjectID)
+	def.Add("objectid", new(ObjectId), IsBSONObjectID)
+	def.Add("ObjectId", new(ObjectId), IsBSONObjectID) // names are case-sensitive
+	def.Add("ulid", new(ULID{}), IsULID)
+	def.Add("currency", new(Currency{}), IsCurrency)
+	def.Add("country", new(Country{}), IsCountry)
 
-	eml := Email("")
-	Default.Add("email", &eml, IsEmail)
-
-	hn := Hostname("")
-	Default.Add("hostname", &hn, IsHostname)
-
-	ip4 := IPv4("")
-	Default.Add("ipv4", &ip4, isIPv4)
-
-	ip6 := IPv6("")
-	Default.Add("ipv6", &ip6, isIPv6)
-
-	cidr := CIDR("")
-	Default.Add("cidr", &cidr, isCIDR)
-
-	mac := MAC("")
-	Default.Add("mac", &mac, isMAC)
-
-	uid := UUID("")
-	Default.Add("uuid", &uid, IsUUID)
-
-	uid3 := UUID3("")
-	Default.Add("uuid3", &uid3, IsUUID3)
-
-	uid4 := UUID4("")
-	Default.Add("uuid4", &uid4, IsUUID4)
-
-	uid5 := UUID5("")
-	Default.Add("uuid5", &uid5, IsUUID5)
-
-	uid7 := UUID7("")
-	Default.Add("uuid7", &uid7, IsUUID7)
-
-	isbn := ISBN("")
-	Default.Add("isbn", &isbn, func(str string) bool { return isISBN10(str) || isISBN13(str) })
-
-	isbn10 := ISBN10("")
-	Default.Add("isbn10", &isbn10, isISBN10)
-
-	isbn13 := ISBN13("")
-	Default.Add("isbn13", &isbn13, isISBN13)
-
-	cc := CreditCard("")
-	Default.Add("creditcard", &cc, isCreditCard)
-
-	ssn := SSN("")
-	Default.Add("ssn", &ssn, isSSN)
-
-	hc := HexColor("")
-	Default.Add("hexcolor", &hc, isHexcolor)
-
-	rc := RGBColor("")
-	Default.Add("rgbcolor", &rc, isRGBcolor)
-
-	b64 := Base64([]byte(nil))
-	Default.Add("byte", &b64, isBase64)
-
-	bin := Binary(nil)
-	Default.Add("binary", &bin, func(_ string) bool { return true }) // any sequence of octets
-
-	pw := Password("")
-	Default.Add("password", &pw, func(_ string) bool { return true })
-
-	d := Date{}
-	Default.Add("date", &d, IsDate)
-
-	dt := DateTime{}
-	Default.Add("datetime", &dt, IsDateTime)
-
-	du := Duration(0)
-	Default.Add("duration", &du, IsDuration)
-	Default.Add("duration-human", &du, IsDuration)
-
-	di := DurationISO8601(0)
-	Default.Add("duration-iso8601", &di, IsDurationISO8601)
-
-	var id ObjectId
-	Default.Add("bsonobjectid", &id, IsBSONObjectID)
-
-	ulid := ULID{}
-	Default.Add("ulid", &ulid, IsULID)
-
-	cur := Currency{}
-	Default.Add("currency", &cur, IsCurrency)
-
-	co := Country{}
-	Default.Add("country", &co, IsCountry)
-
-	def, ok := Default.(*defaultFormats)
-	if !ok {
-		panic("internal error: can't initialize")
+	for _, err := range []error{
+		def.AddNumber(swaggerInteger, "bigint", new(BigInt), IsBigInt),
+		def.AddNumber(swaggerNumber, "bigfloat", new(BigFloat), IsBigFloat),
+	} {
+		if err != nil {
+			panic(err) // a defect of this package
+		}
 	}
 
 	JSONSchema2020Registry = NewSeededFormats(def.data, JSONSchema2020Normalizer)
+
+	Default = def
 }

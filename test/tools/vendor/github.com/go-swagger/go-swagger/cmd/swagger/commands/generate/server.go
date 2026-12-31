@@ -4,8 +4,6 @@
 package generate
 
 import (
-	"strings"
-
 	"github.com/go-swagger/go-swagger/generator"
 )
 
@@ -118,15 +116,5 @@ func (s *Server) generate(opts *generator.GenOpts) error {
 }
 
 func (s Server) log(opts *generator.GenOpts) {
-	var flagsPackage string
-	switch {
-	case strings.HasPrefix(s.FlagStrategy, "pflag"):
-		flagsPackage = "github.com/spf13/pflag"
-	case strings.HasPrefix(s.FlagStrategy, "flag"):
-		flagsPackage = "" // standard library
-	default:
-		flagsPackage = "github.com/jessevdk/go-flags"
-	}
-
-	noticeImports(opts, flagsPackage)
+	noticeImports(opts)
 }

@@ -56,6 +56,25 @@ type SwaggerUIOptions struct {
 	//   - 32x32: https://unpkg.com/swagger-ui-dist/favicon-32x32.png
 	Favicon32 string
 	Favicon16 string
+
+	// SpecValidator shows a badge with the result of the validation of the spec by https://validator.swagger.io.
+	//
+	// The page sends the URL of the spec to this site, unless this URL is on localhost.
+	// The validator then downloads the spec, so it only works with a public URL.
+	//
+	// Default: false
+	SpecValidator bool
+}
+
+// RedocOptions define a group of extra options specific to the Redoc component.
+type RedocOptions struct {
+	// Telemetry lets Redoc v3 send usage data to Redocly.
+	//
+	// Redoc v2 has no telemetry and ignores this option.
+	// The data collected is documented at https://redocly.com/docs/redoc/v3.x/telemetry.
+	//
+	// Default: false
+	Telemetry bool
 }
 
 func (o *SwaggerUIOptions) applySwaggerUIDefaults() {
@@ -74,6 +93,7 @@ func (o *SwaggerUIOptions) applySwaggerUIDefaults() {
 type (
 	options struct {
 		SwaggerUIOptions
+		RedocOptions
 
 		// BasePath for the UI, defaults to: /
 		BasePath string
@@ -83,6 +103,9 @@ type (
 
 		// SpecURL is the URL of the spec document.
 		SpecURL string
+
+		// SpecURLs lists the spec documents of a page with a selector. It is empty when there is only one.
+		SpecURLs []NamedSpecURL
 
 		// Title for the documentation site, default to: API documentation
 		Title string
@@ -172,6 +195,8 @@ func WithUITemplate[StringOrBytes ~string | ~[]byte](tpl StringOrBytes) Option {
 // WithSpecURL sets the URL of the spec document.
 //
 // Defaults to: /swagger.json
+//
+// Use [WithSpecURLs] to display several documents.
 func WithSpecURL(u string) Option {
 	return func(o *options) {
 		o.SpecURL = u
@@ -182,6 +207,9 @@ func WithSpecURL(u string) Option {
 // SwaggerUI UI options
 ////////////////////////////////////////////////////////////
 
+// WithSwaggerUIOptions sets the options specific to [SwaggerUI].
+//
+// Other UIs ignore this option.
 func WithSwaggerUIOptions(opts SwaggerUIOptions) Option {
 	return func(o *options) {
 		o.SwaggerUIOptions = opts
@@ -191,6 +219,15 @@ func WithSwaggerUIOptions(opts SwaggerUIOptions) Option {
 ////////////////////////////////////////////////////////////
 // Redoc UI options
 ////////////////////////////////////////////////////////////
+
+// WithRedocOptions sets the options specific to [Redoc].
+//
+// Other UIs ignore this option.
+func WithRedocOptions(opts RedocOptions) Option {
+	return func(o *options) {
+		o.RedocOptions = opts
+	}
+}
 
 // WithRedocV2 makes [Redoc] and [UseRedoc] serve Redoc v2 instead of v3.
 //
@@ -258,6 +295,7 @@ func optionsWithDefaults(opts []Option, prepend ...Option) options {
 	for _, apply := range prepend {
 		apply(&o)
 	}
+	o.resolveSpecURLs()
 
 	return o
 }

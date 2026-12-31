@@ -6,10 +6,9 @@
 {{ end }}
 
 {{- define "tuplefield" }}
-  {{- if not $.IsBaseType -}}
-    {{ template "docstring" (dict "Ctx" .) }}
-    {{- template "validationStructfield" . -}}
-  {{- end }}{{ .GoName }} {{ template "schemaType" . }} `json:"-"
+  {{- template "docstring" (dict "Ctx" .) }}
+  {{- template "validationStructfield" . -}}
+  {{ .GoName }} {{ template "schemaType" . }} `json:"-"
   {{- if .CustomTag }} {{ .CustomTag }}{{- end }}` // custom serializer
 {{ end }}
 

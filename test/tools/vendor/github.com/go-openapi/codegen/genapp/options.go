@@ -4,6 +4,7 @@
 package genapp
 
 import (
+	"io/fs"
 	"path/filepath"
 	"strings"
 
@@ -20,9 +21,11 @@ type (
 		outputPath       string
 		root             string
 		formatOptions    []formatting.Option
+		packageGroup     bool
 		importsReporters []ImportsReporter
 		skipFormat       bool
 		skipFormatFunc   func(target string) bool
+		modes            modes
 	}
 )
 
@@ -109,6 +112,41 @@ func WithFormatOptions(opts ...formatting.Option) Option {
 	}
 }
 
+// WithPackageImportGroup groups the imports of the output path's module after the groups set by
+// [WithFormatOptions], as [formatting.WithImportGroups] would with the result of
+// [GoGenApp.PackagePath].
+//
+// The app calls PackagePath for every file it formats, so a go.mod written by [GoGenApp.InitModule]
+// after [New] applies to the next file:
+//
+//	app, err := genapp.New(
+//		genapp.WithTemplates(templates),
+//		genapp.WithOutputPath("./gen"),
+//		genapp.WithFormatOptions(formatting.WithImportGroups("github.com/go-openapi")),
+//		genapp.WithPackageImportGroup(true),
+//	)
+//	if err != nil {
+//		return err
+//	}
+//
+//	if err := app.InitModule(genapp.WithModulePath("example.com/petstore")); err != nil {
+//		return err
+//	}
+//
+// The imports of a file under "./gen" then come in four groups: the standard library,
+// github.com/go-openapi, example.com/petstore, then the rest.
+//
+// When PackagePath fails, as with [ErrNoModule], a file that the app would format fails with that
+// error, before its template runs, and nothing is written. A file left unformatted needs no
+// package path.
+func WithPackageImportGroup(enabled bool) Option {
+	return func(o options) options {
+		o.packageGroup = enabled
+
+		return o
+	}
+}
+
 // ImportsReporter receives the [formatting.ImportsReport] of one formatted file, with the name of
 // the template that rendered it. See [WithImportsReporter].
 type ImportsReporter func(template string, report *formatting.ImportsReport)
@@ -187,6 +225,15 @@ func applyWithDefaults(opts []Option) options {
 		o = apply(o)
 	}
 
+	defaults := defaultModes()
+	if o.modes.dir == 0 {
+		o.modes.dir = defaults.dir
+	}
+
+	if o.modes.file == 0 {
+		o.modes.file = defaults.file
+	}
+
 	if o.skipFormatFunc == nil {
 		o.skipFormatFunc = func(target string) bool {
 			return !strings.EqualFold(filepath.Ext(target), ".go")
@@ -194,4 +241,32 @@ func applyWithDefaults(opts []Option) options {
 	}
 
 	return o
+}
+
+// WithFileMode sets the mode [GoGenApp.RenderFile] and [GoGenApp.InitModule] create files with.
+//
+// The default is 0o644. The mode goes through the umask, as for [os.OpenFile], so a umask of 0o022
+// leaves 0o644 as is and a umask of 0o077 gives 0o600. Only the permission bits count; zero keeps the
+// default.
+//
+// A file the app replaces gets the mode afresh: the new content goes to a new file, renamed over
+// the old one.
+func WithFileMode(mode fs.FileMode) Option {
+	return func(o options) options {
+		o.modes.file = mode.Perm()
+
+		return o
+	}
+}
+
+// WithDirMode sets the mode the app creates directories with, the output path included.
+//
+// The default is 0o755. The mode goes through the umask, as for [os.MkdirAll]. A directory that
+// exists keeps its mode. Only the permission bits count; zero keeps the default.
+func WithDirMode(mode fs.FileMode) Option {
+	return func(o options) options {
+		o.modes.dir = mode.Perm()
+
+		return o
+	}
 }

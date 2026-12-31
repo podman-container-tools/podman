@@ -26,11 +26,21 @@ func ({{.ReceiverName}} *{{ .GoName }}) UnmarshalJSON(data []byte) error {
   // stage 3, add additional properties values
   if len(stage2) > 0 {
     result := make(map[string]{{ template "schemaType" .AdditionalProperties }})
+    {{- if .AdditionalProperties.PolyKind.HoldsPolymorphic }}
+    decode := {{ template "polymorphicDecoder" .AdditionalProperties }}
+    {{- end }}
     for k, v := range stage2 {
+      {{- if .AdditionalProperties.PolyKind.HoldsPolymorphic }}
+      toadd, err := decode(v)
+      if err != nil {
+        return err
+      }
+      {{- else }}
       var toadd {{ template "schemaType" .AdditionalProperties }}
       if err := json.Unmarshal(v, &toadd); err != nil {
         return err
       }
+      {{- end }}
       result[k] = toadd
     }
     {{ .ValueExpression }} = result

@@ -11,10 +11,10 @@ import (
 	"github.com/go-swagger/go-swagger/generator"
 )
 
-// pluginOptions exposes the template plugin, which relies on go plugins and is therefore
+// pluginOptions exposes the plugin, which relies on go plugins and is therefore
 // not available on windows.
 type pluginOptions struct {
-	TemplatePlugin flags.Filename `description:"the template plugin to use" group:"shared" long:"template-plugin" short:"p"`
+	TemplatePlugin flags.Filename `description:"a Go plugin that adds template functions or registers formats" group:"shared" long:"template-plugin" short:"p"`
 }
 
 func (p pluginOptions) apply(opts *generator.GenOpts) {

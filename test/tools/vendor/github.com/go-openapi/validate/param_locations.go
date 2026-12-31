@@ -4,8 +4,6 @@
 package validate
 
 import (
-	"strconv"
-
 	"github.com/go-openapi/spec"
 )
 
@@ -82,7 +80,7 @@ func (l paramLocations) collect(sp *spec.Swagger, key paramKey, at pathSegments,
 
 		key.name = name
 		key.in = in
-		l[key] = at.child(swaggerParameters).childAs(strconv.Itoa(i), name)
+		l[key] = at.child(swaggerParameters).itemAs(i, name)
 	}
 }
 
@@ -95,7 +93,7 @@ func parameterIdentity(sp *spec.Swagger, param *spec.Parameter) (name, in string
 
 	shared := localRefPath(localRefTarget(param.Ref))
 	const sharedParameterDepth = 2
-	if len(shared) != sharedParameterDepth || shared.beforeLast() != swaggerParameters {
+	if shared.len() != sharedParameterDepth || shared.beforeLast() != swaggerParameters {
 		return "", "", false
 	}
 

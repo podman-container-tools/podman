@@ -7,6 +7,9 @@
 package {{ .Name }}
 
 import (
+{{- if and .GenOpts .GenOpts.CustomFormats }}
+  "reflect"
+{{- end }}
   "context"
   "fmt"
   "io"
@@ -40,10 +43,12 @@ type API interface {
 func New(transport runtime.ContextualTransport, formats strfmt.Registry, authInfo runtime.ClientAuthInfoWriter) *Client {
   return &Client{
     transport: transport,
-    formats: formats,
+    formats: {{ if .GenOpts.CustomFormats }}registerFormats(formats){{ else }}formats{{ end }},
     authInfo: authInfo,
   }
 }
+
+{{- template "registerformats" . }}
 
 {{- $doc := "" }}
 {{- if .Summary }}{{ $doc = printf "Client %s" .Summary }}{{ if .Description }}{{ $doc = printf "%s\n\n%s" $doc .Description }}{{ end }}

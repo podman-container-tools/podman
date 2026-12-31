@@ -127,6 +127,45 @@
 // compile with "bytes redeclared in this block". A template assembling its imports from several
 // fragments hits this whenever two fragments contribute the same package.
 //
+// # Comments on imports
+//
+// Format sorts and merges imports, so it keeps only the comments it can attach to one import, and
+// prints each on the line of that import:
+//
+//	import (
+//		"os"
+//		// needed for go:embed
+//		_ "embed"
+//
+//		// this one is removed
+//
+//		"bytes" // stays here
+//	)
+//
+// becomes
+//
+//	import (
+//		"bytes"   // stays here
+//		_ "embed" // needed for go:embed
+//		"os"
+//	)
+//
+// The rules are:
+//
+//   - a comment on the line of an import stays on that line;
+//   - a comment just above an import, with no blank line between them, moves to the line of the import,
+//     after the comment already there. Several lines are joined into one;
+//   - a directive such as //nolint:revive goes first, because golangci-lint ignores it anywhere else;
+//   - every other comment inside an import block is removed;
+//   - a deleted import takes its comments with it, and duplicate imports pool theirs.
+//
+// The comment above the first import block stays there. When Format merges several import declarations,
+// it removes the comment above each later block. A comment holding a //go: directive is kept outside
+// the block.
+//
+// Format does not sort a declaration that imports "C", and keeps its comments, because cgo compiles
+// the comment above "C".
+//
 // # Inconsistent imports
 //
 // Two imports left after pruning may still contradict each other, and Format returns

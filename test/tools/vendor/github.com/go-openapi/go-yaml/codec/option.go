@@ -253,6 +253,18 @@ func UseInferredNames(use bool) DecodeOption {
 	}
 }
 
+// MaxDocumentSize makes a [Decoder] return [github.com/go-openapi/go-yaml/errors.ErrDocumentTooLarge] for a document of
+// more than n bytes, and stop the stream there. It stops reading as soon as the document passes n bytes.
+//
+// The size counts the directives, comments and blank lines above the document and its "---" and "..." lines.
+// 0, the default, sets no limit. [Unmarshal] ignores this option, since its caller holds the document already.
+func MaxDocumentSize(n int) DecodeOption {
+	return func(d *Decoder) error {
+		d.maxDocumentSize = n
+		return nil
+	}
+}
+
 // UseJSONUnmarshaler decodes a type that implements [encoding/json.Unmarshaler], and none of this package's
 // unmarshaler interfaces, by converting its node to JSON and calling UnmarshalJSON.
 func UseJSONUnmarshaler() DecodeOption {

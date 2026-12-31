@@ -36,6 +36,9 @@ type Options struct {
 	// ValidateSpec validates the spec before flattening.
 	ValidateSpec bool
 
+	// Formats validates the default values and the examples of the spec. It defaults to [strfmt.Default].
+	Formats strfmt.Registry
+
 	// PropertiesSpecOrder adds an x-order extension to every property, in the order of the YAML document.
 	PropertiesSpecOrder bool
 
@@ -61,6 +64,10 @@ type Analyzer struct {
 
 // NewAnalyzer builds an [Analyzer] for the spec in opts.
 func NewAnalyzer(opts Options) *Analyzer {
+	if opts.Formats == nil {
+		opts.Formats = strfmt.Default
+	}
+
 	return &Analyzer{
 		Options: opts,
 	}
@@ -96,7 +103,7 @@ func (g *Analyzer) ValidateAndFlatten() (*loads.Document, error) {
 	//
 	// NOTE: since v0.26.4, [validate.Spec] no longer mutates silently the spec.
 	if g.ValidateSpec {
-		validationErrors := validate.Spec(specDoc, strfmt.Default, validate.WithPathLoader(g.loader))
+		validationErrors := validate.Spec(specDoc, g.Formats, validate.WithPathLoader(g.loader))
 		if validationErrors != nil {
 			var b strings.Builder
 

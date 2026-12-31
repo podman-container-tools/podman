@@ -48,14 +48,6 @@ func (ids KeyIDs) Record(k reflect.Value, node ast.Node) {
 	}
 }
 
-// Set records id under key, unless id is unknown.
-func (ids KeyIDs) Set(key any, id KeyID) {
-	if ids == nil || id.At == nil {
-		return
-	}
-	ids[key] = id
-}
-
 // Clash returns an error when merged, the identity of a key a "<<" brings in, lands on key under another identity
 // than the key written there. It returns nil when either identity is unknown. into is the destination's type,
 // for the message.

@@ -15,6 +15,14 @@ func ({{.ReceiverName}} *{{ .GoName }}) UnmarshalJSON(raw []byte) error {
   var lastIndex int
   {{ end }}
   {{ range $idx, $val := .Properties }}if len(stage1) > {{ $idx }} {
+    {{- if .PolyKind.HoldsPolymorphic }}
+    decode{{ .GoName }} := {{ template "polymorphicDecoder" . }}
+    data{{ .GoName }}, err := decode{{ .GoName }}(stage1[{{ $idx }}])
+    if err != nil {
+      return err
+    }
+    {{ .ReceiverName }}.{{ .GoName }} = data{{ .GoName }}
+    {{- else }}
     var data{{ .GoName }} {{ template "dereffedSchemaType" . }}
     buf = bytes.NewBuffer(stage1[{{ $idx }}])
     dec := json.NewDecoder(buf)
@@ -22,7 +30,8 @@ func ({{.ReceiverName}} *{{ .GoName }}) UnmarshalJSON(raw []byte) error {
     if err := dec.Decode(&data{{ .GoName }}); err != nil {
       return err
     }
-    {{ .ReceiverName }}.{{ if .IsExported }}{{ .GoName }}{{ else }}{{ camelize .Name }}{{ end }} = {{ if .IsNullable }}&{{ end }}data{{ .GoName }}
+    {{ .ReceiverName }}.{{ if .IsExported }}{{ .GoName }}{{ else }}{{ camelize .Name }}{{ end }} = {{ if and .IsNullable (not .IsMap) (not .IsInterface) }}&{{ end }}data{{ .GoName }}
+    {{- end }}
     {{ if $.AdditionalItems }}
     lastIndex = {{ $idx }}
     {{ end }}
@@ -31,7 +40,16 @@ func ({{.ReceiverName}} *{{ .GoName }}) UnmarshalJSON(raw []byte) error {
   {{ if .AdditionalItems }}
   // stage 3: hydrates AdditionalItems
   if len(stage1) > lastIndex+1 {
+    {{- if .AdditionalItems.PolyKind.HoldsPolymorphic }}
+    decode := {{ template "polymorphicDecoder" .AdditionalItems }}
+    {{- end }}
     for _, val := range stage1[lastIndex+1:] {
+      {{- if .AdditionalItems.PolyKind.HoldsPolymorphic }}
+      toadd, err := decode(val)
+      if err != nil {
+        return err
+      }
+      {{- else }}
       var toadd {{ template "schemaType" .AdditionalItems }}
       buf = bytes.NewBuffer(val)
       dec := json.NewDecoder(buf)
@@ -39,6 +57,7 @@ func ({{.ReceiverName}} *{{ .GoName }}) UnmarshalJSON(raw []byte) error {
       if err := dec.Decode(&toadd); err != nil {
         return err
       }
+      {{- end }}
       {{- with .AdditionalItems }}
         {{ $.ValueExpression }}.{{- if .IsExported }}{{ .GoName }}{{ else }}{{ camelize .Name }}{{ end }} = append({{ $.ValueExpression }}.{{- if .IsExported }}{{ .GoName }}{{ else }}{{ camelize .Name }}{{ end }}, toadd)
       {{- end }}

@@ -56,6 +56,12 @@ func errInvalidArrayIndex(token string) error {
 	return fmt.Errorf("invalid array index %q: expected 0 or digits without a leading zero: %w", token, ErrPointer)
 }
 
+// errInvalidEscape reports a reference token using "~" outside the RFC 6901
+// escape sequences "~0" and "~1", such as "~2" or a trailing "~".
+func errInvalidEscape(token string) error {
+	return fmt.Errorf("invalid escape in reference token %q: %q must be escaped as %q: %w", token, "~", "~0", ErrPointer)
+}
+
 func errNoField(token string) error {
 	return fmt.Errorf("object has no field %q: %w", token, ErrPointer)
 }

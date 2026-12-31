@@ -59,6 +59,8 @@ type Parser struct {
 
 	// walk holds the state of a [Parser.Walk], and is nil during [Parser.Parse].
 	walk *walkState
+	// walked holds the state of the last walk, which the next one reuses.
+	walked *walkState
 
 	// anchorFrom holds the token sequence at which each open anchor begins, innermost last.
 	anchorFrom []int
@@ -124,7 +126,13 @@ func (p *Parser) ResetWithOptions(opts ...Option) {
 	p.anchors.reset()
 	p.scan.Reset()
 	for _, ref := range p.refs {
-		*ref = tokenRef{}
+		var room []*group.TapeToken
+		if ref.pull != nil {
+			// The run was drawn from a stream, so the slice belongs to ref. Otherwise it may belong to a group.
+			room = ref.tokens[:0]
+			clear(room[:cap(room)])
+		}
+		*ref = tokenRef{tokens: room}
 	}
 
 	*p = Parser{
@@ -137,6 +145,7 @@ func (p *Parser) ResetWithOptions(opts ...Option) {
 		tokens:     p.tokens,
 		arena:      p.arena,
 		reader:     p.reader,
+		walked:     p.walked,
 		pathSlabs:  p.pathSlabs,
 	}
 	for _, opt := range opts {

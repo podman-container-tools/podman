@@ -38,6 +38,9 @@ type options struct {
 	jsonSyntax           bool
 	laxTags              bool
 	laxIndent            bool
+
+	// firstLine numbers the first line of the source, from 1. 0 stands for 1. See [WithFirstLine].
+	firstLine int
 }
 
 // WithComments keeps a document's comments on the tree.
@@ -65,6 +68,15 @@ func WithAllowDuplicateMapKey() Option {
 	return func(p *Parser) {
 		p.opts.allowDuplicateMapKey = true
 	}
+}
+
+// AllowsDuplicateMapKey reports whether p runs under [WithAllowDuplicateMapKey].
+//
+// A [Visitor] on [Parser.Walk] that keeps one of two repeated keys itself needs it:
+// [github.com/go-openapi/go-yaml/codec.ToJSONTokens] keeps an own key over a merged key of another kind that
+// writes the same JSON member, where by default it returns an error.
+func (p *Parser) AllowsDuplicateMapKey() bool {
+	return p.opts.allowDuplicateMapKey
 }
 
 // WithOmitNodePaths stops [Parser.Parse] recording each node's path in the document.
@@ -230,6 +242,16 @@ func WithAnchors(anchors map[string]ast.Node) Option {
 // the walk hands over only the stream's own nodes, and a declared anchor is never one of them.
 func (p *Parser) DeclaredAnchors() map[string]ast.Node {
 	return p.anchors.declared
+}
+
+// WithFirstLine numbers the first line of the source n instead of 1.
+//
+// Use it to parse a part of a longer text: the positions of the nodes and of the errors then give the lines of that
+// text. [token.Position.Offset] still counts from the start of the source.
+func WithFirstLine(n int) Option {
+	return func(p *Parser) {
+		p.opts.firstLine = n
+	}
 }
 
 // WithLaxTags keeps the text of a scalar whose tag does not apply to it, instead of rejecting the document.

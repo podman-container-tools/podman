@@ -344,7 +344,7 @@ func (s *schemaPropsValidator) validateDependencies(data any, mainResult *Result
 
 		if dep.Schema != nil {
 			mainResult.Merge(
-				newSchemaValidator(dep.Schema, s.Root, s.Path.child(key), s.KnownFormats, s.Options).Validate(data),
+				newSchemaValidatorAt(dep.Schema, s.Root, s.Path, pathToken{name: key}, s.KnownFormats, s.Options).Validate(data),
 			)
 			continue
 		}

@@ -16,31 +16,42 @@ import (
 // src is its import path. Modules came later and win where both apply, so this is reached only
 // after the walk for a go.mod has found none.
 //
-// Every entry of GOPATH is tried, and each of them twice: once as written, once with its symlinks
-// resolved, since a GOPATH reached through a link does not match a target that was not.
+// GOPATH comes from the environment and the target from the caller, so the two may reach one
+// directory through different symbolic links. Each entry of GOPATH is tried four times, in the
+// order the go command's search.InDir uses: both paths as written, the target resolved, src
+// resolved, then both resolved. A path that does not resolve, such as a target not created yet,
+// takes part as written only.
 func gopathPackage(target string) (string, bool) {
+	targets := withResolved(target)
+
 	for _, entry := range filepath.SplitList(goPath()) {
 		if entry == "" {
 			continue
 		}
 
-		src := filepath.Join(entry, "src")
+		srcs := withResolved(filepath.Join(entry, "src"))
 
-		if within, ok := descendantOf(src, target); ok {
-			return filepath.ToSlash(within), true
-		}
-
-		resolved, err := filepath.EvalSymlinks(src)
-		if err != nil {
-			continue
-		}
-
-		if within, ok := descendantOf(resolved, target); ok {
-			return filepath.ToSlash(within), true
+		for _, src := range srcs {
+			for _, candidate := range targets {
+				if within, ok := descendantOf(src, candidate); ok {
+					return filepath.ToSlash(within), true
+				}
+			}
 		}
 	}
 
 	return "", false
+}
+
+// withResolved returns pth, followed by pth with its symbolic links resolved when that differs and
+// resolves at all.
+func withResolved(pth string) []string {
+	resolved, err := filepath.EvalSymlinks(pth)
+	if err != nil || resolved == pth {
+		return []string{pth}
+	}
+
+	return []string{pth, resolved}
 }
 
 // goPath returns GOPATH, or the directory the go command falls back to when it is unset.

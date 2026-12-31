@@ -22,8 +22,29 @@ if err := validate.Pattern({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ .ToSt
 {{if .MultipleOf}}
   {{ template "validationMultipleOf" . }}
 {{end}}
-{{if .Enum}}
-if err := validate.EnumCase({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ if and (not .IsArray) (not .HasDiscriminator) (not .IsInterface) .IsNullable }}*{{ end }}{{.ValueExpression}}{{ if .IsCustomFormatter }}.String(){{ end }}, {{ printGoLiteral .Enum}}, {{ if .IsEnumCI }}false{{ else }}true{{ end }}); err != nil {
+{{if and .Enum .GenEnum .GenEnum.Cases }}
+  {{- $value := .ValueExpression }}
+  {{- if and (not .IsArray) (not .HasDiscriminator) (not .IsInterface) .IsNullable }}
+    {{- $value = print "*" .ValueExpression }}
+  {{- end }}
+switch {{ .GenEnum.SwitchOn $value }} {
+case {{ range $i, $c := .GenEnum.Cases }}{{ if $i }}, {{ end }}{{ $c }}{{ end }}:
+default:
+  return errors.EnumFailT({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ $value }}, {{ .GenEnum.SliceVar }})
+}
+{{- else if and .Enum .ComparesEnumValues }}
+{
+  var values []{{ .UnderlyingType }}
+  if err := json.Unmarshal([]byte({{ printf "%q" (json .Enum) }}), &values); err != nil {
+    return err
+  }
+  if err := validate.{{ if .HasCmp }}EnumFunc{{ else }}EnumCase{{ end }}({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ if and .IsNullable (not .IsEnumType) }}*{{ end }}{{ .UntypedValue .ValueExpression }}, values, {{ if .HasCmp }}{{ .FormatCmpFunc }}{{ else }}true{{ end }}); err != nil {
+    return err
+  }
+}
+{{- else if .Enum }}
+{{- /* String has a value receiver: a pointer to a custom format calls it as is */}}
+if err := validate.EnumCase({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ if .IsCustomFormatter }}{{ .UntypedValue .ValueExpression }}.String(){{ else }}{{ if and (not .IsArray) (not .HasDiscriminator) (not .IsInterface) .IsNullable }}*{{ end }}{{ .ValueExpression }}{{ end }}, {{ printGoLiteral .Enum}}, {{ if .IsEnumCI }}false{{ else }}true{{ end }}); err != nil {
   return err
 }
 {{end}}

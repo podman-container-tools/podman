@@ -6,6 +6,7 @@ package validate
 import (
 	"reflect"
 
+	"github.com/go-openapi/errors"
 	"github.com/go-openapi/spec"
 	"github.com/go-openapi/strfmt"
 )
@@ -83,7 +84,7 @@ func (s *schemaSliceValidator) Validate(data any) *Result {
 			// the index has to reach the constructor: the sub-validators that
 			// report the error are built there, and setting the path afterwards
 			// would leave them located on the array rather than on the item.
-			validator := newSchemaValidator(s.Items.Schema, s.Root, s.Path.item(i), s.KnownFormats, s.Options)
+			validator := newSchemaValidatorAt(s.Items.Schema, s.Root, s.Path, indexToken(i, ""), s.KnownFormats, s.Options)
 			value := val.Index(i)
 			result.mergeForSlice(val, i, validator.Validate(value.Interface()))
 		}
@@ -97,7 +98,7 @@ func (s *schemaSliceValidator) Validate(data any) *Result {
 				break
 			}
 
-			validator := newSchemaValidator(&s.Items.Schemas[i], s.Root, s.Path.item(i), s.KnownFormats, s.Options)
+			validator := newSchemaValidatorAt(&s.Items.Schemas[i], s.Root, s.Path, indexToken(i, ""), s.KnownFormats, s.Options)
 			result.mergeForSlice(val, i, validator.Validate(val.Index(i).Interface()))
 		}
 	}
@@ -107,24 +108,30 @@ func (s *schemaSliceValidator) Validate(data any) *Result {
 		}
 		if s.AdditionalItems.Schema != nil {
 			for i := itemsSize; i < size-itemsSize+1; i++ {
-				validator := newSchemaValidator(s.AdditionalItems.Schema, s.Root, s.Path.item(i), s.KnownFormats, s.Options)
+				validator := newSchemaValidatorAt(s.AdditionalItems.Schema, s.Root, s.Path, indexToken(i, ""), s.KnownFormats, s.Options)
 				result.mergeForSlice(val, i, validator.Validate(val.Index(i).Interface()))
 			}
 		}
 	}
 
 	if s.MinItems != nil {
-		if err := MinItems(s.Path.dotted(), s.In, int64(size), *s.MinItems); err != nil {
+		if err := checkAt(s.Path, func(path string) *errors.Validation {
+			return MinItems(path, s.In, int64(size), *s.MinItems)
+		}); err != nil {
 			result.addErrorsAt(s.Path, err)
 		}
 	}
 	if s.MaxItems != nil {
-		if err := MaxItems(s.Path.dotted(), s.In, int64(size), *s.MaxItems); err != nil {
+		if err := checkAt(s.Path, func(path string) *errors.Validation {
+			return MaxItems(path, s.In, int64(size), *s.MaxItems)
+		}); err != nil {
 			result.addErrorsAt(s.Path, err)
 		}
 	}
 	if s.UniqueItems {
-		if err := UniqueItems(s.Path.dotted(), s.In, val.Interface()); err != nil {
+		if err := checkAt(s.Path, func(path string) *errors.Validation {
+			return UniqueItems(path, s.In, val.Interface())
+		}); err != nil {
 			result.addErrorsAt(s.Path, err)
 		}
 	}

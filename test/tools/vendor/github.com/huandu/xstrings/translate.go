@@ -4,7 +4,6 @@
 package xstrings
 
 import (
-	"strings"
 	"unicode"
 	"unicode/utf8"
 )
@@ -47,6 +46,9 @@ func NewTranslator(from, to string) *Translator {
 		return tr
 	}
 
+	// A leading '^' complements the listed runes. A lone '^' complements the
+	// empty set, so it matches every rune. This is an intentional xstrings
+	// extension kept for compatibility.
 	reverted := from[0] == '^'
 	deletion := len(to) == 0
 
@@ -240,78 +242,84 @@ func (tr *Translator) addRuneRange(fromLo, fromHi, toLo, toHi rune, singleRunes 
 }
 
 func nextRuneRange(str string, last rune) (remaining string, start, end rune, rangeStep rune) {
-	var r rune
-	var size int
+	rs := []rune(str)
+	i := 0
 
-	remaining = str
-	escaping := false
-	isRange := false
+	for i < len(rs) {
+		r := rs[i]
+		i++
 
-	for len(remaining) > 0 {
-		r, size = utf8.DecodeRuneInString(remaining)
-		remaining = remaining[size:]
-
-		// Parse special characters.
-		if !escaping {
-			if r == '\\' {
-				escaping = true
-				continue
-			}
-
-			if r == '-' {
-				// Ignore slash at beginning of string.
+		if r == '\\' {
+			if i == len(rs) {
+				// A trailing backslash represents itself.
 				if last == noRune {
-					continue
+					return "", '\\', noRune, 0
 				}
-
-				start = last
-				isRange = true
-				continue
+				return "", last, '\\', 0
 			}
-		}
 
-		escaping = false
+			// The escaped rune is always a normal character, even if it is '-'.
+			r = rs[i]
+			i++
+		} else if r == '-' {
+			if i == len(rs) {
+				// A trailing dash represents itself.
+				if last == noRune {
+					return "", '-', noRune, 0
+				}
+				return "", last, '-', 0
+			}
 
-		if last != noRune {
-			// This is a range which start and end are the same.
-			// Considier it as a normal character.
-			if isRange && last == r {
-				isRange = false
-				continue
+			next, nextEnd := nextLiteralRune(rs, i)
+			if last == noRune {
+				// A leading dash represents itself.
+				return string(rs[nextEnd:]), '-', next, 0
 			}
 
 			start = last
-			end = r
+			end = next
 
-			if isRange {
-				// The next range starts without a pending rune. Skip leading
-				// dashes and a lone escape now so an ignored suffix cannot
-				// trigger the empty-pattern fallback on the next call.
-				remaining = strings.TrimLeft(remaining, "-")
-				if remaining == "\\" {
-					remaining = ""
-				}
-
-				if start < end {
-					rangeStep = 1
-				} else {
-					rangeStep = -1
-				}
+			if start == end {
+				// A range whose endpoints are the same is a single rune.
+				return string(rs[nextEnd:]), start, noRune, 0
 			}
 
-			return
+			if start < end {
+				rangeStep = 1
+			} else {
+				rangeStep = -1
+			}
+
+			return string(rs[nextEnd:]), start, end, rangeStep
+		}
+
+		if last != noRune {
+			return string(rs[i:]), last, r, 0
 		}
 
 		last = r
 	}
 
-	start = last
-	if start == noRune {
-		// Keep the existing fallback for patterns containing only ignored characters.
-		start = utf8.RuneError
+	if last == noRune {
+		return "", utf8.RuneError, noRune, 0
 	}
-	end = noRune
-	return
+
+	return "", last, noRune, 0
+}
+
+// nextLiteralRune returns the rune at i after resolving one escape, and the
+// index just after that rune. It is used to find the higher endpoint of a
+// range without consuming it twice.
+func nextLiteralRune(rs []rune, i int) (rune, int) {
+	if i >= len(rs) {
+		return utf8.RuneError, i
+	}
+
+	if rs[i] == '\\' && i+1 < len(rs) {
+		return rs[i+1], i + 2
+	}
+
+	return rs[i], i + 1
 }
 
 // Translate str with a from/to pattern pair.
@@ -470,12 +478,15 @@ func (tr *Translator) HasPattern() bool {
 //
 // Special characters:
 //
-//  1. '-' means a range of runes, e.g.
+//  1. '-' between two runes means a range of runes, e.g.
 //     "a-z" means all characters from 'a' to 'z' inclusive;
 //     "z-a" means all characters from 'z' to 'a' inclusive.
-//  2. '^' as first character means a set of all runes excepted listed, e.g.
+//     A leading or trailing '-' represents itself.
+//  2. '^' as first character means a set of all runes except those listed, e.g.
 //     "^a-z" means all characters except 'a' to 'z' inclusive.
-//  3. '\' escapes special characters.
+//     A lone '^' complements the empty set and therefore matches every rune;
+//     this is an xstrings extension kept for compatibility.
+//  3. '\' escapes special characters. A trailing '\' represents itself.
 //
 // Normal character represents itself, e.g. "abc" is a set including 'a', 'b' and 'c'.
 //
@@ -485,6 +496,14 @@ func (tr *Translator) HasPattern() bool {
 // Note that '^' only works in the from pattern. It will be considered as a normal character in the to pattern.
 //
 // If the to pattern is an empty string, Translate works exactly the same as Delete.
+//
+// xstrings intentionally keeps the following extensions, which are not all
+// supported by the reference implementations:
+//
+//   - A descending range such as "z-a" walks from 'z' down to 'a'.
+//   - A lone "^" complements the empty set and therefore matches every rune.
+//   - A range whose endpoints are the same maps a single rune.
+//   - A pattern made only of dashes, such as "---", targets the literal '-'.
 //
 // Samples:
 //

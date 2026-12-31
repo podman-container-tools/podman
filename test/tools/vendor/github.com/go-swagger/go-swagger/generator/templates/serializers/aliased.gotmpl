@@ -1,9 +1,25 @@
 // UnmarshalJSON sets a {{ .GoName }} value from JSON input
 func ({{.ReceiverName}} *{{ .GoName }}) UnmarshalJSON(b []byte) error {
+{{- if .IsStrfmt }}
   return ((*{{ .AliasedType }})({{ .ReceiverName}})).UnmarshalJSON(b)
+{{- else }}{{/* a Go type from another package may only have the text methods */}}
+  return jsonutils.ReadJSON(b, (*{{ .AliasedType }})({{ .ReceiverName}}))
+{{- end }}
 }
 
 // MarshalJSON retrieves a {{ .GoName }} value as JSON output
 func ({{.ReceiverName}} {{ .GoName }}) MarshalJSON() ([]byte, error) {
+{{- if .IsStrfmt }}
   return ({{ .AliasedType }}({{ .ReceiverName}})).MarshalJSON()
+{{- else }}
+  return jsonutils.WriteJSON((*{{ .AliasedType }})(&{{ .ReceiverName}}))
+{{- end }}
 }
+{{- if .IsNumberFormat }}
+
+// String returns the {{ .GoName }} in decimal notation.
+func ({{.ReceiverName}} {{ .GoName }}) String() string {
+  value := {{ .AliasedType }}({{ .ReceiverName }})
+  return value.String()
+}
+{{- end }}

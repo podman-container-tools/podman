@@ -6,6 +6,7 @@ package scanner
 import (
 	"errors"
 	"iter"
+	"math"
 	"strings"
 	"unicode/utf8"
 
@@ -93,6 +94,9 @@ type Scanner struct {
 	// is l-directive+ l-explicit-document, with nothing between the two that a document prefix could be, so a byte
 	// order mark there opens no document.
 	directivesOpen bool
+
+	// firstLine numbers the first line of the source. See [Scanner.SetFirstLine].
+	firstLine int
 }
 
 // Init sets s to read src from its first byte, and clears what a previous source left behind.
@@ -168,6 +172,16 @@ func (s *Scanner) SetSchema(schema token.Schema) {
 // Init clears it: call SetLaxIndent after Init.
 func (s *Scanner) SetLaxIndent(lax bool) {
 	s.laxIndent = lax
+}
+
+// SetFirstLine numbers the first line of the source n instead of 1, for a source cut out of a longer stream.
+//
+// The offsets still count from the start of the source. n is capped, so that no line of the source passes the int32
+// a [token.Position] holds. Init sets the number back to 1: call SetFirstLine after Init, before the first token.
+func (s *Scanner) SetFirstLine(n int) {
+	n = max(min(n, math.MaxInt32-s.ctx.size), 1)
+	s.line, s.firstLine = n, n
+	s.initErr = s.shifted(s.initErr)
 }
 
 // Schema returns the current schema used to resolve plain scalars.
@@ -281,6 +295,23 @@ func (s *Scanner) Reset() {
 	*s = Scanner{quoted: s.quoted[:0], flowOpen: s.flowOpen[:0], ctx: s.ctx}
 }
 
+// unprintable returns the error for the first character that only a quoted scalar may hold and none did.
+func (s *Scanner) unprintable(ctx *Context) error {
+	return s.shifted(unprintableErr(ctx.src, ctx.quotedOnly[0]))
+}
+
+// shifted numbers the line of an error counted from the start of the source as SetFirstLine asks.
+func (s *Scanner) shifted(err error) error {
+	if invalid, ok := errors.AsType[*InvalidTokenError](err); ok && invalid.Token != nil {
+		at := invalid.Token.Position
+		at.Line += posInt(s.firstLine - 1)
+		// The token holds the line it ends on too, so make it again.
+		invalid.Token = token.Invalid(invalid.Token.Value, at)
+	}
+
+	return err
+}
+
 // scan reads the source until it has a token, and returns with that token buffered in ctx.
 //
 // The source is left where it stands, so calling scan again reads on from there.
@@ -294,7 +325,7 @@ func (s *Scanner) scan(ctx *Context) error {
 
 	for ctx.next() {
 		if ctx.strayQuotedOnly {
-			return unprintableErr(ctx.src, ctx.quotedOnly[0])
+			return s.unprintable(ctx)
 		}
 		if ctx.stopped || ctx.buffered() > emitted {
 			return nil
@@ -602,7 +633,7 @@ func (s *Scanner) scan(ctx *Context) error {
 
 	// The source has ended, and a character only a quoted scalar may hold is still waiting for one.
 	if len(ctx.quotedOnly) > 0 {
-		return unprintableErr(ctx.src, ctx.quotedOnly[0])
+		return s.unprintable(ctx)
 	}
 
 	s.addBufferedTokenIfExists(ctx)
@@ -731,7 +762,7 @@ func (s *Scanner) documentOpensAtMark(ctx *Context) bool {
 		// Directives stand before this line and their "---" after it: "%1" over a mark and "---" holds no prefix.
 		return false
 	}
-	if s.line == 1 {
+	if s.line == s.firstLine {
 		// The prefix that opens the stream, where an editor writes its mark.
 		return true
 	}
@@ -866,6 +897,7 @@ func (s *Scanner) scanSequence(ctx *Context) (bool, error) {
 // A token points into that same text, since it holds a window on the source and copies nothing.
 func (s *Scanner) reset(text string) {
 	s.line = 1
+	s.firstLine = 1
 	s.column = 1
 	s.isFirstCharAtLine = true
 	s.ctx.reset(text)

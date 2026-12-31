@@ -5,13 +5,13 @@ package generator
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 
-	"github.com/go-swagger/go-swagger/generator/internal/language"
+	"github.com/go-openapi/codegen/genapp"
 )
 
 // namingContext exposes a simplified data model applied to path templates.
@@ -24,14 +24,12 @@ type namingContext struct {
 	Context any
 }
 
-// renderer drives template rendering: it resolves a template's output location, executes it
-// with the configured func map, formats the result and writes the generated file.
+// renderer drives template rendering: it resolves a template's output location, then hands the
+// target to the [genapp.GoGenApp] that [GenOpts.Prepare] built, which executes the template, formats
+// the result and writes the file.
 //
 // It embeds *GenOpts to reach the generation options (func map, templates
 // repository, language options, sections, target, include flags...).
-//
-// NOTE(maintainers): this feature will be delegated to the codegen harness go-openapi/codegen/genapp.
-// Until then, only basic maintenance is accepted there.
 type renderer struct {
 	*GenOpts
 }
@@ -42,17 +40,8 @@ func newRenderer(g *GenOpts) *renderer {
 
 // low-level API: execute code generation steps for a single file
 
-// write orchestrates the following actions for each generation target:
-//
-//  1. determine the location of the target
-//  2. render the code generation template
-//  3. prepare the directory tree for writes
-//  4. format the generated code
-//  5. write the file to disk or pass it to the verification callback
-//
-// If the formatting step fails during generation, the unformatted code is written for template debugging.
+// write resolves the location of the target, then renders it with [renderer.writeTo].
 func (g *renderer) write(t *TemplateOpts, data any) error {
-	// 1. where is the target
 	dir, fname, err := g.location(t, data)
 	if err != nil {
 		return fmt.Errorf("failed to resolve template location for template %s: %w", t.Name, err)
@@ -61,54 +50,94 @@ func (g *renderer) write(t *TemplateOpts, data any) error {
 	return g.writeTo(t, data, dir, fname)
 }
 
-// writeTo carries out the steps of write that follow the location of the target.
+// writeTo renders the template of t into dir/fname, with [genapp.GoGenApp].
+//
+// The file lands under --target: a layout placing it elsewhere fails.
+//
+// The template's skip_format setting maps to [genapp.Unformatted], and a write-once target
+// (SkipExists) to [genapp.KeepExisting]: a kept file counts as not written, and gets a
+// [CodeSkippedFile] diagnostic.
+//
+// With [GenOpts.VerifyFile] set, nothing is written: the callback gets the bytes the run would write.
 func (g *renderer) writeTo(t *TemplateOpts, data any, dir, fname string) error {
-	// some targets are write-once: re-run never clobber the initial generation (SkipExists flag)
-	if t.SkipExists && fileExists(dir, fname) {
-		return nil
-	}
-
-	// 2. Render the code
-	content, err := g.render(t, data)
+	target, err := g.relativeTarget(t, dir, fname)
 	if err != nil {
-		return fmt.Errorf("failed rendering template data for %s: %w", t.Name, err)
+		return err
 	}
 
-	// 3. Prepare the directory tree
-	if g.VerifyFile == nil && dir != "" {
-		_, exists := os.Stat(dir)
-		if os.IsNotExist(exists) {
-			// Directory settings are consistent with the file privileges. Environment's umask may alter this setup
-			if e := os.MkdirAll(dir, readAllDir); e != nil {
-				return e
-			}
-		}
+	if !t.SkipFormat && !g.skipImports && g.importPathErr != nil {
+		return errTarget(g.Target, g.importPathErr)
 	}
 
-	// 4. Conditionally format the code, unless the user wants to skip.
-	var formatted []byte
-	if !t.SkipFormat {
-		formatted, err = g.format(dir, fname, t.Name, content)
-		if err != nil {
-			return err
-		}
-	} else {
-		formatted = content
+	opts := []genapp.FileOption{
+		genapp.Unformatted(t.SkipFormat),
+		genapp.KeepExisting(t.SkipExists),
 	}
 
-	// 5. Verify or write the file
 	if g.VerifyFile != nil {
-		g.VerifyFile(filepath.Join(dir, fname), formatted)
+		content, verifyErr := g.app.RenderBytes(target, t.templateName(), data, opts...)
+		if errors.Is(verifyErr, genapp.ErrKept) {
+			g.skipped(t, dir, fname)
+
+			return nil
+		}
+		if verifyErr != nil {
+			return fmt.Errorf("failed to generate %q from template %s: %w", filepath.Join(dir, fname), t.Name, verifyErr)
+		}
+
+		g.VerifyFile(filepath.Join(dir, fname), content)
+
 		return nil
 	}
 
-	err = os.WriteFile(filepath.Join(dir, fname), formatted, readAllFile) // #nosec
-	if err != nil {
-		return fmt.Errorf("failed to write file %q in %q: %w", fname, dir, err)
+	err = g.app.RenderFile(target, t.templateName(), data, opts...)
+	if errors.Is(err, genapp.ErrKept) {
+		g.skipped(t, dir, fname)
+
+		return nil
 	}
+	if err != nil {
+		return fmt.Errorf("failed to generate %q from template %s: %w", filepath.Join(dir, fname), t.Name, err)
+	}
+
 	g.diagnostics.fileWritten()
 
 	return nil
+}
+
+// skipped reports the file dir/fname that the template of t writes once, and that exists.
+func (g *renderer) skipped(t *TemplateOpts, dir, fname string) {
+	g.diagnostics.reportf(SeverityInfo, CodeSkippedFile, "",
+		"skipped %q: the file exists, and template %s writes it only once", filepath.Join(dir, fname), t.Name)
+}
+
+// relativeTarget returns the path of the file dir/fname relative to --target, which the app writes
+// under. It fails when the file lands outside --target.
+func (g *renderer) relativeTarget(t *TemplateOpts, dir, fname string) (string, error) {
+	outputPath := g.Target
+	if outputPath == "" {
+		outputPath = "."
+	}
+
+	// --target and a path template may differ in being absolute or relative
+	absOutput, err := filepath.Abs(outputPath)
+	if err != nil {
+		return "", fmt.Errorf("could not locate target %q: %w", outputPath, err)
+	}
+
+	absFile, err := filepath.Abs(filepath.Join(dir, fname))
+	if err != nil {
+		return "", fmt.Errorf("could not locate %q: %w", filepath.Join(dir, fname), err)
+	}
+
+	target, err := filepath.Rel(absOutput, absFile)
+	if err != nil || !filepath.IsLocal(target) {
+		return "", fmt.Errorf(
+			"the layout places %q from template %s outside the target %q: generated files must stay under --target",
+			filepath.Join(dir, fname), t.Name, outputPath)
+	}
+
+	return target, nil
 }
 
 // location resolves the folder and file name of the generation target.
@@ -217,43 +246,6 @@ func (g *renderer) render(t *TemplateOpts, data any) ([]byte, error) {
 	}
 
 	return tBuf.Bytes(), nil
-}
-
-func (g *renderer) format(dir, fname, name string, content []byte) (formatted []byte, err error) {
-	const maxNumOptions = 2
-	formatOptions := make([]language.FormatOption, 0, maxNumOptions)
-	formatOptions = append(formatOptions, language.WithGoFumpt(g.Formatting.GoFumpt.Enabled))
-
-	if !g.skipImports {
-		var baseImport string
-		baseImport, err = g.LanguageOpts.BaseImport(g.Target)
-		if err != nil {
-			return nil, errTarget(g.Target, err)
-		}
-
-		formatOptions = append(formatOptions, language.WithFormatLocalPrefixes(baseImport))
-	}
-
-	formatted, err = g.LanguageOpts.FormatContent(filepath.Join(dir, fname), content, formatOptions...)
-	if err != nil {
-		if g.VerifyFile != nil {
-			return nil, fmt.Errorf(
-				"source formatting failed on %q, generated from %s: check that your template produces valid code: %w",
-				filepath.Join(dir, fname), name, err)
-		}
-
-		writeerr := os.WriteFile(filepath.Join(dir, fname), content, readAllFile) // #nosec
-		if writeerr != nil {
-			return nil, fmt.Errorf("failed to write (unformatted) file %q in %q: %w", fname, dir, writeerr)
-		}
-
-		return nil, fmt.Errorf(
-			"source formatting failed on %q, generated from %s: check that your template produces valid code. "+
-				"The unformatted source is written for debugging: do not build on it: %w",
-			filepath.Join(dir, fname), name, err)
-	}
-
-	return formatted, nil
 }
 
 func (g *renderer) fileName(in string) string {

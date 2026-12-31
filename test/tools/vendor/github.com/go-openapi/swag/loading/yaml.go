@@ -19,13 +19,20 @@ func YAMLMatcher(path string) bool {
 // YAMLDoc loads a yaml document from either http or a file and converts it to json.
 //
 // Use [WithYAMLOptions] to change how the document is read. See [yamlutils.BytesToJSON] for the defaults.
+//
+// With [WithContentNegotiation], a document detected as JSON is returned as it is stored, without conversion.
 func YAMLDoc(path string, opts ...Option) (json.RawMessage, error) {
-	data, err := LoadFromFileOrHTTP(path, opts...)
+	o := optionsWithDefaults(opts)
+	data, contentType, err := o.load(path)
 	if err != nil {
 		return nil, err
 	}
 
-	return yamlutils.BytesToJSON(data, optionsWithDefaults(opts).yamlOptions...)
+	if o.negotiate && o.detectFormat(path, contentType, FormatYAML) == FormatJSON {
+		return json.RawMessage(data), nil
+	}
+
+	return yamlutils.BytesToJSON(data, o.yamlOptions...)
 }
 
 // YAMLData loads a yaml document from either http or a file.

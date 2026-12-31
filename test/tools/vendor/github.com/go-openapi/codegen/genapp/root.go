@@ -58,18 +58,18 @@ func (d destination) dir() string { return filepath.Dir(d.rel) }
 // root would add a lifetime to the type, and a Close method with it. The cost is one openat per
 // file.
 func (g *GoGenApp) openRoot() (*os.Root, string, error) {
-	return openRoot(g.root, g.outputPath)
+	return openRoot(g.root, g.outputPath, g.modes.dir)
 }
 
 // openRoot opens rootDir and returns the way down from it to output. An empty rootDir confines the
 // writes to output itself, which openRoot creates. See [GoGenApp.openRoot].
-func openRoot(rootDir, output string) (*os.Root, string, error) {
+func openRoot(rootDir, output string, dirMode fs.FileMode) (*os.Root, string, error) {
 	if output == "" {
 		output = "."
 	}
 
 	if rootDir == "" {
-		if err := os.MkdirAll(output, dirPerm); err != nil {
+		if err := os.MkdirAll(output, dirMode); err != nil {
 			return nil, "", fmt.Errorf("cannot create the output path %q: %w: %w", output, err, ErrGenApp)
 		}
 
@@ -99,11 +99,11 @@ func openRoot(rootDir, output string) (*os.Root, string, error) {
 // [os.Root] has no CreateTemp, so this opens a random name with O_EXCL and tries another when that
 // name is taken. O_EXCL fails on a name that already exists, so the suffix only has to avoid
 // collisions rather than be unguessable.
-func createTemp(root *os.Root, dir, base string) (*os.File, string, error) {
+func createTemp(root *os.Root, dir, base string, mode fs.FileMode) (*os.File, string, error) {
 	for range tempAttempts {
 		name := filepath.Join(dir, "."+base+"."+strconv.FormatUint(rand.Uint64(), 36)) //nolint:gosec // O_EXCL names it
 
-		file, err := root.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, filePerm)
+		file, err := root.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, mode)
 		switch {
 		case err == nil:
 			return file, name, nil
@@ -180,4 +180,82 @@ func commit(d destination, temporary string) error {
 	}
 
 	return nil
+}
+
+// checkKept returns [ErrKept] when [KeepExisting] is set and something stands at the target.
+//
+// It opens the root read-only and creates nothing: a missing output path holds no target. It
+// reads with [os.Root.Lstat], so a symbolic link at the target counts as there, dangling or not.
+func (g *GoGenApp) checkKept(target, cleaned string, file fileOptions) error {
+	if !file.keepExisting {
+		return nil
+	}
+
+	output := g.outputPath
+	if output == "" {
+		output = "."
+	}
+
+	rootDir, down := output, "."
+	if g.root != "" {
+		var err error
+		if down, err = within(g.root, output); err != nil {
+			return err
+		}
+
+		rootDir = g.root
+	}
+
+	root, err := os.OpenRoot(rootDir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+
+		return fmt.Errorf("cannot open %q to look for %q: %w: %w", rootDir, target, err, ErrGenApp)
+	}
+	defer func() { _ = root.Close() }()
+
+	switch _, err := root.Lstat(filepath.Join(down, filepath.FromSlash(cleaned))); {
+	case err == nil:
+		return keptError(target)
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	default:
+		return fmt.Errorf("cannot read %q: %w: %w", target, err, ErrGenApp)
+	}
+}
+
+// keptError returns [ErrKept] for target.
+func keptError(target string) error {
+	return fmt.Errorf("%q: %w", target, ErrKept)
+}
+
+// commitIfAbsent moves a temporary file onto the target only when nothing stands there.
+//
+// It links the temporary file to the target name, and a link fails on a name that exists, so a
+// file created since [GoGenApp.checkKept] looked is kept too. The temporary name goes once the
+// link holds; failing to remove it leaves a hidden file, as a killed run would.
+//
+// A file system without hard links fails the link with another error. commitIfAbsent then looks
+// once more and renames, which leaves the race open between the look and the rename.
+func commitIfAbsent(d destination, temporary string, link func(oldname, newname string) error) error {
+	err := link(temporary, d.rel)
+	switch {
+	case err == nil:
+		_ = d.root.Remove(temporary)
+
+		return nil
+	case errors.Is(err, fs.ErrExist):
+		return keptError(d.target)
+	}
+
+	switch _, statErr := d.root.Lstat(d.rel); {
+	case statErr == nil:
+		return keptError(d.target)
+	case !errors.Is(statErr, fs.ErrNotExist):
+		return fmt.Errorf("cannot read %q: %w: %w", d.target, statErr, ErrGenApp)
+	}
+
+	return commit(d, temporary)
 }

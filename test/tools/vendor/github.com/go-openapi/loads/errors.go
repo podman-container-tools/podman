@@ -6,6 +6,8 @@ package loads
 import (
 	"errors"
 	"fmt"
+
+	"github.com/go-openapi/swag/loading"
 )
 
 type loaderError string
@@ -19,7 +21,9 @@ const (
 	ErrLoads loaderError = "cannot load spec"
 
 	// ErrNoLoader indicates that no configured loader matched the input.
-	ErrNoLoader loaderError = "no loader matched"
+	//
+	// It is the same as [loading.ErrNoLoader].
+	ErrNoLoader = loading.ErrNoLoader
 
 	// ErrForbiddenAddress is returned by [RestrictedHTTPClient] when a connection is attempted
 	// to a non-public address (loopback, private, link-local, or unspecified).

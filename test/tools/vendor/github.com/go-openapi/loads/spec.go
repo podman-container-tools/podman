@@ -211,7 +211,7 @@ func (d *Document) Expanded(options ...*spec.ExpandOptions) (*Document, error) {
 			expandOptions.PathLoader = d.pathLoader.Load
 		} else {
 			// use package level loader
-			expandOptions.PathLoader = loaders.Load
+			expandOptions.PathLoader = defaultLoader.Load
 		}
 	}
 

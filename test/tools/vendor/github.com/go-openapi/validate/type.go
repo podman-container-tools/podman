@@ -4,6 +4,7 @@
 package validate
 
 import (
+	"math"
 	"reflect"
 	"strings"
 
@@ -15,15 +16,16 @@ import (
 )
 
 type typeValidator struct {
-	Path     pathSegments
-	In       string
-	Type     spec.StringOrArray
-	Nullable bool
-	Format   string
-	Options  *SchemaValidatorOptions
+	Path         pathSegments
+	In           string
+	Type         spec.StringOrArray
+	Nullable     bool
+	Format       string
+	KnownFormats strfmt.Registry
+	Options      *SchemaValidatorOptions
 }
 
-func newTypeValidator(path pathSegments, in string, typ spec.StringOrArray, nullable bool, format string, opts *SchemaValidatorOptions) *typeValidator {
+func newTypeValidator(path pathSegments, in string, typ spec.StringOrArray, nullable bool, format string, formats strfmt.Registry, opts *SchemaValidatorOptions) *typeValidator {
 	if opts == nil {
 		opts = new(SchemaValidatorOptions)
 	}
@@ -40,17 +42,19 @@ func newTypeValidator(path pathSegments, in string, typ spec.StringOrArray, null
 	t.Type = typ
 	t.Nullable = nullable
 	t.Format = format
+	t.KnownFormats = formats
 	t.Options = opts
 
 	return t
 }
 
 func (t *typeValidator) Applies(source any, _ reflect.Kind) bool {
-	// typeValidator applies to Schema, Parameter and Header objects
+	// typeValidator applies to Schema, Parameter, Header and Items objects
 	switch source.(type) {
 	case *spec.Schema:
 	case *spec.Parameter:
 	case *spec.Header:
+	case *spec.Items:
 	default:
 		return false
 	}
@@ -86,7 +90,7 @@ func (t *typeValidator) Validate(data any) *Result {
 	// Proposal for enhancement: check json.Number (see schema.go)
 	isLowerInt := t.Format == integerFormatInt64 && format == integerFormatInt32
 	isLowerFloat := t.Format == numberFormatFloat64 && format == numberFormatFloat32
-	isFloatInt := schType == numberType && conv.IsFloat64AJSONInteger(val.Float()) && t.Type.Contains(integerType)
+	isFloatInt := schType == numberType && val.CanFloat() && t.isInteger(val.Float()) && t.Type.Contains(integerType)
 	isIntFloat := schType == integerType && t.Type.Contains(numberType)
 
 	formatMismatch := kind != reflect.String && kind != reflect.Slice &&
@@ -108,91 +112,59 @@ func (t *typeValidator) Validate(data any) *Result {
 	return emptyResult
 }
 
+// isInteger returns true if a float holds an integer.
+//
+// An integer format of the registry may hold integers above 2^53, e.g. with a [math/big.Int].
+func (t *typeValidator) isInteger(f float64) bool {
+	if conv.IsFloat64AJSONInteger(f) {
+		return true
+	}
+
+	return f == math.Trunc(f) && !math.IsInf(f, 0) && knowsNumberFormat(t.KnownFormats, spec.StringOrArray{integerType}, t.Format)
+}
+
 func (t *typeValidator) schemaInfoForType(data any) (string, string) {
-	// internal type to JSON type with swagger 2.0 format (with go-openapi/strfmt extensions),
-	// see https://github.com/go-openapi/strfmt/blob/master/README.md
-	// NOTE: this switch really is some sort of reverse lookup for formats. It should be provided by strfmt.
+	// These types are not in the registry: a slice of bytes is unnamed, and a file is not a format.
 	switch data.(type) {
-	case []byte, strfmt.Base64, *strfmt.Base64:
+	case []byte:
 		return stringType, stringFormatByte
-	case strfmt.CreditCard, *strfmt.CreditCard:
-		return stringType, stringFormatCreditCard
-	case strfmt.Date, *strfmt.Date:
-		return stringType, stringFormatDate
-	case strfmt.DateTime, *strfmt.DateTime:
-		return stringType, stringFormatDateTime
-	case strfmt.Duration, *strfmt.Duration:
-		return stringType, stringFormatDuration
 	case fileutils.File, *fileutils.File:
 		return fileType, ""
-	case strfmt.Email, *strfmt.Email:
-		return stringType, stringFormatEmail
-	case strfmt.HexColor, *strfmt.HexColor:
-		return stringType, stringFormatHexColor
-	case strfmt.Hostname, *strfmt.Hostname:
-		return stringType, stringFormatHostname
-	case strfmt.IPv4, *strfmt.IPv4:
-		return stringType, stringFormatIPv4
-	case strfmt.IPv6, *strfmt.IPv6:
-		return stringType, stringFormatIPv6
-	case strfmt.ISBN, *strfmt.ISBN:
-		return stringType, stringFormatISBN
-	case strfmt.ISBN10, *strfmt.ISBN10:
-		return stringType, stringFormatISBN10
-	case strfmt.ISBN13, *strfmt.ISBN13:
-		return stringType, stringFormatISBN13
-	case strfmt.MAC, *strfmt.MAC:
-		return stringType, stringFormatMAC
-	case strfmt.ObjectId, *strfmt.ObjectId:
-		return stringType, stringFormatBSONObjectID
-	case strfmt.Password, *strfmt.Password:
-		return stringType, stringFormatPassword
-	case strfmt.RGBColor, *strfmt.RGBColor:
-		return stringType, stringFormatRGBColor
-	case strfmt.SSN, *strfmt.SSN:
-		return stringType, stringFormatSSN
-	case strfmt.URI, *strfmt.URI:
-		return stringType, stringFormatURI
-	case strfmt.UUID, *strfmt.UUID:
-		return stringType, stringFormatUUID
-	case strfmt.UUID3, *strfmt.UUID3:
-		return stringType, stringFormatUUID3
-	case strfmt.UUID4, *strfmt.UUID4:
-		return stringType, stringFormatUUID4
-	case strfmt.UUID5, *strfmt.UUID5:
-		return stringType, stringFormatUUID5
-	// Proposal for enhancement: missing binary (io.ReadCloser)
-	// Proposal for enhancement: missing json.Number
-	default:
-		val := reflect.ValueOf(data)
-		tpe := val.Type()
-		switch tpe.Kind() { //nolint:exhaustive
-		case reflect.Bool:
-			return booleanType, ""
-		case reflect.String:
-			return stringType, ""
-		case reflect.Int8, reflect.Int16, reflect.Int32, reflect.Uint8, reflect.Uint16, reflect.Uint32:
-			// NOTE: that is the spec. With go-openapi, is that not uint32 for unsigned integers?
-			return integerType, integerFormatInt32
-		case reflect.Int, reflect.Int64, reflect.Uint, reflect.Uint64:
-			return integerType, integerFormatInt64
-		case reflect.Float32:
-			// NOTE: is that not numberFormatFloat?
-			return numberType, numberFormatFloat32
-		case reflect.Float64:
-			// NOTE: is that not "double"?
-			return numberType, numberFormatFloat64
-		// NOTE: go arrays (reflect.Array) are not supported (fixed length)
-		case reflect.Slice:
-			return arrayType, ""
-		case reflect.Map, reflect.Struct:
-			return objectType, ""
-		case reflect.Interface:
-			// What to do here?
-			panic("dunno what to do here")
-		case reflect.Pointer:
-			return t.schemaInfoForType(reflect.Indirect(val).Interface())
-		}
+	}
+
+	val := reflect.ValueOf(data)
+	tpe := val.Type()
+
+	if jsonType, format, ok := schemaInfoFromRegistry(t.KnownFormats, tpe); ok {
+		return jsonType, format
+	}
+
+	switch tpe.Kind() { //nolint:exhaustive
+	case reflect.Bool:
+		return booleanType, ""
+	case reflect.String:
+		return stringType, ""
+	case reflect.Int8, reflect.Int16, reflect.Int32, reflect.Uint8, reflect.Uint16, reflect.Uint32:
+		// NOTE: that is the spec. With go-openapi, is that not uint32 for unsigned integers?
+		return integerType, integerFormatInt32
+	case reflect.Int, reflect.Int64, reflect.Uint, reflect.Uint64:
+		return integerType, integerFormatInt64
+	case reflect.Float32:
+		// NOTE: is that not numberFormatFloat?
+		return numberType, numberFormatFloat32
+	case reflect.Float64:
+		// NOTE: is that not "double"?
+		return numberType, numberFormatFloat64
+	// NOTE: go arrays (reflect.Array) are not supported (fixed length)
+	case reflect.Slice:
+		return arrayType, ""
+	case reflect.Map, reflect.Struct:
+		return objectType, ""
+	case reflect.Interface:
+		// What to do here?
+		panic("dunno what to do here")
+	case reflect.Pointer:
+		return t.schemaInfoForType(reflect.Indirect(val).Interface())
 	}
 	return "", ""
 }

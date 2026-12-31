@@ -6,6 +6,7 @@ package formatting
 import (
 	"go/ast"
 	"go/token"
+	"slices"
 	"strconv"
 
 	"golang.org/x/tools/go/ast/astutil"
@@ -21,8 +22,10 @@ const cgoImport = "C"
 // it for anything else. A bare third-party import is a guess, and a guess keeps an import rather than
 // delete it — see [binding.inDoubt]. [WithForceImportsPruning] turns the guesses into decisions.
 //
+// The comments of a deleted import go with it.
+//
 // It returns the bindings, so the caller can report on what was pruned and what was left in doubt.
-func prune(fset *token.FileSet, file *ast.File, o options) ([]binding, map[string]bool) {
+func prune(fset *token.FileSet, file *ast.File, o options, comments *importComments) ([]binding, map[string]bool) {
 	used := usedQualifiers(file)
 	bindings := describeImports(file, o.resolved)
 
@@ -38,10 +41,22 @@ func prune(fset *token.FileSet, file *ast.File, o options) ([]binding, map[strin
 
 		unused = append(unused, deletion{name: described.alias, path: described.path})
 		described.pruned = true
+
+		delete(comments.bySpec, described.spec)
+		removeComments(file, described.spec.Doc, described.spec.Comment)
 	}
+
+	decls := importDecls(file)
 
 	for _, spec := range unused {
 		astutil.DeleteNamedImport(fset, file, spec.name, spec.path)
+	}
+
+	// a declaration left without imports is gone, and the comment above it goes too
+	for _, gen := range decls {
+		if !slices.Contains(file.Decls, ast.Decl(gen)) && !hasGoDirective(gen.Doc) {
+			removeComments(file, gen.Doc)
+		}
 	}
 
 	return bindings, used
