@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2015-2025 go-swagger maintainers
 // SPDX-License-Identifier: Apache-2.0
 
-package main
+package app
 
 import (
 	"errors"
@@ -15,7 +15,12 @@ import (
 	"github.com/go-swagger/go-swagger/cmd/swagger/commands"
 	"github.com/go-swagger/go-swagger/cmd/swagger/commands/generate"
 	"github.com/go-swagger/go-swagger/cmd/swagger/internal/diag"
+	"github.com/go-swagger/go-swagger/cmd/swagger/internal/linked"
+	"github.com/go-swagger/go-swagger/generator"
 )
+
+const buildLongDescription = "build a new swagger, or a Go plugin, with Go packages that export RegisterFormats or AddFuncs. " +
+	"Run it in the module that has or requires these packages, with the go command in the PATH"
 
 var opts struct {
 	// General options applicable to all commands
@@ -24,7 +29,31 @@ var opts struct {
 	// Version bool `long:"version" short:"v" description:"print the version of the command"`
 }
 
-func main() {
+// Package is a package that swagger build links into a new swagger.
+type Package = linked.Package
+
+// Main runs the swagger command with the arguments of the process, and exits with status 1 on an error.
+//
+// The commands use the formats and the template functions of packages.
+func Main(packages ...Package) {
+	linked.Set(packages...)
+
+	if !execute(os.Args[1:]) {
+		os.Exit(1)
+	}
+}
+
+// execute runs the command that args give, or completes it for a shell. It prints an error, and then returns false.
+func execute(args []string) bool {
+	if formats := linked.Formats(); len(formats) > 0 {
+		// swagger build runs the new binary, and prints this error before it writes the output
+		if _, err := generator.RegistryWithPlugin("", formats...); err != nil {
+			printError(err)
+
+			return false
+		}
+	}
+
 	var doc docCommand
 	parser, err := register(&doc)
 	if err != nil {
@@ -37,25 +66,15 @@ func main() {
 	}
 	doc.parser = clone
 
-	if len(os.Args) > 1 && (os.Args[1] == completeRequest || os.Args[1] == completeNoDescRequest) {
-		if err = completeScriptRequest(parser, os.Args[2:], os.Args[1] == completeNoDescRequest, os.Stdout); err != nil {
-			os.Exit(1)
-		}
-
-		return
+	if len(args) > 0 && (args[0] == completeRequest || args[0] == completeNoDescRequest) {
+		return completeScriptRequest(parser, args[1:], args[0] == completeNoDescRequest, os.Stdout) == nil
 	}
 
-	if args, ok := bashCompletionArgs(os.Getenv); ok {
-		if err = completeBashCommand(parser, args, os.Stdout); err != nil {
-			os.Exit(1)
-		}
-
-		return
+	if words, ok := bashCompletionArgs(os.Getenv); ok {
+		return completeBashCommand(parser, words, os.Stdout) == nil
 	}
 
-	if err = run(parser, os.Args[1:]); err != nil {
-		os.Exit(1)
-	}
+	return run(parser, args) == nil
 }
 
 // printError prints err as go-flags does with its PrintErrors option: help on stdout, other errors on stderr. It
@@ -123,7 +142,17 @@ It aims to represent the contract of your API with a language agnostic descripti
 		return nil, err
 	}
 
-	_, err = parser.AddCommand("serve", "serve spec and docs", "serve a spec and swagger or redoc documentation ui", &commands.ServeCmd{})
+	_, err = parser.AddCommand("self-update", "update swagger to the latest release", "replace the running swagger binary with a release binary from GitHub, after checking its sha256", &commands.SelfUpdate{})
+	if err != nil {
+		return nil, err
+	}
+
+	_, err = parser.AddCommand("build", "build a swagger with your formats and template functions", buildLongDescription, &commands.Build{})
+	if err != nil {
+		return nil, err
+	}
+
+	_, err = parser.AddCommand("serve", "serve spec and docs", "serve one or several specs and swagger or redoc documentation ui", &commands.ServeCmd{})
 	if err != nil {
 		return nil, err
 	}

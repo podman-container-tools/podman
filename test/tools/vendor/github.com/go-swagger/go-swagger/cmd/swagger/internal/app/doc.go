@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2015-2025 go-swagger maintainers
 // SPDX-License-Identifier: Apache-2.0
 
-// Command swagger is a CLI tool to work with Swagger specifications.
-package main
+// Package app holds the command line of swagger.
+package app
 
 import (
 	"cmp"

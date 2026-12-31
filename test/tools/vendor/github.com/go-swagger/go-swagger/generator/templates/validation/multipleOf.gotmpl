@@ -1,3 +1,17 @@
+{{- if .HasMultipleOf }}{{/* a number format with an IsMultipleOf method, such as strfmt.BigInt */}}
+{{- with $factor := .MultipleOfFactor .MultipleOf }}{{/* empty when every value is a multiple */}}
+{
+  var factor {{ $.UnderlyingType }}
+  if err := factor.UnmarshalJSON([]byte({{ if $.MultipleOfConst }}{{ $.MultipleOfConst }}{{ else }}{{ printf "%q" $factor }}{{ end }})); err != nil {
+    return err
+  }
+  data := {{ if $.IsAliased }}{{ $.UnderlyingType }}({{ end }}{{ if $.IsNullable }}*{{ end }}{{ $.ValueExpression }}{{ if $.IsAliased }}){{ end }}
+  if err := validate.IsMultipleOf({{ $.ErrPath }}, {{ printf "%q" $.Location }}, {{ $.MultipleOfOperand "data" }}, {{ $.MultipleOfOperand "factor" }}); err != nil {
+    return err
+  }
+}
+{{- end }}
+{{- else }}
 {{- if and (hasPrefix .UnderlyingType "int") (isInteger .MultipleOf) }}{{/* if the type is an integer, but the multiple factor is not, fall back to the float64 version of the validator */}}
   {{- if and (hasPrefix .UnderlyingType "int64") (not .IsAliased) }}
 if err := validate.MultipleOfInt({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ if .IsNullable }}*{{ end }}{{.ValueExpression }}, {{ if .MultipleOfConst }}{{ .MultipleOfConst }}{{ else }}{{ .MultipleOf }}{{ end }}); err != nil {
@@ -21,3 +35,4 @@ if err := validate.MultipleOf({{ .ErrPath }}, {{ printf "%q" .Location }}, float
 {{- end }}
   return err
 }
+{{- end }}

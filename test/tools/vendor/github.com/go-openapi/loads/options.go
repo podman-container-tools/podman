@@ -6,13 +6,13 @@ package loads
 import "github.com/go-openapi/swag/loading"
 
 type options struct {
-	loader         *loader
+	loaders        []DocLoaderWithMatch
 	loadingOptions []loading.Option
 }
 
 func defaultOptions() *options {
 	return &options{
-		loader: loaders,
+		loaders: loaders,
 	}
 }
 
@@ -22,10 +22,10 @@ func loaderFromOptions(options []LoaderOption) *loader {
 		apply(opts)
 	}
 
-	l := opts.loader.clone()
-	l.loadingOptions = opts.loadingOptions
-
-	return l
+	return &loader{
+		chain:          LoaderChain(opts.loaders...),
+		loadingOptions: opts.loadingOptions,
+	}
 }
 
 // LoaderOption allows to fine-tune the spec loader behavior.
@@ -37,11 +37,7 @@ func WithDocLoader(l DocLoader) LoaderOption {
 		if l == nil {
 			return
 		}
-		opt.loader = &loader{
-			DocLoaderWithMatch: DocLoaderWithMatch{
-				Fn: l,
-			},
-		}
+		opt.loaders = []DocLoaderWithMatch{NewDocLoaderWithMatch(l, nil)}
 	}
 }
 
@@ -51,7 +47,7 @@ func WithDocLoader(l DocLoader) LoaderOption {
 // Loaders are executed in the order of provided [DocLoaderWithMatch] 'es.
 func WithDocLoaderMatches(l ...DocLoaderWithMatch) LoaderOption {
 	return func(opt *options) {
-		opt.loader = buildLoaderChain(l...)
+		opt.loaders = l
 	}
 }
 

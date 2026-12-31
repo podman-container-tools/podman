@@ -3,24 +3,25 @@
 {{- end }}
 {{ define "simpleserverheaderbuilder" }}
 {{ if .IsNullable -}}
-var {{ varname .ID }} string
+{{/* a nullable header is sent when set, even empty */ -}}
 if {{ .ReceiverName }}.{{ .ID }} != nil {
-  {{ varname .ID }} = {{ if .Formatter }}{{ .Formatter }}(*{{ .ReceiverName }}.{{ .ID }}){{ else }}{{ if not .IsCustomFormatter }}*{{ end }}{{ .ReceiverName }}.{{ .ID }}{{ if .IsCustomFormatter }}.String(){{end}}{{end}}
+  {{ varname .ID }}H := {{ template "valueString" (dict "T" . "Value" (print .ReceiverName "." .ID) "Pointer" true) }}
+  rw.Header().Set({{ printf "%q" .Name }}, {{ varname .ID }}H)
 }
-{{ else }}{{ varname .ID }} := {{ if .Formatter }}{{ .Formatter }}({{ .ReceiverName }}.{{ .ID }}){{ else }}{{ .ReceiverName }}.{{ .ID }}{{ if .IsCustomFormatter }}.String(){{end}}{{end}}
+{{ else }}{{ varname .ID }}H := {{ template "valueString" (dict "T" . "Value" (print .ReceiverName "." .ID) "Pointer" false) }}
+if {{ varname .ID }}H != "" {
+  rw.Header().Set({{ printf "%q" .Name }}, {{ varname .ID }}H)
+}
 {{ end -}}
-if {{ varname .ID }} != "" {
-  rw.Header().Set({{ printf "%q" .Name }}, {{ varname .ID }})
-}
 {{ end }}
 {{ define "sliceitemserverheaderbuilder" }}
 {{ if .IsNullable -}}
 var {{ .ValueExpression }}S string
 if {{ .ValueExpression }} != nil {
-  {{ .ValueExpression }}S = {{ if .Formatter }}{{ .Formatter }}(*{{ .ValueExpression }}){{ else }}*{{ .ValueExpression }}{{ if .IsCustomFormatter }}.String(){{end}}{{end}}
+  {{ .ValueExpression }}S = {{ template "valueString" (dict "T" . "Value" .ValueExpression "Pointer" true) }}
 }
 {{ else -}}
-{{ .ValueExpression }}S := {{ if .Formatter }}{{ .Formatter }}({{ .ValueExpression }}){{ else }}{{ .ValueExpression }}{{ if .IsCustomFormatter }}.String(){{end}}{{end}}
+{{ .ValueExpression }}S := {{ template "valueString" (dict "T" . "Value" .ValueExpression "Pointer" false) }}
 {{ end -}}
 if {{ .ValueExpression }}S != "" {
   {{ .ValueExpression }}R = append({{ .ValueExpression }}R, {{ .ValueExpression }}S)
@@ -32,9 +33,9 @@ for _, {{ .Child.ValueExpression }} := range {{ .ValueExpression }} {
   {{- if not .Child.IsArray }}{{ template "sliceitemserverheaderbuilder" .Child }}{{ else }}{{ template "sliceserverheaderbuilder" .Child }}{{ end -}}
 }
 {{ if not .Child.Parent -}}
-{{ varname .ID }} := stringutils.JoinByFormat({{ .Child.ValueExpression }}R, {{ printf "%q" .CollectionFormat }})
-if len({{ varname .ID }}) > 0 {
-  hv := {{ varname .ID }}[0]
+{{ varname .ID }}H := stringutils.JoinByFormat({{ .Child.ValueExpression }}R, {{ printf "%q" .CollectionFormat }})
+if len({{ varname .ID }}H) > 0 {
+  hv := {{ varname .ID }}H[0]
   if hv != "" {
     rw.Header().Set({{ printf "%q" .Name }}, hv)
   }
@@ -73,7 +74,7 @@ type {{ pascalize .Name }} struct {
 // Min Items: {{ .MinItems }}{{ end }}{{ if .UniqueItems }}
 // Unique: true{{ end }}{{ if .HasDefault }}
 // Default: {{ printGoLiteral .Default }}{{ end }}
-  {{ .ID }} {{ .GoType }} {{ jsonFieldTag .Name (not .Required) .IsJSONString }}
+  {{ .ID }} {{ if and .IsNullable (not .IsArray) }}*{{ end }}{{ .GoType }} {{ jsonFieldTag .Name (not .Required) .IsJSONString }}
   {{ end }}
   {{ if .Schema }}{{ with .Schema }}
   {{- if .Description }}
@@ -93,6 +94,11 @@ type {{ pascalize .Name }} struct {
   Payload {{ if and (not .Schema.IsBaseType) .Schema.IsComplexObject }}*{{ end }}{{ .Schema.GoType }} `json:"body,omitempty"`
   {{ end }}
 }
+{{- range .DeclaredEnums }}{{/* the constants of the enums of the headers of this response */}}
+
+{{ template "enumConstants" . }}
+{{ template "enumValuesFunc" (dict "Enum" . "Clone" false) }}
+{{- end }}
 
 // New{{ pascalize .Name }} creates {{ pascalize .Name }} with default headers values
 func New{{ pascalize .Name }}({{ if eq .Code -1 }}code int{{ end }}) *{{ pascalize .Name }} { {{ if eq .Code -1 }}
@@ -106,8 +112,8 @@ if code <= 0 {
   {{ range .Headers }}
       {{ if .HasDefault -}}
           {{ varname .ID}}Default =
-              {{- if and .IsPrimitive .IsCustomFormatter (not (stringContains .Zero "(\"" )) }}{{ .Zero }}{{/* strfmt type initializer requires UnmarshalText(), e.g. Date, Datetime, Duration */}}
-              {{- else if and .IsPrimitive .IsCustomFormatter (stringContains .Zero "(\"" ) }}{{.GoType}}({{- printGoLiteral .Default }}){{/* strfmt type initializer takes string */}}
+              {{- if and .IsPrimitive .IsCustomFormatter (not .IsStringFormat) }}{{ .Zero }}{{/* strfmt type initializer requires UnmarshalText(), e.g. Date, Datetime, Duration */}}
+              {{- else if and .IsPrimitive .IsCustomFormatter .IsStringFormat }}{{.GoType}}({{- printGoLiteral .Default }}){{/* strfmt type initializer takes string */}}
               {{- else if and .IsPrimitive (not .IsCustomFormatter) -}}{{.GoType}}({{- printGoLiteral .Default }}){{/* regular go primitive type initializer */}}
               {{- else if .IsArray -}}{{- /* Do not initialize from possible defaults in nested arrays */ -}}
                   {{- if and .Child.IsPrimitive .Child.IsCustomFormatter }}{{ .Zero }}{{/* initialization strategy with UnmarshalText() */}}
@@ -122,7 +128,7 @@ if code <= 0 {
   )
 
 {{ range .Headers }}{{ if .HasDefault -}}{{- /* carry out UnmarshalText initialization strategy */ -}}
-      {{ if and .IsPrimitive .IsCustomFormatter (not (stringContains .Zero "(\"")) }}{{ varname .ID}}Default.UnmarshalText([]byte({{ printf "%q" .Default }}))
+      {{ if and .IsPrimitive .IsCustomFormatter (not .IsStringFormat) }}{{ varname .ID}}Default.{{ if .IsNumberFormat }}UnmarshalJSON([]byte({{ printf "%q" (.NumberText .Default) }})){{ else }}UnmarshalText([]byte({{ printf "%q" .Default }})){{ end }}
       {{ else if .IsArray -}}
           {{ if or ( and .Child.IsPrimitive .Child.IsCustomFormatter ) .Child.IsArray -}}
           if err := json.Unmarshal([]byte(`{{ escapeBackticks (printf "%s" (json .Default)) }}`), &{{ varname .ID }}Default); err != nil {
@@ -155,16 +161,26 @@ func ({{ .ReceiverName }} *{{ pascalize .Name }}) WithStatusCode(code int) *{{ p
 func ({{ .ReceiverName }} *{{ pascalize .Name }}) SetStatusCode(code int) {
   {{ .ReceiverName }}._statusCode = code
 }
-{{ end }}{{ range .Headers }}
+{{ end }}
+// Code gets the status code for the {{ humanize .Name }} response
+func ({{ .ReceiverName }} *{{ pascalize .Name }}) Code() int {
+  {{- if eq .Code -1 }}
+  return {{ .ReceiverName }}._statusCode
+  {{- else }}
+  return {{ .Code }}
+  {{- end }}
+}
+{{ range .Headers }}
+{{- $arg := varname .Name }}{{ if eq $arg $.ReceiverName }}{{ $arg = printf "%sArg" $arg }}{{ end }}
 // With{{ .ID }} adds the {{ camelize .Name  }} to the {{ humanize $.Name }} response
-func ({{ $.ReceiverName }} *{{ pascalize $.Name }}) With{{ .ID }}({{ varname .Name  }} {{ .GoType}}) *{{ pascalize $.Name }} {
-  {{ $.ReceiverName }}.{{ .ID }} = {{ varname .Name  }}
+func ({{ $.ReceiverName }} *{{ pascalize $.Name }}) With{{ .ID }}({{ $arg }} {{ if and .IsNullable (not .IsArray) }}*{{ end }}{{ .GoType}}) *{{ pascalize $.Name }} {
+  {{ $.ReceiverName }}.{{ .ID }} = {{ $arg }}
   return {{ .ReceiverName }}
 }
 
 // Set{{ .ID }} sets the {{ camelize .Name  }} to the {{ humanize $.Name }} response
-func ({{ $.ReceiverName }} *{{ pascalize $.Name }}) Set{{ .ID }}({{ varname .Name  }} {{ .GoType}}) {
-  {{ $.ReceiverName }}.{{ .ID }} = {{ varname .Name  }}
+func ({{ $.ReceiverName }} *{{ pascalize $.Name }}) Set{{ .ID }}({{ $arg }} {{ if and .IsNullable (not .IsArray) }}*{{ end }}{{ .GoType}}) {
+  {{ $.ReceiverName }}.{{ .ID }} = {{ $arg }}
 }
 {{ end }}{{ if .Schema }}
 // WithPayload adds the payload to the {{ humanize .Name }} response
@@ -176,6 +192,21 @@ func ({{ .ReceiverName }} *{{ pascalize .Name }}) WithPayload(payload {{ if and 
 // SetPayload sets the payload to the {{ humanize .Name }} response
 func ({{ .ReceiverName }} *{{ pascalize .Name }}) SetPayload(payload {{ if and .Schema.IsComplexObject (not .Schema.IsBaseType) }}*{{ end }}{{ .Schema.GoType }}) {
   {{ .ReceiverName }}.Payload = payload
+}
+
+// WithPayloadValue adds a copy of the payload to the {{ humanize .Name }} response.
+//
+// Unlike WithPayload, it takes the payload by value, whether the Payload field is a pointer or not.
+func ({{ .ReceiverName }} *{{ pascalize .Name }}) WithPayloadValue(payload {{ .Schema.GoType }}) *{{ pascalize .Name }} {
+  {{ .ReceiverName }}.Payload = {{ if and .Schema.IsComplexObject (not .Schema.IsBaseType) }}&{{ end }}payload
+  return {{ .ReceiverName }}
+}
+
+// SetPayloadValue sets a copy of the payload to the {{ humanize .Name }} response.
+//
+// Unlike SetPayload, it takes the payload by value, whether the Payload field is a pointer or not.
+func ({{ .ReceiverName }} *{{ pascalize .Name }}) SetPayloadValue(payload {{ .Schema.GoType }}) {
+  {{ .ReceiverName }}.Payload = {{ if and .Schema.IsComplexObject (not .Schema.IsBaseType) }}&{{ end }}payload
 }
 {{ end }}
 

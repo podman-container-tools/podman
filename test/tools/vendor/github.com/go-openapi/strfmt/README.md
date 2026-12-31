@@ -12,7 +12,7 @@
 
 ---
 
-Golang support for string formats defined by JSON Schema and OpenAPI.
+Golang support for string and number formats defined by JSON Schema and OpenAPI.
 
 ## Announcements
 
@@ -35,9 +35,9 @@ go get github.com/go-openapi/strfmt
 
 ## Contents
 
-This package exposes a registry of data types to support string formats in the go-openapi toolkit.
+This package exposes a registry of data types to support formats in the go-openapi toolkit.
 
-`strfmt` represents a well known string format such as hostname or email.
+`strfmt` represents a well known string format such as hostname or email. It also has a few number formats.
 
 This package provides a few extra formats such as credit card (US), color, etc.
 
@@ -65,7 +65,7 @@ It also provides convenient extensions to go-openapi users.
   - date (e.g. "1970-01-01")
   - password
 - [x] go-openapi custom format extensions
-  - bsonobjectid (BSON objectID)
+  - bsonobjectid (BSON objectID) (aka "objectid", "ObjectId")
   - creditcard
   - duration (e.g. "3 weeks", "1ms") (aka "duration-human")
   - hexcolor (e.g. "#FFFFFF")
@@ -79,9 +79,47 @@ It also provides convenient extensions to go-openapi users.
 - [x] JSON-schema draft 2020 formats
   - duration-iso8601 B(e.g. "P2W")
 
-> NOTE: as the name stands for, this package is intended to support string formatting only.
-> It does not provide validation for numerical values with swagger format extension for JSON types "number" or
-> "integer" (e.g. float, double, int32...).
+- [x] number formats
+  - bigint, for the type `integer`: an integer of any size (e.g. `123456789012345678901234567890`)
+  - bigfloat, for the type `number`: a number of any precision (e.g. `0.1234567890123456789012345`)
+
+> NOTE: this package mostly supports string formats. It does not validate the swagger formats that map to a builtin Go type
+> (e.g. float, double, int32...).
+
+### Number formats
+
+`BigInt` and `BigFloat` read and write JSON numbers, without quotes. They keep every digit, and reject a number of more than
+100,000 bytes. `BigFloat` also rejects exponents beyond about 500,000,000. `BigInt` accepts any number with an integer value, such as `1e3` or `1.0`. `BigFloat` keeps the
+digits but not the notation: it writes `1.10` as `1.1`. Call `.Int()` or `.Float()` to compute with the `math/big` types.
+
+To register another number format, call `AddNumber` on an `ExtendedRegistry`:
+
+```go
+err := strfmt.Default.(strfmt.ExtendedRegistry).AddNumber("number", "decimal", new(MyDecimal), isDecimal)
+```
+
+Two methods are optional. go-swagger calls them to check a value, without a conversion to `float64`:
+
+- `Cmp(MyDecimal) int`, for `minimum`, `maximum`, `enum` and `uniqueItems`
+- `IsMultipleOf(factor MyDecimal) bool`, for `multipleOf`
+
+To leave the `Default` registry unchanged, add your formats to a copy:
+
+```go
+registry, ok := strfmt.CloneRegistry(strfmt.Default)
+```
+
+### Formats in generated code
+
+go-swagger registers your formats in the code that it generates, with the same validators. It finds a validator by its name, so
+declare it as an exported function of a package that generated code can import:
+
+```go
+registry.Add("sku", new(shop.SKU), shop.IsSKU)
+```
+
+`GoFormat` returns this name in `Validator` and `ValidatorPkgPath`. Both are empty for a closure, a method, a generic function or an
+unexported function: the registry calls such a validator, but generated code can't.
 
 ## Durations
 
@@ -115,6 +153,8 @@ Types defined in `strfmt` expose marshaling and validation capabilities.
 
 List of defined types:
 - Base64
+- BigFloat
+- BigInt
 - CreditCard
 - Date
 - DateTime

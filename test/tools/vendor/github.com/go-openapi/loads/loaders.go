@@ -5,47 +5,42 @@ package loads
 
 import (
 	"encoding/json"
-	"errors"
-	"net/url"
 	"slices"
 
 	"github.com/go-openapi/spec"
 	"github.com/go-openapi/swag/loading"
-	"github.com/go-openapi/swag/yamlutils"
 )
 
 // Default chain of loaders, defined at the package level.
 //
 // By default this matches json and yaml documents.
 //
-// May be altered with AddLoader().
-var loaders *loader
+// May be altered with [AddLoader] or [SetLoaders].
+var (
+	loaders       []DocLoaderWithMatch
+	defaultLoader *loader
+)
 
 func init() {
-	loaders = defaultLoaders()
-
-	// sets the global default loader for go-openapi/spec
-	spec.PathLoader = loaders.Load
+	setDefaultLoaders(defaultLoaders())
 }
 
-// defaultLoaders builds the built-in loader chain: a YAML matcher first, with a JSON loader as
+// defaultLoaders returns the built-in loader chain: a YAML matcher first, with a JSON loader as
 // the catch-all fallback.
-func defaultLoaders() *loader {
-	jsonLoader := &loader{
-		DocLoaderWithMatch: DocLoaderWithMatch{
-			Match: func(_ string) bool {
-				return true
-			},
-			Fn: JSONDoc,
-		},
+func defaultLoaders() []DocLoaderWithMatch {
+	return []DocLoaderWithMatch{
+		NewDocLoaderWithMatch(loading.YAMLDoc, loading.YAMLMatcher),
+		NewDocLoaderWithMatch(JSONDoc, nil),
 	}
+}
 
-	return jsonLoader.WithHead(&loader{
-		DocLoaderWithMatch: DocLoaderWithMatch{
-			Match: loading.YAMLMatcher,
-			Fn:    loading.YAMLDoc,
-		},
-	})
+// setDefaultLoaders sets the package-level chain, and points [github.com/go-openapi/spec.PathLoader] at it.
+func setDefaultLoaders(ldrs []DocLoaderWithMatch) {
+	loaders = ldrs
+	defaultLoader = &loader{chain: LoaderChain(ldrs...)}
+
+	// sets the global default loader for go-openapi/spec
+	spec.PathLoader = defaultLoader.Load
 }
 
 // LoaderChain links a list of [DocLoaderWithMatch] into a single [DocLoader], preserving order.
@@ -60,44 +55,22 @@ func defaultLoaders() *loader {
 // on every call. This fails closed rather than returning nil (which every caller would have to
 // guard against, at the risk of a nil-func panic) or silently falling back to an unconfined
 // loader.
+//
+// It wraps [loading.LoaderChain], and marks its errors with [ErrLoads].
 func LoaderChain(ldrs ...DocLoaderWithMatch) DocLoader {
-	loader := buildLoaderChain(ldrs...)
+	chain := loading.LoaderChain(ldrs...)
 
 	return func(pth string, opts ...loading.Option) (json.RawMessage, error) {
-		l := loader.clone()
-		if l != nil {
-			l.loadingOptions = opts
-		}
+		b, err := chain(pth, opts...)
 
-		return l.Load(pth) // nil-safe: yields ErrNoLoader when the chain is empty
+		return b, errLoads(err)
 	}
-}
-
-// buildLoaderChain links a list of [DocLoaderWithMatch] into a loader chain, preserving order.
-// Entries with a nil Fn are skipped. Returns nil when no usable loader is provided.
-func buildLoaderChain(ldrs ...DocLoaderWithMatch) *loader {
-	var final, prev *loader
-	for _, ldr := range ldrs {
-		if ldr.Fn == nil {
-			continue
-		}
-
-		node := &loader{DocLoaderWithMatch: ldr}
-		if prev == nil {
-			final = node
-			prev = node
-
-			continue
-		}
-
-		prev = prev.WithNext(node)
-	}
-
-	return final
 }
 
 // DocLoader represents a doc loader type.
-type DocLoader func(string, ...loading.Option) (json.RawMessage, error)
+//
+// It is an alias for [loading.DocLoader].
+type DocLoader = loading.DocLoader
 
 // LoaderWithOptions returns a [DocLoader] that always applies opts.
 //
@@ -109,97 +82,36 @@ type DocLoader func(string, ...loading.Option) (json.RawMessage, error)
 // opts are appended after any options passed at call time, so they take precedence (loading
 // options are last-wins). This also makes confinement options (e.g. [loading.WithRoot]) win over
 // any caller-supplied options.
+//
+// It is the same as [loading.LoaderWithOptions].
 func LoaderWithOptions(fn DocLoader, opts ...loading.Option) DocLoader {
-	return func(path string, callOpts ...loading.Option) (json.RawMessage, error) {
-		all := make([]loading.Option, 0, len(callOpts)+len(opts))
-		all = append(all, callOpts...)
-		all = append(all, opts...)
-
-		return fn(path, all...)
-	}
+	return loading.LoaderWithOptions(fn, opts...)
 }
 
 // DocMatcher represents a predicate to check if a loader matches.
-type DocMatcher func(string) bool
+//
+// It is an alias for [loading.DocMatcher].
+type DocMatcher = loading.DocMatcher
 
 // DocLoaderWithMatch describes a loading function for a given extension match.
-type DocLoaderWithMatch struct {
-	Fn    DocLoader
-	Match DocMatcher
-}
+//
+// It is an alias for [loading.DocLoaderWithMatch].
+type DocLoaderWithMatch = loading.DocLoaderWithMatch
 
 // NewDocLoaderWithMatch builds a [DocLoaderWithMatch] to be used in load options.
 func NewDocLoaderWithMatch(fn DocLoader, matcher DocMatcher) DocLoaderWithMatch {
-	return DocLoaderWithMatch{
-		Fn:    fn,
-		Match: matcher,
-	}
+	return loading.NewDocLoaderWithMatch(fn, matcher)
 }
 
+// loader is a chain of loaders, with the loading options to pass them.
 type loader struct {
-	DocLoaderWithMatch
-
+	chain          DocLoader
 	loadingOptions []loading.Option
-
-	Next *loader
-}
-
-// WithHead adds a loader at the head of the current stack.
-func (l *loader) WithHead(head *loader) *loader {
-	if head == nil {
-		return l
-	}
-	head.Next = l
-	return head
-}
-
-// WithNext adds a loader at the trail of the current stack.
-func (l *loader) WithNext(next *loader) *loader {
-	l.Next = next
-	return next
 }
 
 // Load the raw document from path.
 func (l *loader) Load(path string) (json.RawMessage, error) {
-	_, erp := url.Parse(path)
-	if erp != nil {
-		return nil, errLoads(erp)
-	}
-
-	var lastErr error = ErrNoLoader // default error if no match was found
-	for ldr := l; ldr != nil; ldr = ldr.Next {
-		if ldr.Match != nil && !ldr.Match(path) {
-			continue
-		}
-
-		// try then move to next one if there is an error
-		b, err := ldr.Fn(path, l.loadingOptions...)
-		if err == nil {
-			if errors.Is(lastErr, yamlutils.ErrYAML) && !json.Valid(b) {
-				// The fallback only returned the text that the YAML loader rejected: keep the YAML error,
-				// which gives the fault and its position.
-				continue
-			}
-
-			return b, nil
-		}
-
-		lastErr = err
-	}
-
-	return nil, errLoads(lastErr)
-}
-
-func (l *loader) clone() *loader {
-	if l == nil {
-		return nil
-	}
-
-	return &loader{
-		DocLoaderWithMatch: l.DocLoaderWithMatch,
-		loadingOptions:     slices.Clone(l.loadingOptions),
-		Next:               l.Next.clone(),
-	}
+	return l.chain(path, l.loadingOptions...)
 }
 
 // JSONDoc loads a json document from either a file or a remote URL.
@@ -234,15 +146,7 @@ func JSONDoc(path string, opts ...loading.Option) (json.RawMessage, error) {
 // the protections if its loading function applies the [github.com/go-openapi/swag/loading]
 // options it is given. See the package documentation on Security.
 func AddLoader(predicate DocMatcher, load DocLoader) {
-	loaders = loaders.WithHead(&loader{
-		DocLoaderWithMatch: DocLoaderWithMatch{
-			Match: predicate,
-			Fn:    load,
-		},
-	})
-
-	// sets the global default loader for go-openapi/spec
-	spec.PathLoader = loaders.Load
+	setDefaultLoaders(append([]DocLoaderWithMatch{NewDocLoaderWithMatch(load, predicate)}, loaders...))
 }
 
 // SetLoaders replaces the package-level default loader chain with the given loaders, tried in
@@ -267,13 +171,11 @@ func AddLoader(predicate DocMatcher, load DocLoader) {
 // if its loading function applies the [github.com/go-openapi/swag/loading] options it is given.
 // See the package documentation on Security.
 func SetLoaders(ldrs ...DocLoaderWithMatch) {
-	chain := buildLoaderChain(ldrs...)
-	if chain == nil {
-		chain = defaultLoaders()
+	if !slices.ContainsFunc(ldrs, func(ldr DocLoaderWithMatch) bool { return ldr.Fn != nil }) {
+		setDefaultLoaders(defaultLoaders())
+
+		return
 	}
 
-	loaders = chain
-
-	// sets the global default loader for go-openapi/spec
-	spec.PathLoader = loaders.Load
+	setDefaultLoaders(slices.Clone(ldrs))
 }

@@ -97,6 +97,10 @@ var (
 	_ bsonUnmarshaler      = (*Currency)(nil)
 	_ bsonMarshaler        = Country{}
 	_ bsonUnmarshaler      = (*Country)(nil)
+	_ bsonMarshaler        = BigInt{}
+	_ bsonUnmarshaler      = (*BigInt)(nil)
+	_ bsonMarshaler        = BigFloat{}
+	_ bsonUnmarshaler      = (*BigFloat)(nil)
 )
 
 const (
@@ -679,4 +683,34 @@ func (u *Country) UnmarshalBSON(data []byte) error {
 	*u = cur
 
 	return nil
+}
+
+// MarshalBSON writes the [BigInt] as a string, which keeps all its digits.
+func (b BigInt) MarshalBSON() ([]byte, error) {
+	return bsonlite.C.MarshalDoc(b.String())
+}
+
+// UnmarshalBSON document into this value.
+func (b *BigInt) UnmarshalBSON(data []byte) error {
+	s, err := unmarshalBSONString(data, "bigint")
+	if err != nil {
+		return err
+	}
+
+	return b.UnmarshalText([]byte(s))
+}
+
+// MarshalBSON writes the [BigFloat] as a string, which keeps all its digits.
+func (b BigFloat) MarshalBSON() ([]byte, error) {
+	return bsonlite.C.MarshalDoc(b.String())
+}
+
+// UnmarshalBSON document into this value.
+func (b *BigFloat) UnmarshalBSON(data []byte) error {
+	s, err := unmarshalBSONString(data, "bigfloat")
+	if err != nil {
+		return err
+	}
+
+	return b.UnmarshalText([]byte(s))
 }

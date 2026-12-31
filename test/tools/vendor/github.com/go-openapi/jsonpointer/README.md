@@ -16,34 +16,24 @@ An implementation of JSON Pointer for golang, which supports go `struct`.
 
 ## Announcements
 
-* **2026-07-07** : landing v1.0.0
-  * stable API pledge
+* **2026-12-27** : landing v1.0.5
 
-* **2026-06-29** : reinsourced external dependency to swag (v0.24.0)
-  * module `github.com/go-openapi/swag/jsonname` is source directly here, so we no longer have any external dependency
-  * `jsonname` was never really used by any other package, so it makes sense to deprecate it away from the `swag` family
-    and retrofit its functionality here. `jsonpointer` no longer get external dependencies, besides test dependencies.
-
-* **2026-04-15** : added support for trailing "-" for arrays (v0.23.0)
-  * this brings full support of [RFC6901][RFC6901]
-  * this is supported for types relying on the reflection-based implemented
-  * API semantics remain essentially unaltered. Exception: `Pointer.Set(document any,value any) (document any, err error)` 
-    can only perform a best-effort to mutate the input document in place. In the case of adding elements to an array with a
-    trailing "-", either pass a mutable array (`*[]T`) as the input document, or use the returned updated document instead.
-  * types that implement the `JSONSetable` interface may not implement the mutation implied by the trailing "-"
-
-* **2026-04-15** : added support for optional alternate JSON name providers
-  * for struct support the defaults might not suit all situations: there are known limitations
-    when it comes to handle untagged fields or embedded types.
-  * the default name provider in use is not fully aligned with go JSON stdlib
-  * exposed an option (or global setting) to change the provider that resolves a struct into json keys
-  * the default behavior is not altered
+* Notable changes in 2026:
+  * stricter validation (invalid escapes, invalid item indices)
+  * reinsourced external dependency to swag (v0.24.0)
+  * added support for trailing "-" for arrays (v0.23.0)
+  * full support of [RFC6901][RFC6901], including the mutation with a trailing "-"
+  * added support for optional alternate JSON name providers (provide alternative that is more aligned with JSON stdlib)
 
 ## Status
 
 API is stable and feature-complete.
 
 The project continues to receive regular updates, bug fixes and hygiene maintenance (CI, linting, etc).
+
+See the activity of all go-openapi projects at a glance [here][dashboard-url].
+
+Monitor all security fixes and releases at a glance [there][security-url].
 
 ## Import this library in your project
 
@@ -173,3 +163,5 @@ Maintainers can cut a new release by either:
 [contributing-doc-site]: https://go-openapi.github.io/doc-site/contributing/contributing/index.html
 [maintainers-doc-site]: https://go-openapi.github.io/doc-site/maintainers/index.html
 [style-doc-site]: https://go-openapi.github.io/doc-site/contributing/style/index.html
+[dashboard-url]: https://go-openapi.github.io/doc-site/dashboard
+[security-url]: https://go-openapi.github.io/doc-site/security

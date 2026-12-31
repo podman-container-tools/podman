@@ -57,6 +57,11 @@ linters:
       - common-false-positives
       - legacy
       - std-error-handling
+    rules:
+      # ClientOperation.Context is deprecated for users, but this repo must still support it and test it.
+      - linters:
+          - staticcheck
+        text: 'SA1019: \(github\.com/go-openapi/runtime\.ClientOperation\)\.Context is deprecated'
     paths:
       - .worktrees
       - third_party$

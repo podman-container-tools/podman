@@ -29,7 +29,7 @@ type FlattenOpts struct {
 	Expand          bool              // When true, skip flattening the spec and expand it instead (if Minimal is false)
 	Minimal         bool              // When true, do not decompose complex structures such as allOf
 	Verbose         bool              // enable some reporting on possible name conflicts detected
-	RemoveUnused    bool              // When true, remove unused parameters, responses and definitions after expansion/flattening
+	RemoveUnused    bool              // When true, remove the parameters, responses and definitions that no operation uses. See [Flatten] about subtypes
 	ContinueOnError bool              // Continue when spec expansion issues are found
 	KeepNames       bool              // Do not attempt to jsonify names from references when flattening
 	ManglerOpts     []mangling.Option `json:"-"` // Options for the name mangler used to jsonify names

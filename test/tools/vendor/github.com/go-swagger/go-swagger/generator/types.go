@@ -4,6 +4,7 @@
 package generator
 
 import (
+	"cmp"
 	"fmt"
 	"path/filepath"
 	"reflect"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/go-openapi/loads"
 	"github.com/go-openapi/spec"
+	"github.com/go-openapi/strfmt"
 	"github.com/go-openapi/swag/conv"
 	"github.com/go-openapi/swag/typeutils"
 	"github.com/go-swagger/go-swagger/generator/internal/extensions"
@@ -54,6 +56,7 @@ type typeResolver struct {
 	mangler            naming.Mangler
 	pkgMangler         func(string, string) string
 	noDefaultOmitEmpty bool
+	objectAsMap        bool // render an object without properties as map[string]any (--with-object-as-map)
 
 	// streamBinary resolves "format": "binary" as a stream (io.ReadCloser) instead of strfmt.Binary.
 	//
@@ -63,6 +66,7 @@ type typeResolver struct {
 
 	// diagnostics receives the observations of the resolver, see [GenOpts.OnDiagnostic].
 	diagnostics *diagnostics
+	formats     goFormats
 }
 
 func newTypeResolver(pkg string, doc *loads.Document, opts *GenOpts) *typeResolver {
@@ -73,7 +77,9 @@ func newTypeResolver(pkg string, doc *loads.Document, opts *GenOpts) *typeResolv
 		mangler:            opts.LanguageOpts.Mangler,
 		pkgMangler:         opts.LanguageOpts.ManglePackageName,
 		noDefaultOmitEmpty: opts.NoDefaultOmitEmpty,
+		objectAsMap:        opts.WantsObjectAsMap,
 		diagnostics:        opts.diagnostics,
+		formats:            goFormats{registry: opts.formatRegistry()},
 	}
 
 	resolver.setDefs()
@@ -89,6 +95,7 @@ func (t *typeResolver) NewWithModelName(name string) *typeResolver {
 		KnownDefs:     make(map[string]struct{}, len(t.Doc.Spec().Definitions)),
 		mangler:       t.mangler,
 		pkgMangler:    t.pkgMangler,
+		formats:       t.formats,
 	}
 
 	tt.setDefs()
@@ -99,6 +106,7 @@ func (t *typeResolver) NewWithModelName(name string) *typeResolver {
 	tt.knownDefsKept = t.knownDefsKept
 	tt.definitionPkg = t.definitionPkg
 	tt.noDefaultOmitEmpty = t.noDefaultOmitEmpty
+	tt.objectAsMap = t.objectAsMap
 	tt.diagnostics = t.diagnostics
 
 	return tt
@@ -156,6 +164,7 @@ func (t *typeResolver) ResolveSchema(schema *spec.Schema, isAnonymous, isRequire
 			result.IsMap = false
 			result.AliasedType = result.GoType
 			result.IsInterface = false
+			result.IsScalar = false
 
 			if result.IsEmbedded {
 				result.ElemType = &resolvedType{
@@ -204,7 +213,11 @@ func (t *typeResolver) ResolveSchema(schema *spec.Schema, isAnonymous, isRequire
 	}
 	var returns bool
 
-	guardValidations(t.diagnostics, tpe, schema, schema.Type...)
+	if ref := schema.Ref.String(); ref != "" && len(schema.Type) == 0 {
+		guardRefValidations(t.diagnostics, ref, tpe, schema)
+	} else {
+		guardValidations(t.diagnostics, tpe, schema, schema.Type...)
+	}
 
 	returns, result, err = t.resolveSchemaRef(schema, isRequired)
 
@@ -246,6 +259,7 @@ func (t *typeResolver) ResolveSchema(schema *spec.Schema, isAnonymous, isRequire
 		result.Extensions = schema.Extensions
 		result.GoType = typeMapping[tpe]
 		result.SwaggerType = tpe
+		result.IsScalar = isScalarGoType(result.GoType)
 		t.inferAliasing(&result, schema, isAnonymous, isRequired)
 
 		switch tpe {
@@ -263,6 +277,7 @@ func (t *typeResolver) ResolveSchema(schema *spec.Schema, isAnonymous, isRequire
 	case str:
 		result.GoType = str
 		result.SwaggerType = str
+		result.IsScalar = true
 		t.inferAliasing(&result, schema, isAnonymous, isRequired)
 
 		result.IsPrimitive = true
@@ -328,11 +343,21 @@ func (t typeResolver) resolveExternalType(ext spec.Extensions) (*externalTypeDef
 		return extType, true
 	}
 
+	if extType.Hints.NoValidation == nil && (extType.isInterfaceKind() || isModelDefaultImport(extType.Import.Package)) {
+		// by default, generated code does not call Validate on an interface or a stream, e.g. io.Reader, nor on a type of
+		// the packages that models import, e.g. strfmt.DateTime: only runtime.Validatable has this method.
+		extType.Hints.NoValidation = new(true)
+	}
+
 	// NOTE:
-	// * basic deconfliction of the default alias
+	// * a package that every model imports keeps its name, e.g. strfmt. Any other package is renamed when it takes such a name
 	// * if no package is specified, defaults to models (as provided from CLI or defaut generation location for models)
 	toAlias := func(pkg string) string {
 		mangled := t.pkgMangler(pkg, "")
+		if modelDefaultImports()[mangled] == pkg {
+			return mangled
+		}
+
 		return pkgnames.Deconflict(mangled, func(in string) string {
 			return in + "ext"
 		})
@@ -428,12 +453,31 @@ func (t *typeResolver) resolveSchemaRef(schema *spec.Schema, isRequired bool) (r
 		result.SkipExternalValidation = conv.Value(extType.Hints.NoValidation)
 	}
 
-	res, er := t.ResolveSchema(ref, false, isRequired)
+	var res resolvedType
+	if _, isExternal := t.resolveExternalType(ref.Extensions); ref.Ref.String() != "" && !isExternal {
+		// a $ref to a $ref is an alias: it keeps the kind of its target. ResolveSchema would resolve it as a struct.
+		_, res, er = t.resolveSchemaRef(ref, isRequired)
+	} else {
+		res, er = t.ResolveSchema(ref, false, isRequired)
+	}
 	if er != nil {
 		err = er
 		return returns, result, err
 	}
 	result = res
+	if ref.Ref.String() != "" && result.aliasedGoType == "" {
+		result.aliasedGoType = res.GoType
+	}
+
+	externalRef, er := classifyExternalRef(t.Doc.Spec(), ref)
+	if er != nil {
+		return returns, result, er
+	}
+	if externalRef == externalRefStruct {
+		// the definition is a struct of its own, not an alias
+		result.aliasedGoType = ""
+		result.IsComplexObject = true
+	}
 
 	tn := filepath.Base(schema.Ref.GetURL().Fragment)
 	tpe, pkg, alias := t.knownDefGoType(tn, *ref, t.goTypeName)
@@ -445,6 +489,10 @@ func (t *typeResolver) resolveSchemaRef(schema *spec.Schema, isRequired bool) (r
 		result.GoType = tpe
 		result.Pkg = pkg
 		result.PkgAlias = alias
+	}
+	if result.checksFormat() {
+		// an external type such as strfmt.DateTime: validated like a schema with this format, since it has no Validate method
+		result.IsAliased = false
 	}
 	result.HasDiscriminator = res.HasDiscriminator
 	result.IsBaseType = result.HasDiscriminator
@@ -475,21 +523,19 @@ func (t *typeResolver) resolveFormat(schema *spec.Schema, isAnonymous bool, isRe
 		}
 
 		schFmt := strings.ReplaceAll(schema.Format, "-", "")
-		if fmm, ok := formatMapping[result.SwaggerType]; ok {
-			if tpe, ok := fmm[schFmt]; ok {
-				returns = true
-				result.GoType = tpe
-				_, result.IsCustomFormatter = customFormatters[tpe]
-			}
+		if tpe, goFormat, ok := t.formats.resolve(result.SwaggerType, schema.Format); ok {
+			returns = true
+			result.GoType = tpe
+			result.setFormat(goFormat)
 		}
 
 		if tpe, ok := typeMapping[schFmt]; !returns && ok {
 			returns = true
 			result.GoType = tpe
-			_, result.IsCustomFormatter = customFormatters[tpe]
 		}
 
 		result.SwaggerFormat = schema.Format
+		result.IsScalar = isScalarGoType(result.GoType) || result.hasScalarFormat()
 		t.inferAliasing(&result, schema, isAnonymous, isRequired)
 		result.IsPrimitive = true
 		if schFmt == binary && t.streamBinary {
@@ -499,7 +545,7 @@ func (t *typeResolver) resolveFormat(schema *spec.Schema, isAnonymous bool, isRe
 			result.IsPrimitive = false
 			result.IsStream = true
 		}
-		result.IsBase64 = schFmt == b64
+		result.IsBase64 = result.isBase64Format(schFmt)
 		result.IsBinary = schFmt == binary && !result.IsStream
 		// propagate extensions in resolvedType
 		result.Extensions = schema.Extensions
@@ -515,6 +561,7 @@ func (t *typeResolver) resolveFormat(schema *spec.Schema, isAnonymous bool, isRe
 	}
 
 	guardFormatConflicts(t.diagnostics, schema.Format, schema)
+	guardNumberFormat(t.diagnostics, result, schema)
 	return returns, result
 }
 
@@ -697,9 +744,9 @@ func (t *typeResolver) resolveObject(schema *spec.Schema, isAnonymous bool) (res
 		// no return here, still need to check for additional properties
 	}
 
-	// account for additional properties
-	if schema.AdditionalProperties != nil && schema.AdditionalProperties.Schema != nil {
-		sch := schema.AdditionalProperties.Schema
+	// account for additional properties, also when implied
+	if addp := impliedAdditionalProperties(schema, t.objectAsMap); addp != nil && addp.Schema != nil {
+		sch := addp.Schema
 		et, er := t.ResolveSchema(sch, sch.Ref.String() == "", false)
 		if er != nil {
 			err = er
@@ -719,7 +766,7 @@ func (t *typeResolver) resolveObject(schema *spec.Schema, isAnonymous bool) (res
 		// only complex map elements are nullable (when not forced by x-nullable)
 		//
 		// maintainers: figure out if required to check when not discriminated like arrays?
-		et.IsNullable = !et.IsArray && t.isNullable(schema.AdditionalProperties.Schema)
+		et.IsNullable = !et.IsArray && t.isNullable(sch)
 		if et.IsNullable {
 			result.GoType = "map[string]*" + et.GoType
 		} else {
@@ -933,46 +980,63 @@ func warnSkipValidation(diagnostics *diagnostics, types any) func(string, any) {
 	}
 }
 
+// validatedSchema is a schema or simple schema with validations.
+type validatedSchema interface {
+	Validations() spec.SchemaValidations
+	SetValidations(validations spec.SchemaValidations)
+}
+
 // guardValidations removes (with a warning) validations that don't fit with the schema type.
 //
 // Notice that the "enum" validation is allowed on any type but file.
-func guardValidations(diagnostics *diagnostics, tpe string, schema interface {
-	Validations() spec.SchemaValidations
-	SetValidations(validations spec.SchemaValidations)
-}, types ...string,
-) {
-	v := schema.Validations()
+func guardValidations(diagnostics *diagnostics, tpe string, schema validatedSchema, types ...string) {
 	if len(types) == 0 {
 		types = []string{tpe}
 	}
+
+	guardValidationsWith(warnSkipValidation(diagnostics, types), tpe, schema)
+}
+
+// guardRefValidations removes (with a warning) the validations next to a $ref that don't fit the type of a schema
+// without type. The type of the $ref target is not known here.
+func guardRefValidations(diagnostics *diagnostics, ref, tpe string, schema validatedSchema) {
+	guardValidationsWith(func(validation string, value any) {
+		value = reflect.Indirect(reflect.ValueOf(value)).Interface()
+		diagnostics.reportf(SeverityWarning, CodeIncompatibleValidation, "",
+			"validation %s (value: %v) next to $ref %q is not supported: skipped", validation, value, ref)
+	}, tpe, schema)
+}
+
+func guardValidationsWith(warn func(string, any), tpe string, schema validatedSchema) {
+	v := schema.Validations()
 	defer func() {
 		schema.SetValidations(v)
 	}()
 
 	if tpe != array {
-		v.ClearArrayValidations(warnSkipValidation(diagnostics, types))
+		v.ClearArrayValidations(warn)
 	}
 
 	if tpe != str && tpe != file {
-		v.ClearStringValidations(warnSkipValidation(diagnostics, types))
+		v.ClearStringValidations(warn)
 	}
 
 	if tpe != object {
-		v.ClearObjectValidations(warnSkipValidation(diagnostics, types))
+		v.ClearObjectValidations(warn)
 	}
 
 	if tpe != number && tpe != integer {
-		v.ClearNumberValidations(warnSkipValidation(diagnostics, types))
+		v.ClearNumberValidations(warn)
 	}
 
 	if tpe == file {
 		// keep MinLength/MaxLength on file
 		if v.Pattern != "" {
-			warnSkipValidation(diagnostics, types)("pattern", v.Pattern)
+			warn("pattern", v.Pattern)
 			v.Pattern = ""
 		}
 		if v.HasEnum() {
-			warnSkipValidation(diagnostics, types)("enum", v.Enum)
+			warn("enum", v.Enum)
 			v.Enum = nil
 		}
 	}
@@ -1027,6 +1091,12 @@ type resolvedType struct {
 	// IsBinary marks "format": "binary" resolved as strfmt.Binary: like IsBase64, it gets no format validation.
 	IsBinary   bool
 	IsExternal bool
+	// IsScalar marks a Go type with a string, boolean or numeric underlying type: it satisfies validate.Scalar.
+	// An external type (x-go-type) is never a scalar, since its underlying type is unknown.
+	IsScalar bool
+	// isEnumType marks the enum of a parameter, a header or their items with a defined type (--with-enum-types):
+	// GoType is the defined type, and AliasedType the Go type of the values that binders parse and formatters take.
+	isEnumType bool
 
 	// A tuple gets rendered as an anonymous struct with P{index} as property name
 	IsTuple            bool
@@ -1047,6 +1117,9 @@ type resolvedType struct {
 	SwaggerFormat string
 	Extensions    spec.Extensions
 
+	// aliasedGoType is the Go type of the definition at the end of a chain of $ref, when GoType is an alias of it.
+	aliasedGoType string
+
 	// The type of the element in a slice or map
 	ElemType *resolvedType
 
@@ -1064,9 +1137,42 @@ type resolvedType struct {
 	IsEmbedded bool
 
 	SkipExternalValidation bool
+
+	// goFormat describes the Go type of the swagger format. It is nil for a builtin Go type.
+	goFormat *strfmt.GoFormat
 }
 
-func simpleResolvedType(diagnostics *diagnostics, tn, fmt string, items *spec.Items, v *spec.CommonValidations) (result resolvedType) {
+// IsStrfmt tells if the Go type of the format comes from the strfmt package. These types have the JSON methods.
+func (rt resolvedType) IsStrfmt() bool {
+	return rt.goFormat != nil && rt.goFormat.PkgPath == strfmtPkgPath
+}
+
+// IsStringFormat tells if the Go type of the format has string as its underlying type, like strfmt.UUID: a string
+// literal converts to it.
+//
+// Other formats, such as strfmt.Date or strfmt.Duration, read their text with UnmarshalText.
+func (rt resolvedType) IsStringFormat() bool {
+	return rt.goFormat != nil && rt.goFormat.Underlying == strfmt.UnderlyingString
+}
+
+// RegistryFormat returns the name of the format in the registry of the generated code. It differs from SwaggerFormat when the
+// spec uses an alias from the configuration file.
+func (rt resolvedType) RegistryFormat() string {
+	if rt.goFormat != nil {
+		return rt.goFormat.Format
+	}
+
+	return rt.SwaggerFormat
+}
+
+// ComparesEnumValues tells if the enum of a parameter compares Go values, decoded from the spec.
+//
+// The text of a value may differ from the one in the spec: the duration "1m" is written "1m0s".
+func (rt resolvedType) ComparesEnumValues() bool {
+	return rt.IsNumberFormat() || rt.IsCustomFormatter && !rt.IsStringFormat() && !rt.IsEnumCI
+}
+
+func simpleResolvedType(diagnostics *diagnostics, formats goFormats, tn, fmt string, items *spec.Items, v *spec.CommonValidations) (result resolvedType) {
 	result.SwaggerType = tn
 	result.SwaggerFormat = fmt
 
@@ -1085,19 +1191,18 @@ func simpleResolvedType(diagnostics *diagnostics, tn, fmt string, items *spec.It
 	if fmt != "" {
 		defer func() {
 			guardFormatConflicts(diagnostics, result.SwaggerFormat, v)
+			guardNumberFormat(diagnostics, result, v)
 		}()
 
-		fmtn := strings.ReplaceAll(fmt, "-", "")
-		if fmm, ok := formatMapping[tn]; ok {
-			if tpe, ok := fmm[fmtn]; ok {
-				result.GoType = tpe
-				result.IsPrimitive = true
-				_, result.IsCustomFormatter = customFormatters[tpe]
-				// special case of swagger format "byte", rendered as a strfmt.Base64 type: no validation
-				result.IsBase64 = fmt == b64
-				result.IsBinary = fmt == binary
-				return result
-			}
+		if tpe, goFormat, ok := formats.resolve(tn, fmt); ok {
+			result.GoType = tpe
+			result.IsPrimitive = true
+			result.setFormat(goFormat)
+			result.IsScalar = isScalarGoType(tpe) || result.hasScalarFormat()
+			// special case of swagger format "byte", rendered as a strfmt.Base64 type: no validation
+			result.IsBase64 = result.isBase64Format(fmt)
+			result.IsBinary = fmt == binary
+			return result
 		}
 	}
 
@@ -1105,6 +1210,7 @@ func simpleResolvedType(diagnostics *diagnostics, tn, fmt string, items *spec.It
 		result.GoType = tpe
 		_, result.IsPrimitive = primitives[tpe]
 		result.IsPrimitive = ok
+		result.IsScalar = isScalarGoType(tpe)
 		return result
 	}
 
@@ -1117,8 +1223,9 @@ func simpleResolvedType(diagnostics *diagnostics, tn, fmt string, items *spec.It
 			result.GoType = "[]" + iface
 			return result
 		}
-		res := simpleResolvedType(diagnostics, items.Type, items.Format, items.Items, &items.CommonValidations)
+		res := simpleResolvedType(diagnostics, formats, items.Type, items.Format, items.Items, &items.CommonValidations)
 		result.GoType = "[]" + res.GoType
+		result.ElemType = &res
 		return result
 	}
 	result.GoType = tn
@@ -1130,12 +1237,12 @@ func simpleResolvedType(diagnostics *diagnostics, tn, fmt string, items *spec.It
 func (rt resolvedType) Zero() string {
 	// if type is aliased, provide zero from the aliased type
 	if rt.IsAliased {
-		if zr, ok := zeroes[rt.AliasedType]; ok {
+		if zr, ok := rt.zeroOf(rt.AliasedType); ok {
 			return rt.GoType + "(" + zr + ")"
 		}
 	}
-	// zero function provided as native or by strfmt function
-	if zr, ok := zeroes[rt.GoType]; ok {
+	// zero value of a builtin type, or described by the format registry
+	if zr, ok := rt.zeroOf(rt.GoType); ok {
 		return zr
 	}
 	// map and slice initializer
@@ -1159,13 +1266,74 @@ func (rt resolvedType) Zero() string {
 	return ""
 }
 
+// IsEnumType tells if the value is an enum with a defined type, declared with a parameter or a header.
+func (rt resolvedType) IsEnumType() bool {
+	return rt.isEnumType
+}
+
+// BaseGoType returns the Go type that binders parse a value into, and that formatters take: the type of the values
+// of an enum type, or else GoType.
+func (rt resolvedType) BaseGoType() string {
+	if rt.isEnumType {
+		return rt.AliasedType
+	}
+
+	return rt.GoType
+}
+
+// Typed returns value, of type BaseGoType, converted to GoType.
+func (rt resolvedType) Typed(value string) string {
+	if rt.isEnumType {
+		return rt.GoType + "(" + value + ")"
+	}
+
+	return value
+}
+
+// TypedRef returns a pointer to value, of type BaseGoType, converted to a pointer to GoType.
+func (rt resolvedType) TypedRef(value string) string {
+	if rt.isEnumType {
+		return "(*" + rt.GoType + ")(&" + value + ")"
+	}
+
+	return "&" + value
+}
+
+// TypedPtr returns pointer, a pointer to a value of type BaseGoType, converted to a pointer to GoType.
+func (rt resolvedType) TypedPtr(pointer string) string {
+	if rt.isEnumType {
+		return "(*" + rt.GoType + ")(" + pointer + ")"
+	}
+
+	return pointer
+}
+
+// Untyped returns value, of type GoType, converted to BaseGoType.
+func (rt resolvedType) Untyped(value string) string {
+	if rt.isEnumType {
+		return rt.AliasedType + "(" + value + ")"
+	}
+
+	return value
+}
+
+// UntypedValue returns the value of expr converted to BaseGoType, like [resolvedType.Untyped], and dereferences expr
+// when it is a pointer to an enum type.
+func (rt resolvedType) UntypedValue(expr string) string {
+	if rt.isEnumType && rt.IsNullable && !rt.IsArray {
+		return rt.AliasedType + "(*" + expr + ")"
+	}
+
+	return rt.Untyped(expr)
+}
+
 // ToString returns a string conversion for a type akin to a string.
 func (rt resolvedType) ToString(value string) string {
-	if !rt.IsPrimitive || rt.SwaggerType != str || rt.IsStream {
+	if !rt.IsPrimitive || (rt.SwaggerType != str && !rt.IsNumberFormat()) || rt.IsStream {
 		return ""
 	}
 	if rt.IsCustomFormatter {
-		if rt.IsAliased {
+		if rt.IsAliased && (rt.isEnumType || !rt.IsNumberFormat()) { // the definition of a number format has a String method
 			return fmt.Sprintf("%s(%s).String()", rt.AliasedType, value)
 		}
 		return value + ".String()"
@@ -1179,6 +1347,58 @@ func (rt resolvedType) ToString(value string) string {
 	}
 
 	return fmt.Sprintf("string(%s%s)", deref, value)
+}
+
+// isBase64Format tells if the format is "byte", or an alias of it. It is false if the configuration file replaces the Go type.
+func (rt resolvedType) isBase64Format(format string) bool {
+	if rt.goFormat != nil {
+		return rt.IsStrfmt() && rt.goFormat.Format == b64
+	}
+
+	return format == b64
+}
+
+// setFormat keeps the description of a format. Generated code parses its values with the format registry, and writes
+// them with String.
+func (rt *resolvedType) setFormat(goFormat *strfmt.GoFormat) {
+	rt.goFormat = goFormat
+	rt.IsCustomFormatter = goFormat != nil
+}
+
+// isFormatType tells if goType is the Go type that the registry describes for the format, e.g. "strfmt.DateTime".
+//
+// It is false for a type generated from this format, such as a definition or an enum.
+func (rt resolvedType) isFormatType(goType string) bool {
+	return rt.goFormat != nil && qualifiedGoType(*rt.goFormat) == goType
+}
+
+// IsFormatType tells if this type is the Go type that the registry describes for its format, e.g. "strfmt.DateTime",
+// or an alias of it.
+//
+// This type has no Validate(strfmt.Registry) method: templates check its value with validate.FormatOf.
+func (rt resolvedType) IsFormatType() bool {
+	return rt.isFormatType(cmp.Or(rt.aliasedGoType, rt.GoType))
+}
+
+// checksFormat tells if the value of this type is checked with validate.FormatOf: the noValidation hint skips this check.
+func (rt resolvedType) checksFormat() bool {
+	return rt.IsFormatType() && !rt.SkipExternalValidation
+}
+
+// hasScalarFormat tells if the Go type of the format has a string, boolean or numeric underlying type.
+func (rt resolvedType) hasScalarFormat() bool {
+	return rt.goFormat != nil && rt.goFormat.IsScalar()
+}
+
+// zeroOf returns the zero value of goType, if it is a builtin type or the Go type of the format.
+func (rt resolvedType) zeroOf(goType string) (string, bool) {
+	if rt.isFormatType(goType) {
+		return rt.goFormat.PkgName + "." + rt.goFormat.Zero, true
+	}
+
+	zr, ok := zeroes[goType]
+
+	return zr, ok
 }
 
 func (rt *resolvedType) setExtensions(schema *spec.Schema, origType string, noDefaultOmitEmpty bool) {
@@ -1310,6 +1530,16 @@ type externalTypeDefinition struct {
 		NoValidation *bool
 	}
 	Embedded bool
+}
+
+// isInterfaceKind tells if the kind hint describes a Go interface, for which nil is the zero value.
+func (d *externalTypeDefinition) isInterfaceKind() bool {
+	switch d.Hints.Kind {
+	case "interface", "null", "stream":
+		return true
+	default:
+		return false
+	}
 }
 
 func hasExternalType(diagnostics *diagnostics, ext spec.Extensions) (*externalTypeDefinition, bool) {

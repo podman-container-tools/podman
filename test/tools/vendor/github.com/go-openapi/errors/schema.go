@@ -509,6 +509,11 @@ func NotMultipleOf(name, in string, multiple, value any) *Validation {
 
 // EnumFail error for when an enum validation fails.
 func EnumFail(name, in string, value any, values []any) *Validation {
+	return EnumFailT(name, in, value, values)
+}
+
+// EnumFailT error for when an enum validation fails.
+func EnumFailT[T any](name, in string, value T, values []T) *Validation {
 	var msg string
 	if in == "" {
 		msg = fmt.Sprintf(enumFailNoIn, name, values)
@@ -521,9 +526,26 @@ func EnumFail(name, in string, value any, values []any) *Validation {
 		Name:    name,
 		In:      in,
 		Value:   value,
-		Values:  values,
+		Values:  toSliceOfAny(values),
 		message: msg,
 	}
+}
+
+func toSliceOfAny[T any](values []T) []any {
+	if values == nil {
+		return nil
+	}
+
+	if same, isAny := any(values).([]any); isAny {
+		return same // EnumFail passes []any: no copy
+	}
+
+	result := make([]any, len(values))
+	for i := range values {
+		result[i] = values[i]
+	}
+
+	return result
 }
 
 // Required error for when a value is missing.

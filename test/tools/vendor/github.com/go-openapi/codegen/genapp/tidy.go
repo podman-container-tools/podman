@@ -63,12 +63,13 @@ func (g *GoGenApp) TidyModule(ctx context.Context, opts ...TidyOption) error {
 	return TidyModule(ctx, g.outputPath, opts...)
 }
 
-// checkModulePresent returns an error if dir holds no go.mod, which tidy needs and does not create.
+// checkModulePresent returns an error if dir holds no go.mod, which [TidyModule] and [EditModule] need
+// and do not create.
 func checkModulePresent(dir string) error {
 	path := filepath.Join(dir, goModFile)
 
 	if _, err := os.Stat(path); err != nil {
-		return fmt.Errorf("no %q to tidy, see InitModule: %w: %w", path, err, ErrGenApp)
+		return fmt.Errorf("no %q, see InitModule: %w: %w", path, err, ErrGenApp)
 	}
 
 	return nil

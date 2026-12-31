@@ -16,7 +16,7 @@ import (
 )
 
 type (
-	// ModOption configures the go.mod [InitModule] and [GoGenApp.InitModule] write.
+	// ModOption configures the go.mod that [InitModule] writes, or the changes [EditModule] makes to one.
 	ModOption func(modOptions) modOptions
 
 	modOptions struct {
@@ -24,6 +24,7 @@ type (
 		goVersion  string
 		toolchain  string
 		requires   []requirement
+		replaces   []replacement
 		replace    bool
 	}
 )
@@ -32,6 +33,12 @@ type requirement struct {
 	path     string
 	version  string
 	indirect bool
+}
+
+type replacement struct {
+	oldPath    string
+	newPath    string
+	newVersion string
 }
 
 // WithModulePath names the module, as the argument to "go mod init" does.
@@ -98,10 +105,31 @@ func WithRequire(pth, version string, indirect bool) ModOption {
 	}
 }
 
+// WithReplace adds a replace directive, as "go mod edit -replace" does: every version of the module
+// oldPath comes from newPath.
+//
+// With an empty newVersion, newPath is a directory: a path starting with "./" or "../", or an
+// absolute path. The go command reads a relative directory from the directory of the go.mod:
+//
+//	genapp.WithReplace("example.com/models", "../models", "")
+//
+// With a newVersion, newPath is a module path:
+//
+//	genapp.WithReplace("github.com/go-openapi/strfmt", "github.com/example/strfmt", "v0.24.1")
+//
+// A second replace of the same oldPath supersedes the first.
+func WithReplace(oldPath, newPath, newVersion string) ModOption {
+	return func(o modOptions) modOptions {
+		o.replaces = append(o.replaces, replacement{oldPath: oldPath, newPath: newPath, newVersion: newVersion})
+
+		return o
+	}
+}
+
 // WithReplaceExisting overwrites a go.mod that is already there.
 //
 // Without it [InitModule] leaves an existing file alone and reports [fs.ErrExist], as
-// "go mod init" does.
+// "go mod init" does. [EditModule] ignores it.
 func WithReplaceExisting(replace bool) ModOption {
 	return func(o modOptions) modOptions {
 		o.replace = replace
@@ -134,42 +162,85 @@ func goVersionOf(toolchain string) string {
 }
 
 func applyModWithDefaults(opts []ModOption) (modOptions, error) {
-	o := modOptions{goVersion: defaultGoVersion()}
-
-	for _, apply := range opts {
-		o = apply(o)
-	}
+	o := applyModOptions(modOptions{goVersion: defaultGoVersion()}, opts)
 
 	if o.modulePath == "" || o.modulePath == "." {
 		return o, fmt.Errorf("a module path is required, see WithModulePath: %w", ErrGenApp)
 	}
 
+	return o, o.check()
+}
+
+// applyModOptions applies opts over o.
+func applyModOptions(o modOptions, opts []ModOption) modOptions {
+	for _, apply := range opts {
+		o = apply(o)
+	}
+
+	return o
+}
+
+// check returns an error for the first option set to a value the go command would reject. It skips
+// the directives left empty, which [EditModule] leaves unchanged.
+func (o modOptions) check() error {
 	// module.CheckPath wants a dot in the first element, as a module to download needs. "go mod init"
 	// takes any import path, and so does InitModule.
-	if err := module.CheckImportPath(o.modulePath); err != nil {
-		return o, fmt.Errorf("%q is not a module path: %w: %w", o.modulePath, err, ErrGenApp)
+	if o.modulePath != "" {
+		if err := module.CheckImportPath(o.modulePath); err != nil {
+			return fmt.Errorf("%q is not a module path: %w: %w", o.modulePath, err, ErrGenApp)
+		}
 	}
 
 	if o.toolchain != "" && !modfile.ToolchainRE.MatchString(o.toolchain) {
-		return o, fmt.Errorf(
+		return fmt.Errorf(
 			"%q is not a toolchain name, want something like go1.25.0 or %q: %w",
 			o.toolchain, toolchainDefault, ErrGenApp,
 		)
 	}
 
-	if !modfile.GoVersionRE.MatchString(o.goVersion) {
-		return o, fmt.Errorf("%q is not a go version, want something like 1.25.0: %w", o.goVersion, ErrGenApp)
+	if o.goVersion != "" && !modfile.GoVersionRE.MatchString(o.goVersion) {
+		return fmt.Errorf("%q is not a go version, want something like 1.25.0: %w", o.goVersion, ErrGenApp)
 	}
 
 	// modfile takes a requirement without looking at it, and a version it would not have written
 	// reaches the go command as a broken go.mod rather than as an error here.
 	for _, required := range o.requires {
 		if err := module.Check(required.path, required.version); err != nil {
-			return o, fmt.Errorf(
+			return fmt.Errorf(
 				"cannot require %q at %q: %w: %w", required.path, required.version, err, ErrGenApp,
 			)
 		}
 	}
 
-	return o, nil
+	for _, replaced := range o.replaces {
+		if err := replaced.check(); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// check returns an error for a replace directive the go command would reject.
+func (r replacement) check() error {
+	if err := module.CheckImportPath(r.oldPath); err != nil {
+		return fmt.Errorf("cannot replace %q: %w: %w", r.oldPath, err, ErrGenApp)
+	}
+
+	if r.newVersion == "" {
+		if !modfile.IsDirectoryPath(r.newPath) {
+			return fmt.Errorf(
+				"cannot replace %q with %q: a replacement with no version is a directory, starting with ./ or ../: %w",
+				r.oldPath, r.newPath, ErrGenApp,
+			)
+		}
+
+		return nil
+	}
+
+	if err := module.Check(r.newPath, r.newVersion); err != nil {
+		return fmt.Errorf("cannot replace %q with %q at %q: %w: %w", r.oldPath, r.newPath, r.newVersion, err, ErrGenApp)
+	}
+
+	return nil
 }

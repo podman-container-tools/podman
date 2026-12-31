@@ -1,9 +1,9 @@
 {{ define "schemaBody" }}struct {
   {{ range .AllOf }}
-    {{ if or (and $.IsSubType .IsBaseType .IsExported) .IsAnonymous }}
+    {{ if or (and $.IsSubType .IsBaseType .IsExported) .IsAnonymous .IsFlatMember }}
       {{ range .Properties }}
-        {{ if ne $.DiscriminatorField .Name }}
-          {{ if or (not $.IsExported) (and $.IsSubType .IsBaseType) .IsBaseType }}
+        {{ if not ($.IsDiscriminator .OriginalName) }}
+          {{ if or (not $.IsExported) (and $.IsSubType .IsBaseType) .IsBaseType $.PolyRole.IsPolymorphic }}
             {{ if $.IsTuple }}
               {{ template "privtuplefield" . }}
             {{ else }}
@@ -23,11 +23,11 @@
           {{ template "docstring" (dict "Ctx" .AdditionalProperties) }}
           {{- template "validationStructfield" .AdditionalProperties -}}
           {{- if and .IsExported (not .IsSubType) }}
-            {{- .AdditionalProperties.GoName }}
+            {{- .MapField }}
           {{- else if or (not .AdditionalProperties.IsExported) (.AdditionalProperties.IsBaseType) }}
-            {{- camelize .AdditionalProperties.Name }}Field
+            {{- camelize .MapField }}Field
           {{- else }}
-            {{- .AdditionalProperties.Name }}
+            {{- .MapField }}
           {{- end }} map[string]{{ template "schemaType" .AdditionalProperties }} `json:"-"`
         {{- end }}
       {{- end }}
@@ -41,21 +41,21 @@
         {{- end }} []{{ template "schemaType" .AdditionalItems }} `json:"-"`
       {{- end }}
     {{ else }}{{/* named type composition */}}
-      {{ if not (and $.IsBaseType .IsExported) }}{{ .GoType }}{{ end }}
+      {{ if not (and $.IsBaseType .IsExported) }}{{ .GoType }} {{ .EmbeddedTags }}{{ end }}
     {{ end }}
   {{ end }}
-  {{range .Properties}}
-    {{ if or (not $.IsExported) ($.IsBaseType) (.IsBaseType) }}
+  {{range .Properties}}{{/* a polymorphic tuple element is a public field: a tuple implements no interface */}}
+    {{ if or (not $.IsExported) ($.IsBaseType) (and .IsBaseType (not $.IsTuple)) }}
       {{ if $.IsTuple }}{{ template "privtuplefield" . }}{{ else }}{{template "privstructfield" . }}{{ end }}{{ else }}{{ if $.IsTuple }}{{ template "tuplefield" . }}{{ else }}{{template "structfield" . }}{{ end }}{{ end}}
   {{ end }}
   {{- if .HasAdditionalProperties }}
     {{- if .AdditionalProperties }}
     {{ template "docstring" (dict "Ctx" .AdditionalProperties) }}
     {{- template "validationStructfield" .AdditionalProperties }}
-      {{- if and .IsExported (not .IsSubType) }}
-        {{- .AdditionalProperties.GoName }}
+      {{- if .IsExported }}
+        {{- .MapField }}
       {{- else }}
-        {{- .AdditionalProperties.GoName }}Field
+        {{- .MapField }}Field
       {{- end }} map[string]{{ template "schemaType" .AdditionalProperties }} `json:"-"`
     {{- end }}
   {{- end }}
@@ -92,9 +92,9 @@
       {{- if .HasAdditionalProperties }}
         {{- if .AdditionalProperties }}
           {{- if .IsExported }}
-            {{ .AdditionalProperties.GoName }}
+            {{ .MapField }}
           {{- else }}
-            {{ .AdditionalProperties.Name }}
+            {{ .MapField }}
           {{- end }} map[string]{{ template "schemaType" .AdditionalProperties }} `json:"-"`
         {{- end }}
       {{- end }}
@@ -107,7 +107,7 @@
       {{- end }}
     {{- else }}
       {{- if not (and .IsBaseType .IsExported) }}
-        {{ .GoType }}
+        {{ .GoType }} {{ .EmbeddedTags }}
       {{- end }}
     {{- end }}
   {{- end }}
@@ -129,9 +129,9 @@
   {{- if .HasAdditionalProperties }}
     {{- if .AdditionalProperties }}
       {{- if and .IsExported }}
-        {{ .AdditionalProperties.GoName }}
+        {{ .MapField }}
       {{- else }}
-      {{ .AdditionalProperties.GoName }}Field
+      {{ .MapField }}Field
       {{- end }} map[string]{{ template "schemaType" .AdditionalProperties }} `json:"-"`
     {{- end }}
   {{- end }}
@@ -149,16 +149,16 @@
   {{ range .AllOf }}
   {{ if or (and .IsBaseType .IsExported) .IsAnonymous }}{{ range .Properties }}
   {{ if not .IsExported }}{{ if .IsTuple }}{{ template "privtuplefield" . }}{{ else }}{{template "privstructfield" . }}{{ end }}{{ else }}{{ if $.IsTuple }}{{ template "tuplefield" . }}{{ else }}{{template "structfield" . }}{{ end }}{{ end}}
-  {{ end }}{{ if .HasAdditionalProperties }}{{ if .IsExported }}{{ .AdditionalProperties.GoName }}{{ else }}{{ .AdditionalProperties.Name }}{{ end }} map[string]{{ template "schemaType" .AdditionalProperties }} `json:"-"`  {{end}}
+  {{ end }}{{ if .HasAdditionalProperties }}{{ if .IsExported }}{{ .MapField }}{{ else }}{{ .MapField }}{{ end }} map[string]{{ template "schemaType" .AdditionalProperties }} `json:"-"`  {{end}}
   {{ if .AdditionalItems }}{{ if and .IsExported }}{{ .AdditionalItems.GoName }}{{ else }}{{ .AdditionalItems.Name }}{{ end }} []{{ template "schemaType" .AdditionalItems }} `json:"-"`
   {{ end }}
   {{ else }}
   {{ if not (and .IsBaseType .IsExported) }}{{ .GoType }}{{ end }}{{ end }}
   {{ end }}
   {{range .Properties}}{{ if .IsBaseType }}
-  {{ if not $.IsExported }}{{ else }}{{ .GoName}} {{ template "schemaType" . }} {{ jsonFieldTag .Name (and (not .Required) .IsEmptyOmitted) .IsJSONString }}{{ end}}
+  {{ if not $.IsExported }}{{ else }}{{ .GoName}} {{ template "schemaType" . }} {{ jsonFieldTag .OriginalName (and (not .Required) .IsEmptyOmitted) .IsJSONString }}{{ end}}
   {{end}}{{ end }}
-  {{ if .HasAdditionalProperties }}{{ if and .IsExported }}{{ .AdditionalProperties.GoName }}{{ else }}{{ .AdditionalProperties.GoName }}Field{{ end }} map[string]{{ template "schemaType" .AdditionalProperties }} `json:"-"`
+  {{ if .HasAdditionalProperties }}{{ if and .IsExported }}{{ .MapField }}{{ else }}{{ .MapField }}Field{{ end }} map[string]{{ template "schemaType" .AdditionalProperties }} `json:"-"`
   {{ end }}
   {{ if .AdditionalItems }}{{ if and .IsExported (not .IsSubType) }}{{ .AdditionalItems.GoName }}{{ else }}{{ .AdditionalItems.GoName }}Field{{ end }} []{{ template "schemaType" .AdditionalItems }} `json:"-"`
   {{ end }}
@@ -169,43 +169,43 @@
   {{ range .AllOf }}
     {{ if .IsAnonymous }}
       {{ range .Properties }}
-        {{ if and .IsExported (not .IsBaseType) }}
+        {{ if and .IsExported (not .IsBaseType) (not .PolyKind.IsContainer) }}
           {{ if .IsTuple }}
             {{ template "tuplefield" . }}
           {{ else }}
             {{template "structfield" . }}
           {{ end }}
         {{ else }}
-          {{ .GoName }} json.RawMessage {{ jsonFieldTag .Name (and (not .Required) .IsEmptyOmitted) .IsJSONString }}
+          {{ .GoName }} json.RawMessage {{ jsonFieldTag .OriginalName (and (not .Required) .IsEmptyOmitted) .IsJSONString }}
         {{ end}}
       {{ end }}
       {{ if .HasAdditionalProperties }}
         {{ if .AdditionalProperties }}
-          {{ if .IsExported }}{{ .AdditionalProperties.GoName }}{{ else }}{{ .AdditionalProperties.Name }}{{ end }} map[string]{{ template "schemaType" .AdditionalProperties }} `json:"-"`
+          {{ if .IsExported }}{{ .MapField }}{{ else }}{{ .MapField }}{{ end }} map[string]{{ template "schemaType" .AdditionalProperties }} `json:"-"`
         {{end}}
       {{ end }}
       {{ if .AdditionalItems }}
         {{ if .IsExported }}{{ .AdditionalItems.GoName }}{{ else }}{{ .AdditionalItems.Name }}{{ end }} []{{ template "schemaType" .AdditionalItems }} `json:"-"`
       {{ end }}
     {{ else }}
-      {{ if not (and .IsBaseType .IsExported) }}
+      {{ if and .IsBaseType (not .IsExported) }}{{/* another named member decodes alone: embedded, its UnmarshalJSON would decode the whole struct */}}
         {{ .GoType }}
       {{ end }}
     {{ end }}
   {{ end }}
   {{range .Properties}}
-    {{ if not .IsBaseType }}
+    {{ if not (or .IsBaseType .PolyKind.IsContainer) }}
       {{ if not $.IsExported }}
         {{template "privstructfield" . }}
       {{ else }}
-        {{ .GoName}} {{ template "schemaType" . }} {{ jsonFieldTag .Name (and (not .Required) .IsEmptyOmitted) .IsJSONString }}
+        {{ .GoName}} {{ template "schemaType" . }} {{ jsonFieldTag .OriginalName (and (not .Required) .IsEmptyOmitted) .IsJSONString }}
       {{ end}}
     {{ else }}
-      {{ .GoName }} json.RawMessage {{ jsonFieldTag .Name (and (not .Required) .IsEmptyOmitted) .IsJSONString }}
+      {{ .GoName }} json.RawMessage {{ jsonFieldTag .OriginalName (and (not .Required) .IsEmptyOmitted) .IsJSONString }}
     {{end}}
   {{ end }}
   {{ if .HasAdditionalProperties }}
-    {{ .AdditionalProperties.GoName }}{{ if .IsExported }}Field{{ end }} map[string]{{ template "schemaType" .AdditionalProperties }} `json:"-"`
+    {{ .MapField }}{{ if .IsExported }}Field{{ end }} map[string]{{ template "schemaType" .AdditionalProperties }} `json:"-"`
   {{ end }}
 }
 {{- end }}
@@ -224,7 +224,7 @@
       {{ end }}
       {{ if .HasAdditionalProperties }}
         {{ if .AdditionalProperties }}
-          {{ if .IsExported }}{{ .AdditionalProperties.GoName }}{{ else }}{{ .AdditionalProperties.Name }}{{ end }} map[string]{{ template "schemaType" .AdditionalProperties }} `json:"-"`
+          {{ if .IsExported }}{{ .MapField }}{{ else }}{{ .MapField }}{{ end }} map[string]{{ template "schemaType" .AdditionalProperties }} `json:"-"`
         {{end}}
       {{ end }}
       {{ if .AdditionalItems }}
@@ -241,12 +241,12 @@
       {{ if not .IsExported }}
         {{template "privstructfield" . }}
       {{ else }}
-        {{ .GoName}} {{ template "schemaType" . }} {{ jsonFieldTag .Name (and (not .Required) .IsEmptyOmitted) .IsJSONString }}
+        {{ .GoName}} {{ template "schemaType" . }} {{ jsonFieldTag .OriginalName (and (not .Required) .IsEmptyOmitted) .IsJSONString }}
       {{ end}}
     {{end}}
   {{ end }}
   {{ if .HasAdditionalProperties }}
-    {{ .AdditionalProperties.GoName }}{{ if .IsExported }}Field{{ end }} map[string]{{ template "schemaType" .AdditionalProperties }} `json:"-"`
+    {{ .MapField }}{{ if .IsExported }}Field{{ end }} map[string]{{ template "schemaType" .AdditionalProperties }} `json:"-"`
   {{ end }}}{
   {{ range .AllOf }}
     {{ if .IsAnonymous }}
@@ -273,20 +273,20 @@
   {{ range .AllOf }}
     {{ range .Properties }}
       {{ if .IsBaseType }}
-        {{ .GoName }} {{ template "schemaType" . }} {{ jsonFieldTag .Name (and (not .Required) .IsEmptyOmitted) .IsJSONString }}
+        {{ .GoName }} {{ template "schemaType" . }} {{ jsonFieldTag .OriginalName (and (not .Required) .IsEmptyOmitted) .IsJSONString }}
       {{ end }}
     {{ end }}
   {{ end }}
   {{ range .Properties }}
     {{ if or (not .IsExported) .IsBaseType }}
-      {{ .GoName }} {{ template "schemaType" . }} {{ jsonFieldTag .Name (and (not .Required) .IsEmptyOmitted) .IsJSONString }}
+      {{ .GoName }} {{ template "schemaType" . }} {{ jsonFieldTag .OriginalName (and (not .Required) .IsEmptyOmitted) .IsJSONString }}
     {{ end }}
   {{end}}} {
   {{ range .AllOf }}
     {{ range .Properties }}
      {{ if .IsBaseType }}
        {{ .GoName }}:
-       {{ if ne .DiscriminatorField .Name }}
+       {{ if not (.IsDiscriminator .OriginalName) }}
          {{ .ReceiverName }}.{{ if .IsSubType}}{{ camelize .Name }}Field{{ else }}{{ .GoName }}(){{ end }},
        {{ else }}
          {{ .ReceiverName }}.{{.GoName}}(),
@@ -304,7 +304,7 @@
 {{ define "withoutAdditionalBody" }}struct {
   {{ range .AllOf }}
   {{ if or (and $.IsSubType .IsBaseType .IsExported) .IsAnonymous }}{{ range .Properties }}
-  {{ if ne $.DiscriminatorField .Name }}{{ if or (not $.IsExported) (and $.IsSubType .IsBaseType) }}{{ if $.IsTuple }}{{ template "privtuplefield" . }}{{ else }}{{template "privstructfield" . }}{{ end }}{{ else }}{{ if $.IsTuple }}{{ template "tuplefield" . }}{{ else }}{{template "structfield" . }}{{ end }}{{ end}}{{ end }}
+  {{ if not ($.IsDiscriminator .OriginalName) }}{{ if or (not $.IsExported) (and $.IsSubType .IsBaseType) }}{{ if $.IsTuple }}{{ template "privtuplefield" . }}{{ else }}{{template "privstructfield" . }}{{ end }}{{ else }}{{ if $.IsTuple }}{{ template "tuplefield" . }}{{ else }}{{template "structfield" . }}{{ end }}{{ end}}{{ end }}
   {{ end }}
   {{ else }}
   {{ if not (and .IsBaseType .IsExported) }}{{ .GoType }}{{ end }}{{ end }}
@@ -320,7 +320,9 @@
   {{ range .AllOf }}
     {{ if .IsBaseType }}
       {{ range .Properties }}
-        {{ if .IsExported }}
+        {{ if and .IsExported .PolyKind.HoldsPolymorphic }}
+          {{ .GoName }} json.RawMessage {{ jsonFieldTag .OriginalName (and (not .Required) .IsEmptyOmitted) .IsJSONString }}
+        {{ else if .IsExported }}
           {{ if .IsTuple }}
             {{ template "tuplefield" . }}
           {{ else }}

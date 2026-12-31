@@ -4,6 +4,7 @@
 package generator
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/go-openapi/analysis"
@@ -235,13 +237,27 @@ type opRef struct {
 
 type opRefs []opRef
 
-func (o opRefs) Len() int           { return len(o) }
-func (o opRefs) Swap(i, j int)      { o[i], o[j] = o[j], o[i] }
-func (o opRefs) Less(i, j int) bool { return o[i].Key < o[j].Key }
+func (o opRefs) Len() int      { return len(o) }
+func (o opRefs) Swap(i, j int) { o[i], o[j] = o[j], o[i] }
+func (o opRefs) Less(i, j int) bool {
+	return cmp.Or(
+		strings.Compare(o[i].Key, o[j].Key),
+		strings.Compare(o[i].Path, o[j].Path), // GET /a-b and GET /a_b have the same key
+		strings.Compare(o[i].Method, o[j].Method),
+	) < 0
+}
 
+// gatherOperations returns the operations of the spec by name, restricted to operationIDs if there are any.
+//
+// An operation is named after its operationId, or else after its method and path. When another operation has this name,
+// it is named after its method and path, with a number if that name is taken too: GetItems2.
+//
+// The names do not depend on the selection.
 func gatherOperations(opts *GenOpts, specDoc *analysis.Spec, operationIDs []string) map[string]opRef {
 	operationIDs = pruneEmpty(operationIDs)
+	mangler := opts.LanguageOpts.Mangler
 	var oprefs opRefs
+	goNames := make(map[string]struct{}) // Go names that a numbered name must not take
 
 	for method, pathItem := range specDoc.Operations() {
 		for path, operation := range pathItem {
@@ -253,33 +269,82 @@ func gatherOperations(opts *GenOpts, specDoc *analysis.Spec, operationIDs []stri
 				ID:     vv.ID,
 				Op:     &vv,
 			})
+			if vv.ID != "" {
+				goNames[mangler.ExportedName(vv.ID)] = struct{}{}
+			}
 		}
 	}
 
 	sort.Sort(oprefs)
 
+	named := make(map[string]opRef, len(oprefs))
 	operations := make(map[string]opRef)
 	for _, opr := range oprefs {
-		nm := opr.ID
-		if nm == "" {
-			nm = opr.Key
+		wanted := opr.ID
+		if wanted == "" {
+			wanted = opr.Key
 		}
 
-		// a name already taken always belongs to another operation: each method and path pair is unique
-		oo, found := operations[nm]
-		if found {
-			opts.diagnostics.reportf(SeverityHint, CodeOperationRenamed, pointerTo("paths", opr.Path, strings.ToLower(opr.Method)),
-				"operation %q is named %s: %s %s has the same operationId", nm, opr.Key, strings.ToUpper(oo.Method), oo.Path)
+		nm := wanted
+		owner, renamed := named[nm]
+		if renamed {
 			nm = opr.Key
 		}
-		if len(operationIDs) == 0 || slices.Contains(operationIDs, opr.ID) || slices.Contains(operationIDs, nm) {
-			opr.ID = nm
-			opr.Op.ID = nm
-			operations[nm] = opr
+		_, numbered := named[nm]
+		if numbered {
+			nm = numberedName(opr.Key, func(name string) bool {
+				_, taken := goNames[mangler.ExportedName(name)]
+
+				return taken
+			})
 		}
+		named[nm] = opr
+		goNames[mangler.ExportedName(nm)] = struct{}{}
+
+		if len(operationIDs) > 0 && !slices.Contains(operationIDs, opr.ID) && !slices.Contains(operationIDs, nm) {
+			continue
+		}
+
+		if renamed {
+			reportRenamedOperation(opts.diagnostics, opr, owner, wanted, nm, numbered)
+		}
+		opr.ID = nm
+		opr.Op.ID = nm
+		operations[nm] = opr
 	}
 
 	return operations
+}
+
+// numberedName returns the first of name2, name3, ... that is not taken.
+func numberedName(name string, taken func(string) bool) string {
+	for i := 2; ; i++ {
+		if candidate := name + strconv.Itoa(i); !taken(candidate) {
+			return candidate
+		}
+	}
+}
+
+// reportRenamedOperation reports that opr is named nm, since owner has the name wanted.
+//
+// A numbered name is a warning: it changes when the spec gets another operation with the same name.
+func reportRenamedOperation(d *diagnostics, opr, owner opRef, wanted, nm string, numbered bool) {
+	severity, hint := SeverityHint, ""
+	if numbered {
+		severity, hint = SeverityWarning, ". Set a unique operationId to choose the name"
+	}
+
+	location := pointerTo("paths", opr.Path, strings.ToLower(opr.Method))
+	ownerRoute := strings.ToUpper(owner.Method) + " " + owner.Path
+	if opr.ID != "" && opr.ID == owner.ID {
+		d.reportf(severity, CodeOperationRenamed, location,
+			"operation %q is named %s: %s has the same operationId%s", wanted, nm, ownerRoute, hint)
+
+		return
+	}
+
+	d.reportf(severity, CodeOperationRenamed, location,
+		"operation %q is named %s: %s has the same name%s", wanted, nm, ownerRoute, hint)
 }
 
 // errSameRoute wraps the error from checkServerRoutes.
@@ -371,8 +436,64 @@ const (
 	securitySchemeOAuth2 = "oauth2"
 )
 
+// securitySchemeNames returns the Go name of each security scheme that the spec requires, by scheme.
+//
+// Schemes such as my-key and my_key have the same Go name. The first one in sorted order keeps it, and the others get a
+// number: MyKey, MyKey2. Each rename is reported as a [CodeNameConflict] warning, or is an error with
+// [GenOpts.StopOnNameConflict].
+//
+// The names cover the whole spec, so a scheme has the same name in the API and in each operation.
+func securitySchemeNames(opts *GenOpts, specDoc *analysis.Spec, definitions spec.SecurityDefinitions) (map[string]string, error) {
+	exported := opts.LanguageOpts.Mangler.ExportedName
+	if pascalize, ok := opts.funcMap["pascalize"].(func(string) string); ok {
+		exported = pascalize // a plugin may override it
+	}
+
+	schemes := make([]string, 0, len(definitions))
+	owners := make(map[string]string, len(definitions)) // scheme by Go name
+	for _, scheme := range slices.Sorted(slices.Values(specDoc.RequiredSecuritySchemes())) {
+		if definitions[scheme] == nil {
+			continue
+		}
+
+		schemes = append(schemes, scheme)
+		if goName := exported(scheme); owners[goName] == "" {
+			owners[goName] = scheme
+		}
+	}
+
+	names := make(map[string]string, len(schemes))
+	for _, scheme := range schemes {
+		goName := exported(scheme)
+		owner := owners[goName]
+		if owner == scheme {
+			names[scheme] = goName
+
+			continue
+		}
+
+		unique := numberedName(goName, func(name string) bool { return owners[name] != "" })
+		owners[unique] = scheme
+		names[scheme] = unique
+
+		location := pointerTo("securityDefinitions", scheme)
+		message := fmt.Sprintf("security scheme %q is named %s instead of %s: security scheme %q has the same Go name. "+
+			"Rename one of them to choose the name", scheme, unique, goName, owner)
+		if opts.StopOnNameConflict {
+			return nil, fmt.Errorf("%s: %s: %w", location, message, ErrNameConflict)
+		}
+		opts.diagnostics.reportf(SeverityWarning, CodeNameConflict, location, "%s", message)
+	}
+
+	return names, nil
+}
+
 // gatherSecuritySchemes produces a sorted representation from a map of spec security schemes.
-func gatherSecuritySchemes(securitySchemes map[string]spec.SecurityScheme, appName, principal, receiver string, nullable bool) (GenSecuritySchemes, error) {
+//
+// goNames holds the Go name of each scheme: see [securitySchemeNames].
+func gatherSecuritySchemes(
+	securitySchemes map[string]spec.SecurityScheme, goNames map[string]string, appName, principal, receiver string, nullable bool,
+) (GenSecuritySchemes, error) {
 	security := make(GenSecuritySchemes, 0, len(securitySchemes))
 	for _, scheme := range slices.Sorted(maps.Keys(securitySchemes)) {
 		req, err := applyGoCookie(scheme, securitySchemes[scheme])
@@ -400,6 +521,7 @@ func gatherSecuritySchemes(securitySchemes map[string]spec.SecurityScheme, appNa
 		security = append(security, GenSecurityScheme{
 			AppName:      appName,
 			ID:           scheme,
+			GoName:       goNames[scheme],
 			ReceiverName: receiver,
 			Name:         req.Name,
 			IsBasicAuth:  strings.EqualFold(req.Type, securitySchemeBasic),
@@ -417,7 +539,7 @@ func gatherSecuritySchemes(securitySchemes map[string]spec.SecurityScheme, appNa
 			Flow:             req.Flow,
 			AuthorizationURL: req.AuthorizationURL,
 			TokenURL:         req.TokenURL,
-			Extensions:       req.Extensions,
+			Extensions:       maps.Clone(req.Extensions),
 
 			PrincipalIsNullable: nullable,
 		})
@@ -488,7 +610,7 @@ func hasGoClientCert(id string, scheme spec.SecurityScheme) (bool, error) {
 // gatherExtraSchemas produces a sorted list of extra schemas.
 //
 // ExtraSchemas are inlined types rendered in the same model file.
-func gatherExtraSchemas(diagnostics *diagnostics, extraMap map[string]GenSchema) (extras GenSchemaList) {
+func gatherExtraSchemas(opts *GenOpts, extraMap map[string]GenSchema) (extras GenSchemaList) {
 	extraKeys := make([]string, 0, len(extraMap))
 	for k := range extraMap {
 		extraKeys = append(extraKeys, k)
@@ -498,7 +620,11 @@ func gatherExtraSchemas(diagnostics *diagnostics, extraMap map[string]GenSchema)
 		// figure out if top level validations are needed
 		p := extraMap[k]
 		p.HasValidations = shallowValidationLookup(p)
-		warnEmptyAdditionalProperties(diagnostics, p)
+		warnEmptyAdditionalProperties(opts.diagnostics, p)
+		planEnums(opts.LanguageOpts.Mangler, opts.diagnostics, "", &p)
+		if opts.ValidationConstants {
+			planValidationConstants(opts.LanguageOpts.Mangler, &p)
+		}
 		extras = append(extras, p)
 	}
 	return extras

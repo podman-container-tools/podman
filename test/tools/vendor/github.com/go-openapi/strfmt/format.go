@@ -37,10 +37,11 @@ func NewSeededFormats(seeds []knownFormat, normalizer NameNormalizer) Registry {
 }
 
 type knownFormat struct {
-	Name      string
-	OrigName  string
-	Type      reflect.Type
-	Validator Validator
+	Name        string
+	OrigName    string
+	SwaggerType string
+	Type        reflect.Type
+	Validator   Validator
 }
 
 // NameNormalizer is a function that normalizes a format name.
@@ -92,7 +93,7 @@ func (f *defaultFormats) MapStructureHookFunc() mapstructure.DecodeHookFunc { //
 		}
 
 		for _, v := range f.data {
-			if to != v.Type {
+			if to != v.Type || v.SwaggerType != swaggerString {
 				continue
 			}
 
@@ -114,7 +115,10 @@ func (f *defaultFormats) MapStructureHookFunc() mapstructure.DecodeHookFunc { //
 	}
 }
 
-// Add adds a new format, return true if this was a new item instead of a replacement.
+// Add adds a new string format, return true if this was a new item instead of a replacement.
+//
+// Add is intended for init time. It panics if the name or the Go type is already registered for a number format.
+// Use [ExtendedRegistry] to add a number format.
 func (f *defaultFormats) Add(name string, strfmt Format, validator Validator) bool {
 	f.Lock()
 	defer f.Unlock()
@@ -124,6 +128,10 @@ func (f *defaultFormats) Add(name string, strfmt Format, validator Validator) bo
 	tpe := reflect.TypeOf(strfmt)
 	if tpe.Kind() == reflect.Pointer {
 		tpe = tpe.Elem()
+	}
+
+	if err := f.checkConflict(swaggerString, name, tpe); err != nil {
+		panic(err)
 	}
 
 	for i := range f.data {
@@ -136,7 +144,7 @@ func (f *defaultFormats) Add(name string, strfmt Format, validator Validator) bo
 	}
 
 	// turns out it's new after all
-	f.data = append(f.data, knownFormat{Name: nme, OrigName: name, Type: tpe, Validator: validator})
+	f.data = append(f.data, knownFormat{Name: nme, OrigName: name, SwaggerType: swaggerString, Type: tpe, Validator: validator})
 	return true
 }
 
@@ -239,6 +247,8 @@ func (f *defaultFormats) Validates(name, data string) bool {
 // Parse a string into the appropriate format representation type.
 //
 // E.g. parsing a string a "date" will return a Date type.
+//
+// For a number format, data must be a JSON number, without quotes.
 func (f *defaultFormats) Parse(name, data string) (any, error) {
 	f.Lock()
 	defer f.Unlock()
@@ -246,6 +256,9 @@ func (f *defaultFormats) Parse(name, data string) (any, error) {
 	for _, v := range f.data {
 		if v.Name == nme {
 			nw := reflect.New(v.Type).Interface()
+			if v.SwaggerType != swaggerString {
+				return parseNumber(nw, name, data)
+			}
 			if dec, ok := nw.(encoding.TextUnmarshaler); ok {
 				if err := dec.UnmarshalText([]byte(data)); err != nil {
 					return nil, err

@@ -1,13 +1,29 @@
 {{- $receiverName := .ReceiverName }}
 // UnmarshalJSON unmarshals this object from a JSON structure
 func ({{.ReceiverName}} *{{ .GoName }}) UnmarshalJSON(raw []byte) error {
+  {{- $filtering := and .UndeclaredKeys .UndeclaredKeys.Reject }}
+  {{- range .AllOf }}{{ if or .CapturesKeys .OwnKeysOnly (and .IsBaseType .SiblingKeys) }}{{ $filtering = true }}{{ end }}{{ end }}
+  {{- if .UndeclaredKeysMap }}{{ $filtering = true }}{{ end }}
+  {{- if $filtering }}
+  // each member receives only the keys it takes
+  var _keys map[string]json.RawMessage
+  if err := jsonutils.ReadJSON(raw, &_keys); err != nil {
+    return err
+  }
+  {{- end }}
+  {{- if and .UndeclaredKeys .UndeclaredKeys.Reject }}
+    {{- template "undeclaredKeysRejected" .UndeclaredKeys }}
+  {{- end }}
   {{- range .AllOf }}
     // {{ .GoName }}
+    {{- if or .CapturesKeys .OwnKeysOnly (and .IsBaseType .SiblingKeys) }}
+  {{ template "allOfMemberKeys" . }}
+    {{- end }}
     {{- if and .IsAnonymous .Properties }}{{/* unmarshalling properties in all of anonymous objects */}}
       {{- $part :=  .GoName }}
       var data{{ $part }} struct {
       {{- range .Properties }}
-        {{- if not .IsBaseType }}
+        {{- if not (or .IsBaseType .PolyKind.IsContainer) }}
           {{- if not $.IsExported }}
             {{ template "privstructfield" . }}
           {{- else }}
@@ -22,7 +38,7 @@ func ({{.ReceiverName}} *{{ .GoName }}) UnmarshalJSON(raw []byte) error {
         {{ end }}
       {{- end }}
       {{- if .HasAdditionalProperties }}
-        {{ .AdditionalProperties.GoName }}{{ if not .IsExported }}Field{{ end }} map[string]{{ template "schemaType" .AdditionalProperties }} `json:"-"`
+        {{ .MapField }}{{ if not .IsExported }}Field{{ end }} map[string]{{ template "schemaType" .AdditionalProperties }} `json:"-"`
       {{- end }}
       {{- if .AdditionalItems }}
         {{ .AdditionalItems.GoName }}{{ if or (not .IsExported) .IsSubType }}Field{{ end }} []{{ template "schemaType" .AdditionalItems }} `json:"-"`
@@ -31,21 +47,71 @@ func ({{.ReceiverName}} *{{ .GoName }}) UnmarshalJSON(raw []byte) error {
   if err := jsonutils.ReadJSON(raw, &data{{ $part }}); err != nil {
     return err
   }
+      {{- if and .CapturesKeys .IsExported .HasAdditionalProperties .AdditionalProperties }}
+  for k, v := range {{ varname .Name }}Keys {
+        {{- if .Properties }}
+    switch k {
+    case {{ range $i, $p := .Properties }}{{ if $i }}, {{ end }}{{ printf "%q" $p.Name }}{{ end }}:
+      continue // a property of this member
+    }
+        {{- end }}
+    var value {{ template "schemaType" .AdditionalProperties }}
+    if err := jsonutils.ReadJSON(v, &value); err != nil {
+      return err
+    }
+    if {{ $receiverName }}.{{ .MapField }} == nil {
+      {{ $receiverName }}.{{ .MapField }} = make(map[string]{{ template "schemaType" .AdditionalProperties }})
+    }
+    {{ $receiverName }}.{{ .MapField }}[k] = value
+  }
+      {{- end }}
       {{ range .Properties }}
+        {{- if and .PolyKind.IsContainer (not .IsBaseType) $.IsExported }}
+  {
+    decode := {{ template "polymorphicDecoder" . }}
+    decoded, err := decode(data{{ $part }}.{{ .GoName }})
+    if err != nil {
+      return err
+    }
+    {{ $receiverName }}.{{ .GoName }} = decoded
+  }
+        {{- else }}
   {{ $receiverName }}.{{ .GoName }} = data{{ $part }}.{{ .GoName }}
+        {{- end }}
       {{ end }}
     {{- else if .IsAnonymous }}
-  var {{ varname .Name }} {{ .GoType }}
-  if err := {{ if .IsBaseType}}Unmarshal{{ .GoType }}(bytes.NewBuffer(raw), &{{ varname .Name }}){{ else }} jsonutils.ReadJSON(raw, &{{ varname .Name }}){{ end }}; err != nil {
+  {{- if .IsBaseType }}
+  {{ varname .Name }}, err := Unmarshal{{ .GoType }}(bytes.NewBuffer({{ if .SiblingKeys }}{{ varname .Name }}JSON{{ else }}raw{{ end }}), runtime.JSONConsumer())
+  if err != nil {
     return err
   }
+  {{- else }}
+  var {{ varname .Name }} {{ .GoType }}
+  if err := jsonutils.ReadJSON({{ if or .CapturesKeys .OwnKeysOnly }}{{ varname .Name }}JSON{{ else }}raw{{ end }}, &{{ varname .Name }}); err != nil {
+    return err
+  }
+  {{- end }}
   {{ .ValueExpression }} = {{ varname .Name }}
     {{- end }}
     {{- if not .IsAnonymous }}{{/* unmarshalling allOf named objects */}}
-  var {{ varname .Name }} {{ .GoType }}
-  if err := {{ if .IsBaseType}}Unmarshal{{ .GoType }}(bytes.NewBuffer(raw), &{{ varname .Name }}){{ else }} jsonutils.ReadJSON(raw, &{{ varname .Name }}){{ end }}; err != nil {
+  {{- if .IsBaseType }}
+  {{ varname .Name }}, err := Unmarshal{{ .GoType }}(bytes.NewBuffer({{ if .SiblingKeys }}{{ varname .Name }}JSON{{ else }}raw{{ end }}), runtime.JSONConsumer())
+  if err != nil {
     return err
   }
+  {{- else if .IsStrictExternal }}
+  var {{ varname .Name }} {{ .GoType }}
+  dec := json.NewDecoder(bytes.NewReader(raw))
+  dec.DisallowUnknownFields()
+  if err := dec.Decode(&{{ varname .Name }}); err != nil {
+    return err
+  }
+  {{- else }}
+  var {{ varname .Name }} {{ .GoType }}
+  if err := jsonutils.ReadJSON({{ if or .CapturesKeys .OwnKeysOnly }}{{ varname .Name }}JSON{{ else }}raw{{ end }}, &{{ varname .Name }}); err != nil {
+    return err
+  }
+  {{- end }}
   {{ .ReceiverName }}.{{ dropPackage .GoType }} = {{ varname .Name }}
     {{ end }}
   {{ end }}
@@ -54,7 +120,7 @@ func ({{.ReceiverName}} *{{ .GoName }}) UnmarshalJSON(raw []byte) error {
     {{- $part :=  .GoName }}
     var props{{ $part }} struct {
     {{- range .Properties }}
-      {{- if not .IsBaseType }}
+      {{- if not (or .IsBaseType .PolyKind.IsContainer) }}
         {{- if not $.IsExported }}
           {{ template "privstructfield" . }}
         {{- else }}
@@ -73,11 +139,39 @@ func ({{.ReceiverName}} *{{ .GoName }}) UnmarshalJSON(raw []byte) error {
        return err
     }
     {{- range .Properties }}
+      {{- if and .PolyKind.IsContainer (not .IsBaseType) $.IsExported }}
+    {
+      decode := {{ template "polymorphicDecoder" . }}
+      decoded, err := decode(props{{ $part }}.{{ .GoName }})
+      if err != nil {
+        return err
+      }
+      {{ $receiverName }}.{{ .GoName }} = decoded
+    }
+      {{- else }}
       {{ $receiverName }}.{{ .GoName }} = props{{ $part }}.{{ .GoName }}
+      {{- end }}
     {{ end }}
   {{- end }}
-  {{ if .HasAdditionalProperties }}
-  // TODO: AdditionalProperties
+  {{- with .UndeclaredKeysMap }}
+
+  // the keys that no member declares
+  for k, v := range _keys {
+    {{- if .Declared }}
+    switch k {
+    case {{ range $i, $k := .Declared }}{{ if $i }}, {{ end }}{{ printf "%q" $k }}{{ end }}:
+      continue
+    }
+    {{- end }}
+    var value {{ template "schemaType" .Value }}
+    if err := jsonutils.ReadJSON(v, &value); err != nil {
+      return err
+    }
+    if {{ $receiverName }}.{{ .Field }} == nil {
+      {{ $receiverName }}.{{ .Field }} = make(map[string]{{ template "schemaType" .Value }})
+    }
+    {{ $receiverName }}.{{ .Field }}[k] = value
+  }
   {{- end }}
   {{- if .AdditionalItems }}
   // TODO: AdditionalItems
@@ -108,7 +202,7 @@ func ({{.ReceiverName}} {{ .GoName }}) MarshalJSON() ([]byte, error) {
         {{- end }}
       {{ end }}
       {{- if .HasAdditionalProperties }}
-        {{ .AdditionalProperties.GoName }}{{ if not .IsExported }}Field{{ end }} map[string]{{ template "schemaType" .AdditionalProperties }} `json:"-"`
+        {{ .MapField }}{{ if not .IsExported }}Field{{ end }} map[string]{{ template "schemaType" .AdditionalProperties }} `json:"-"`
       {{- end }}
       {{- if .AdditionalItems }}
         {{ .AdditionalItems.GoName }}{{ if or (not .IsExported) .IsSubType }}Field{{ end }} []{{ template "schemaType" .AdditionalItems }} `json:"-"`
@@ -124,6 +218,15 @@ func ({{.ReceiverName}} {{ .GoName }}) MarshalJSON() ([]byte, error) {
     return nil, err{{ $part }}
   }
   _parts = append(_parts, jsonData{{ $part }})
+      {{- if and .CapturesKeys .IsExported .HasAdditionalProperties .AdditionalProperties }}
+  if len({{ $receiverName }}.{{ .MapField }}) > 0 {
+    jsonMap{{ $part }}, err := jsonutils.WriteJSON({{ $receiverName }}.{{ .MapField }})
+    if err != nil {
+      return nil, err
+    }
+    _parts = append(_parts, jsonMap{{ $part }})
+  }
+      {{- end }}
     {{- else if .IsAnonymous }}{{/* unmarshalling anonymous type composition */}}
   {{ varname .Name }}, err := jsonutils.WriteJSON({{ .ValueExpression }})
   if err != nil {
@@ -170,9 +273,51 @@ func ({{.ReceiverName}} {{ .GoName }}) MarshalJSON() ([]byte, error) {
     }
     _parts = append(_parts, jsonDataProps{{ $part }})
   {{- end }}
-  {{- if .HasAdditionalProperties }}
-  {{- end }}
-  {{- if .HasAdditionalItems }}
+  {{- with .UndeclaredKeysMap }}
+  if len({{ $receiverName }}.{{ .Field }}) > 0 {
+    _jsonMap, err := jsonutils.WriteJSON({{ $receiverName }}.{{ .Field }})
+    if err != nil {
+      return nil, err
+    }
+    _parts = append(_parts, _jsonMap)
+  }
   {{- end }}
   return jsonutils.ConcatJSON(_parts...), nil
 }
+
+
+{{- define "allOfMemberKeys" }}
+  {{- /* the keys of a member that keeps unknown keys: all keys but those that the other members declare */}}
+  {{- if .OwnKeysOnly }}{{/* another member keeps the keys that no member declares */}}
+  {{ varname .Name }}Keys := make(map[string]json.RawMessage, {{ len .OwnKeys }})
+    {{- if .OwnKeys }}
+  for k, v := range _keys {
+    switch k {
+    case {{ range $i, $k := .OwnKeys }}{{ if $i }}, {{ end }}{{ printf "%q" $k }}{{ end }}:
+      {{ varname .Name }}Keys[k] = v
+    }
+  }
+    {{- end }}
+  {{- else }}
+  {{ varname .Name }}Keys := make(map[string]json.RawMessage, len(_keys))
+  for k, v := range _keys {
+    {{- if .SiblingKeys }}
+    switch k {
+    case {{ range $i, $k := .SiblingKeys }}{{ if $i }}, {{ end }}{{ printf "%q" $k }}{{ end }}:
+      continue
+    }
+    {{- end }}
+    {{ varname .Name }}Keys[k] = v
+  }
+  {{- end }}
+  {{- if and .IsAnonymous .Properties }}
+    {{- if not (and .IsExported .HasAdditionalProperties .AdditionalProperties) }}
+  _ = {{ varname .Name }}Keys // no map to fill
+    {{- end }}
+  {{- else }}{{/* the member decodes these keys alone */}}
+  {{ varname .Name }}JSON, err := jsonutils.WriteJSON({{ varname .Name }}Keys)
+  if err != nil {
+    return err
+  }
+  {{- end }}
+{{- end }}

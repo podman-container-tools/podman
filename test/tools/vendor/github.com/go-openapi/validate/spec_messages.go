@@ -44,6 +44,13 @@ const (
 	// DefaultValueInDoesNotValidateError ...
 	DefaultValueInDoesNotValidateError = "in operation %q, default value in %s does not validate its schema"
 
+	// DiamondAncestryDefinitionError indicates a definition that reaches the same ancestor through two allOf paths.
+	// Such a definition inherits the ancestor twice. This validator does not support it.
+	DiamondAncestryDefinitionError = "definition %q has diamond-shaped ancestry, which is not supported: %s is reached through both [%s] and [%s]"
+
+	// TooDeepAncestryDefinitionError indicates a definition with a path of allOf ancestors longer than the supported maximum.
+	TooDeepAncestryDefinitionError = "definition %q has allOf ancestry deeper than %d levels"
+
 	// DiscriminatorNotDefinedError indicates a schema whose discriminator names a property the
 	// schema does not declare. A discriminator tells subtypes apart by the value of that property,
 	// so an instance has nowhere to carry the value when the property is not declared.
@@ -53,8 +60,15 @@ const (
 	// left optional. An instance that omits it cannot be resolved to a subtype.
 	DiscriminatorNotRequiredError = "discriminator %q of %q is not in the required property list"
 
-	// DuplicateParamNameError ...
+	// DuplicateHeaderNameError indicates two header parameters, or two response headers, with names that
+	// differ only by case. HTTP header names are not case-sensitive: both are the same header.
+	DuplicateHeaderNameError = "%s declares %q and %q, which are the same header: header names are not case-sensitive"
+
+	// DuplicateParamNameError indicates two parameters of an operation with the same name and location.
 	DuplicateParamNameError = "duplicate parameter name %q for %q in operation %q"
+
+	// DuplicatePathItemParamNameError indicates two parameters of a path item with the same name and location.
+	DuplicatePathItemParamNameError = "duplicate parameter name %q for %q in path %q"
 
 	// DuplicatePropertiesError ...
 	DuplicatePropertiesError = "definition %q contains duplicate properties: %v"
@@ -220,6 +234,9 @@ const (
 	// may indicate an unsafe or adversarial spec.
 	DubiousMultipleHostsWarning = "$ref values point to %d distinct remote hosts (%s): a spec referencing multiple hosts may be unsafe"
 
+	// UnknownFormatWarning flags a format that applies to no value of the declared type: values are not checked against it.
+	UnknownFormatWarning = "format %q in %s is not known for type %q: values are not checked against it"
+
 	// DubiousNameWarning flags a name declared by the spec that contains a line break (\n or \r).
 	// No name in Swagger 2.0 needs one. Code generators print names into comments and string
 	// literals of the generated source, where a line break ends a // comment and turns the rest of
@@ -263,6 +280,14 @@ func nonUniqueOperationIDMsg(path string, i int) errors.Error {
 
 func circularAncestryDefinitionMsg(path string, args any) errors.Error {
 	return errors.New(errors.CompositeErrorCode, CircularAncestryDefinitionError, path, args)
+}
+
+func diamondAncestryDefinitionMsg(path string, d diamondAncestor) errors.Error {
+	return errors.New(errors.CompositeErrorCode, DiamondAncestryDefinitionError, path, d.Ancestor, d.Paths[0], d.Paths[1])
+}
+
+func tooDeepAncestryDefinitionMsg(path string, maxDepth int) errors.Error {
+	return errors.New(errors.CompositeErrorCode, TooDeepAncestryDefinitionError, path, maxDepth)
 }
 
 func duplicatePropertiesMsg(path string, args any) errors.Error {
@@ -331,6 +356,14 @@ func multipleBodyParamMsg(operation string, args any) errors.Error {
 
 func pathParamNotUniqueMsg(path, param, arg string) errors.Error {
 	return errors.New(errors.CompositeErrorCode, PathParamNotUniqueError, path, param, arg)
+}
+
+func duplicateHeaderNameMsg(owner, first, name string) errors.Error {
+	return errors.New(errors.CompositeErrorCode, DuplicateHeaderNameError, owner, first, name)
+}
+
+func duplicatePathItemParamNameMsg(in, param, path string) errors.Error {
+	return errors.New(errors.CompositeErrorCode, DuplicatePathItemParamNameError, param, in, path)
 }
 
 func duplicateParamNameMsg(path, param, operation string) errors.Error {
@@ -489,6 +522,10 @@ func dubiousAbsoluteRefMsg(ref string) errors.Error {
 
 func dubiousMultipleHostsMsg(count int, hosts string) errors.Error {
 	return errors.New(errors.CompositeErrorCode, DubiousMultipleHostsWarning, count, hosts)
+}
+
+func unknownFormatMsg(format, in, typ string) errors.Error {
+	return errors.New(errors.CompositeErrorCode, UnknownFormatWarning, format, in, typ)
 }
 
 func dubiousNameMsg(kind, name string) errors.Error {

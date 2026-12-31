@@ -357,6 +357,23 @@ func (w *walkState) HoldsKey(name string) bool {
 	return w.keys.Holds(w.keyBase, name)
 }
 
+// renew returns an empty state for the next walk of the same parser. It keeps the room of the stacks and the file of
+// w, which may be nil.
+func (w *walkState) renew() *walkState {
+	if w == nil {
+		return &walkState{keyBase: -1, file: &ast.File{Docs: []*ast.DocumentNode{}}}
+	}
+	clear(w.comments[:cap(w.comments)])
+	clear(w.file.Docs)
+	*w.file = ast.File{Docs: w.file.Docs[:0]}
+	*w = walkState{
+		keyBase: -1, file: w.file,
+		in: w.in[:0], index: w.index[:0], key: w.key[:0], comments: w.comments[:0],
+	}
+
+	return w
+}
+
 // fail records the first error a visitor returned, and reads [ErrStopWalk] as a stop with no error.
 //
 // A stop unwinds the descent at once with a walkStopped panic, which Walk recovers. The alternative, an error
@@ -411,9 +428,10 @@ func (p *Parser) Walk(src []byte, v Visitor) (*ast.File, error) {
 		return nil, ErrParserReused
 	}
 	p.used = true
-	p.walk = &walkState{visitor: v, keys: &p.keys, keyBase: -1, schema: p.schemaInForce}
+	p.walk = p.walked.renew()
+	p.walk.visitor, p.walk.keys, p.walk.schema = v, &p.keys, p.schemaInForce
 	p.walk.documents, _ = v.(DocumentVisitor)
-	defer func() { p.walk = nil }()
+	defer func() { p.walked, p.walk = p.walk, nil }()
 
 	p.begin(src)
 

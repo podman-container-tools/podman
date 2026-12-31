@@ -9,9 +9,11 @@ import (
 	flags "github.com/jessevdk/go-flags"
 
 	"github.com/go-openapi/analysis"
+	"github.com/go-openapi/loads"
 
 	"github.com/go-swagger/go-swagger/cmd/swagger/commands/generate"
 	"github.com/go-swagger/go-swagger/cmd/swagger/internal/yamlflags"
+	"github.com/go-swagger/go-swagger/generator"
 )
 
 // FlattenSpec is a command that flattens a swagger document
@@ -20,10 +22,12 @@ import (
 type FlattenSpec struct {
 	generate.FlattenCmdOptions
 	yamlflags.Flags
+	withDiagnostics
 
-	Compact bool           `description:"applies to JSON formatted specs. When present, doesn't prettify the json" long:"compact"`
-	Output  flags.Filename `description:"the file to write to"                                                     long:"output"  short:"o"`
-	Format  string         `choice:"yaml"                                                                          choice:"json"  default:"json" description:"the format for the spec document" long:"format"`
+	KeepSpecOrder bool           `description:"keep schema properties order identical to spec file"                      long:"keep-spec-order"`
+	Compact       bool           `description:"applies to JSON formatted specs. When present, doesn't prettify the json" long:"compact"`
+	Output        flags.Filename `description:"the file to write to"                                                     long:"output"          short:"o"`
+	Format        string         `choice:"yaml"                                                                          choice:"json"          default:"json" description:"the format for the spec document" long:"format"`
 }
 
 // Usage documents the spec argument in the help message.
@@ -40,7 +44,11 @@ func (c *FlattenSpec) Execute(args []string) error {
 	}
 
 	swaggerDoc := args[0]
-	specDoc, err := c.Spec(swaggerDoc)
+	ldr := c.DocLoader()
+	if c.KeepSpecOrder {
+		ldr = generator.XOrderLoader(c.YAMLOptions()...)
+	}
+	specDoc, err := loads.Spec(swaggerDoc, c.LoaderOptions(ldr)...)
 	if err != nil {
 		return err
 	}
@@ -54,7 +62,12 @@ func (c *FlattenSpec) Execute(args []string) error {
 	})
 	flattenOpts.BasePath = specDoc.SpecFilePath()
 	flattenOpts.Spec = analysis.New(specDoc.Spec())
-	flattenOpts.PathLoaderWithOptions = c.DocLoader()
+	flattenOpts.PathLoaderWithOptions = ldr
+	if flattenOpts.Verbose {
+		if flattenOpts.OnDiagnostic, err = c.diagnosticCallback(); err != nil {
+			return err
+		}
+	}
 	if err := analysis.Flatten(*flattenOpts); err != nil {
 		return err
 	}

@@ -7,6 +7,9 @@
 package {{ .Name }}
 
 import (
+{{- if and .GenOpts .GenOpts.CustomFormats }}
+  "reflect"
+{{- end }}
   "context"
   "fmt"
   "io"
@@ -24,7 +27,7 @@ import (
 
 // New creates a new {{ humanize .Name }} API client.
 func New(transport runtime.ContextualTransport, formats strfmt.Registry) ClientService {
-  return &Client{transport: transport, formats: formats}
+  return &Client{transport: transport, formats: {{ if .GenOpts.CustomFormats }}registerFormats(formats){{ else }}formats{{ end }}}
 }
 
 // New creates a new {{ humanize .Name }} API client with basic auth credentials.
@@ -38,7 +41,7 @@ func New(transport runtime.ContextualTransport, formats strfmt.Registry) ClientS
 func NewClientWithBasicAuth(host, basePath, scheme, user, password string) ClientService {
   transport := httptransport.New(host, basePath, []string{scheme})
   transport.DefaultAuthentication = httptransport.BasicAuth(user, password)
-  return &Client{transport: transport, formats: strfmt.Default}
+  return &Client{transport: transport, formats: {{ if .GenOpts.CustomFormats }}registerFormats(strfmt.Default){{ else }}strfmt.Default{{ end }}}
 }
 
 // New creates a new {{ humanize .Name }} API client with a bearer token for authentication.
@@ -51,9 +54,10 @@ func NewClientWithBasicAuth(host, basePath, scheme, user, password string) Clien
 func NewClientWithBearerToken(host, basePath, scheme, bearerToken string) ClientService {
   transport := httptransport.New(host, basePath, []string{scheme})
   transport.DefaultAuthentication = httptransport.BearerToken(bearerToken)
-  return &Client{transport: transport, formats: strfmt.Default}
+  return &Client{transport: transport, formats: {{ if .GenOpts.CustomFormats }}registerFormats(strfmt.Default){{ else }}strfmt.Default{{ end }}}
 }
 
+{{- template "registerformats" . }}
 {{- $doc := "" }}
 {{- if .Summary }}{{ $doc = printf "Client %s." .Summary }}{{ if .Description }}{{ $doc = printf "%s\n\n%s." $doc .Description }}{{ end }}
 {{- else if .Description }}{{ $doc = printf "Client %s." .Description }}

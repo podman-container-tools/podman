@@ -199,7 +199,8 @@ func asciiDigit(r rune) (byte, bool) {
 	if r >= '0' && r <= '9' {
 		return byte(r), true
 	}
-	if r < 0x0660 {
+	const arabicIndicRangeBound = 0x0660
+	if r < arabicIndicRangeBound {
 		// No non-ASCII decimal digit (Nd) exists below U+0660 (Arabic-Indic), so skip the block scan for the common
 		// Latin/Greek/Cyrillic range.
 		return 0, false

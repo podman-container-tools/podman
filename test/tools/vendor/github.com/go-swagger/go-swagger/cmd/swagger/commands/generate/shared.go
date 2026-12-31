@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	flags "github.com/jessevdk/go-flags"
@@ -16,6 +15,7 @@ import (
 	"github.com/go-openapi/analysis"
 
 	"github.com/go-swagger/go-swagger/cmd/swagger/internal/diag"
+	"github.com/go-swagger/go-swagger/cmd/swagger/internal/linked"
 	"github.com/go-swagger/go-swagger/cmd/swagger/internal/yamlflags"
 	"github.com/go-swagger/go-swagger/generator"
 )
@@ -214,13 +214,15 @@ func (o *outputOptions) apply(opts *generator.GenOpts) {
 //
 // Commands that do not produce go source, such as "generate markdown", do not expose them.
 type goCodegenOptions struct {
-	Template            string         `choice:"stratoscale"                                                          description:"load contributed templates" group:"shared"               long:"template"`
-	CopyrightFile       flags.Filename `description:"copyright file used to add copyright header"                     group:"shared"                           long:"copyright-file"        short:"r"`
-	StrictResponders    bool           `description:"Use strict type for the handler return value"                    long:"strict-responders"`
-	ReturnErrors        bool           `description:"handlers explicitly return an error as the second value"         group:"shared"                           long:"return-errors"         short:"e"`
-	WithCustomFormatter bool           `description:"use faster custom contributed go import processing (deprecated)" group:"shared"                           long:"with-custom-formatter"`
-	InitModule          bool           `description:"write a go.mod in the target when it is in no module"            group:"shared"                           long:"init-module"`
-	ModulePath          string         `description:"module path for --init-module (default: target dir name)"        group:"shared"                           long:"module-path"`
+	Template            string         `choice:"stratoscale"                                                                        description:"load contributed templates" group:"shared"               long:"template"`
+	CopyrightFile       flags.Filename `description:"copyright file used to add copyright header"                                   group:"shared"                           long:"copyright-file"        short:"r"`
+	StrictResponders    bool           `description:"Use strict type for the handler return value"                                  long:"strict-responders"`
+	ReturnErrors        bool           `description:"handlers explicitly return an error as the second value"                       group:"shared"                           long:"return-errors"         short:"e"`
+	WithCustomFormatter bool           `description:"use faster custom contributed go import processing (deprecated)"               group:"shared"                           long:"with-custom-formatter"`
+	InitModule          bool           `description:"write a go.mod in the target when it is in no module"                          group:"shared"                           long:"init-module"`
+	ModulePath          string         `description:"module path for --init-module (default: target dir name)"                      group:"shared"                           long:"module-path"`
+	Tidy                bool           `description:"run go mod tidy in the module of the target after generation (needs go)"       group:"shared"                           long:"tidy"`
+	StopOnNameConflict  bool           `description:"fail on a name that takes a generated method or field, instead of renaming it" group:"shared"                           long:"stop-on-name-conflict"`
 }
 
 func (g goCodegenOptions) apply(opts *generator.GenOpts) {
@@ -230,6 +232,8 @@ func (g goCodegenOptions) apply(opts *generator.GenOpts) {
 	opts.ReturnErrors = g.ReturnErrors
 	opts.InitModule = g.InitModule || g.ModulePath != ""
 	opts.ModulePath = g.ModulePath
+	opts.Tidy = g.Tidy
+	opts.StopOnNameConflict = g.StopOnNameConflict
 
 	if g.WithCustomFormatter {
 		deprecated(opts, "--with-custom-formatter")
@@ -339,8 +343,14 @@ func generateWith(s sharedCommand, args []string, onDiagnostic func(generator.Di
 	}
 
 	// initialize option with the profile for that command
-	opts := s.initOptions(generator.WithViper(cfg), generator.WithDiagnostics(onDiagnostic))
+	opts := s.initOptions(
+		generator.WithViper(cfg),
+		generator.WithDiagnostics(onDiagnostic),
+		generator.WithFormats(linked.Formats()...),
+		generator.WithTemplateFuncs(linked.Funcs()...),
+	)
 	s.apply(opts)
+	warnGoRun(opts)
 
 	if err = specFromArgs(opts, args); err != nil {
 		return err
@@ -373,40 +383,33 @@ func readConfig(filename string) (*viper.Viper, error) {
 	return generator.ReadConfig(abspath)
 }
 
-// importedPackages returns the sorted packages the generated code imports, with extras.
-func importedPackages(extras ...string) []string {
-	const allImports = 11
-	imports := make([]string, 0, allImports+len(extras))
-	imports = append(imports,
-		"github.com/go-openapi/errors",
-		"github.com/go-openapi/loads",
-		"github.com/go-openapi/runtime",
-		"github.com/go-openapi/spec",
-		"github.com/go-openapi/strfmt",
-		"github.com/go-openapi/swag/cmdutils",
-		"github.com/go-openapi/swag/conv",
-		"github.com/go-openapi/swag/jsonutils",
-		"github.com/go-openapi/swag/netutils",
-		"github.com/go-openapi/swag/stringutils",
-		"github.com/go-openapi/swag/typeutils",
-	)
-	for _, pkg := range extras {
-		if pkg != "" {
-			imports = append(imports, pkg)
-		}
+// warnGoRun warns that go generate will run a swagger without the packages of this one.
+func warnGoRun(opts *generator.GenOpts) {
+	if !opts.WithGoRunGoGenerate || len(linked.Packages()) == 0 {
+		return
 	}
-	sort.Strings(imports)
 
-	return imports
+	reportf(opts, generator.SeverityWarning, codeLinkedPackages,
+		"the go:generate line runs %s, which does not have the formats and functions that swagger build added to this swagger",
+		opts.GoGenerateCommand())
 }
 
-// noticeImports lists the packages the generated code imports, which the go.mod of the target needs.
-func noticeImports(opts *generator.GenOpts, extras ...string) {
-	if opts.DumpData {
+// noticeImports lists the packages the generated code imports from other modules, which the go.mod of the target
+// needs. See [generator.GenOpts.ImportedPackages].
+//
+// With --tidy, go mod tidy has added them already, and noticeImports reports nothing. Nor does it when the code imports
+// no other module.
+func noticeImports(opts *generator.GenOpts) {
+	if opts.DumpData || opts.Tidy {
+		return
+	}
+
+	imports := opts.ImportedPackages()
+	if len(imports) == 0 {
 		return
 	}
 
 	reportf(opts, generator.SeverityInfo, codeImports,
 		"the generated code needs these packages in your go.mod, which you can get with go mod tidy: %s",
-		strings.Join(importedPackages(extras...), ", "))
+		strings.Join(imports, ", "))
 }

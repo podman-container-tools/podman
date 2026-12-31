@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"golang.org/x/sync/errgroup"
@@ -76,6 +77,7 @@ func GenerateServerOperation(operationNames []string, opts *GenOpts) error {
 	if err != nil {
 		return err
 	}
+	analyzed = prepareHierarchies(specDoc, analyzed, opts)
 
 	ops := gatherOperations(opts, analyzed, operationNames)
 	if len(ops) == 0 {
@@ -127,6 +129,10 @@ func GenerateServerOperation(operationNames []string, opts *GenOpts) error {
 		return nil
 	}
 
+	if err := checkOperationPackages(opts, built); err != nil {
+		return err
+	}
+
 	limit := max(opts.Parallel, 1)
 
 	var genGroup errgroup.Group
@@ -138,7 +144,23 @@ func GenerateServerOperation(operationNames []string, opts *GenOpts) error {
 		})
 	}
 
-	return opts.summarize(genGroup.Wait())
+	return opts.finish(genGroup.Wait())
+}
+
+// checkOperationPackages runs [checkOperationNames] on built, one package at a time, in the order of package names.
+func checkOperationPackages(opts *GenOpts, built []GenOperation) error {
+	byPackage := make(map[string][]GenOperation)
+	for _, op := range built {
+		byPackage[op.Package] = append(byPackage[op.Package], op)
+	}
+
+	for _, pkg := range slices.Sorted(maps.Keys(byPackage)) {
+		if err := checkOperationNames(opts.StopOnNameConflict, opts.diagnostics, opts.LanguageOpts.Mangler, pkg, byPackage[pkg]); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 type operationGenerator struct {
@@ -190,8 +212,7 @@ func (o *operationGenerator) Build() (GenOperation, error) {
 	}
 
 	if err = pkgnames.EnsureDedupedImports(defaultImports, imports); err != nil {
-		// check the imports map against internal mistakes, e.g. 2 aliases pointing to the same package, same alias
-		// pointing to different package. Errors detected here are necessarily go-swagger bugs.
+		// no import comes from the spec yet: an error here is a go-swagger bug
 		return GenOperation{}, err
 	}
 
@@ -259,6 +280,10 @@ type codeGenOpBuilder struct {
 	SecurityDefinitions map[string]spec.SecurityScheme
 	ExtraSchemas        map[string]GenSchema
 	GenOpts             *GenOpts
+
+	// numbered holds the parameters and the headers of the current response whose Go name got a number, by member: see
+	// [memberNames.numbered]
+	numbered map[string]bool
 }
 
 func (b *codeGenOpBuilder) MakeOperation() (GenOperation, error) {
@@ -331,7 +356,7 @@ func (b *codeGenOpBuilder) MakeOperation() (GenOperation, error) {
 
 	var importTarget string
 	if !b.GenOpts.skipImports {
-		importTarget, err = b.GenOpts.LanguageOpts.BaseImport(b.GenOpts.Target)
+		importTarget, err = b.GenOpts.targetImport()
 		if err != nil {
 			return GenOperation{}, errTarget(b.GenOpts.Target, err)
 		}
@@ -386,7 +411,7 @@ func (b *codeGenOpBuilder) MakeOperation() (GenOperation, error) {
 		DefaultResponse:      splitResponses.defaultResponse,
 		SuccessResponse:      splitResponses.successResponse,
 		SuccessResponses:     splitResponses.successResponses,
-		ExtraSchemas:         gatherExtraSchemas(b.GenOpts.diagnostics, b.ExtraSchemas),
+		ExtraSchemas:         gatherExtraSchemas(b.GenOpts, b.ExtraSchemas),
 		Schemes:              schemeOrDefault(schemes, b.DefaultScheme),
 		SchemeOverrides:      originalSchemes,      // raw operation schemes, for doc
 		ProducesMediaTypes:   produces,             // resolved produces, for codegen
@@ -397,7 +422,8 @@ func (b *codeGenOpBuilder) MakeOperation() (GenOperation, error) {
 		ExtraSchemeOverrides: originalExtraSchemes, // raw operation extra schemes, for doc
 		TimeoutName:          timeoutName,          // deconflicted names for internal fields (and methods)
 		ContextName:          ctxName,
-		Extensions:           operation.Extensions,
+		Extensions:           maps.Clone(operation.Extensions),
+		PathExtensions:       pathExtensions(b.Doc, b.Path),
 		StrictResponders:     b.GenOpts.StrictResponders,
 		PrincipalIsNullable:  pkgnames.PrincipalIsNullable(b.GenOpts.Principal, b.GenOpts.PrincipalCustomIface),
 		ExternalDocs:         trimExternalDoc(operation.ExternalDocs),
@@ -427,7 +453,7 @@ func (b *codeGenOpBuilder) MakeResponse(receiver, name string, isSuccess bool, r
 		Code:             code,
 		Method:           b.Method,
 		Path:             b.Path,
-		Extensions:       resp.Extensions,
+		Extensions:       maps.Clone(resp.Extensions),
 		StrictResponders: b.GenOpts.StrictResponders,
 		OperationName:    b.Name,
 		Examples:         examples,
@@ -437,10 +463,18 @@ func (b *codeGenOpBuilder) MakeResponse(receiver, name string, isSuccess bool, r
 	mangle := b.GenOpts.LanguageOpts.Mangler.GoName
 
 	// prepare response headers
+	goNames, err := b.resolveHeaderNames(resp, code)
+	if err != nil {
+		return GenResponse{}, err
+	}
 	for hName, header := range resp.Headers {
-		hdr, err := b.MakeHeader(receiver, hName, header)
+		hdr, err := b.MakeHeader(receiver, hName, goNames[hName], header)
 		if err != nil {
 			return GenResponse{}, err
+		}
+		if mangler := b.GenOpts.LanguageOpts.Mangler; mangler != nil {
+			planHeaderEnums(mangler, b.GenOpts.diagnostics, b.GenOpts.WantsEnumTypes, name,
+				pointerTo("paths", b.Path, strings.ToLower(b.Method), "responses", responseCode(code), "headers", hName), &hdr)
 		}
 		res.Headers = append(res.Headers, hdr)
 	}
@@ -470,10 +504,29 @@ func (b *codeGenOpBuilder) MakeResponse(receiver, name string, isSuccess bool, r
 	return res, nil
 }
 
-func (b *codeGenOpBuilder) MakeHeader(receiver, name string, hdr spec.Header) (GenHeader, error) {
-	tpe := simpleResolvedType(b.GenOpts.diagnostics, hdr.Type, hdr.Format, hdr.Items, &hdr.CommonValidations)
+// responseCode returns the key of a response in the responses of an operation: its status code, or "default" when code
+// is -1.
+func responseCode(code int) string {
+	if code < 0 {
+		return "default"
+	}
 
-	id := goident.ExtensionName(hdr.Extensions, name, b.GenOpts.LanguageOpts.Mangler)
+	return strconv.Itoa(code)
+}
+
+// MakeHeader builds the header name of a response. goName is its Go name, or empty to derive it from name.
+func (b *codeGenOpBuilder) MakeHeader(receiver, name, goName string, hdr spec.Header) (GenHeader, error) {
+	tpe := b.simpleResolvedType(hdr.Type, hdr.Format, hdr.Items, &hdr.CommonValidations)
+	if nullable := nullableExtension(hdr.Extensions); nullable != nil && !tpe.IsArray {
+		// x-nullable renders a header as a pointer, to tell an empty header from a missing one.
+		// An array is never a pointer: a nil slice is a missing header.
+		tpe.IsNullable = *nullable
+	}
+
+	id := goName
+	if id == "" {
+		id = goident.ExtensionName(hdr.Extensions, name, b.GenOpts.LanguageOpts.Mangler)
+	}
 	res := GenHeader{
 		sharedValidations: sharedValidations{
 			Required:          true,
@@ -490,6 +543,7 @@ func (b *codeGenOpBuilder) MakeHeader(receiver, name string, hdr spec.Header) (G
 		Description:      trimBOM(hdr.Description),
 		Default:          hdr.Default,
 		HasDefault:       hdr.Default != nil,
+		Extensions:       maps.Clone(hdr.Extensions),
 		Converter:        stringConverters[tpe.GoType],
 		Formatter:        stringFormatters[tpe.GoType],
 		ZeroValue:        tpe.Zero(),
@@ -500,7 +554,8 @@ func (b *codeGenOpBuilder) MakeHeader(receiver, name string, hdr spec.Header) (G
 
 	hasChildValidations := false
 	if hdr.Items != nil {
-		pi, err := b.MakeHeaderItem(receiver, name+" "+res.IndexVar, res.IndexVar+"i", "fmt.Sprintf(\"%s.%v\", \"header\", "+res.IndexVar+")", itemVarName(b.GenOpts.LanguageOpts.Mangler, res.Name), hdr.Items, nil)
+		itemsName, varName := b.itemNames(responseHeaderKey(name), name, id, hdr.Extensions)
+		pi, err := b.MakeHeaderItem(receiver, itemsName+" "+res.IndexVar, res.IndexVar+"i", "fmt.Sprintf(\"%s.%v\", \"header\", "+res.IndexVar+")", varName, hdr.Items, nil)
 		if err != nil {
 			return GenHeader{}, err
 		}
@@ -525,12 +580,12 @@ func itemVarName(mangler naming.Mangler, name string) string {
 
 func (b *codeGenOpBuilder) MakeHeaderItem(receiver, paramName, indexVar, path, valueExpression string, items, _ *spec.Items) (GenItems, error) {
 	var res GenItems
-	res.resolvedType = simpleResolvedType(b.GenOpts.diagnostics, items.Type, items.Format, items.Items, &items.CommonValidations)
+	res.resolvedType = b.simpleResolvedType(items.Type, items.Format, items.Items, &items.CommonValidations)
 	res.sharedValidations = sharedValidations{
 		Required:          false,
 		SchemaValidations: items.Validations(),
 	}
-	b.bindValidationConstants(&res.sharedValidations, b.parameterItemConstPrefix(paramName), res.GoType)
+	b.bindValidationConstants(&res.sharedValidations, b.parameterItemConstPrefix(paramName), res.GoType, res.resolvedType)
 	res.Name = paramName
 	res.Path = path
 	res.Location = "header"
@@ -541,6 +596,7 @@ func (b *codeGenOpBuilder) MakeHeaderItem(receiver, paramName, indexVar, path, v
 	res.IndexVar = indexVar
 	res.HasValidations, res.HasSliceValidations = b.HasValidations(items.CommonValidations, res.resolvedType)
 	res.IsEnumCI = b.GenOpts.AllowEnumCI || hasEnumCI(items.Extensions)
+	res.Extensions = maps.Clone(items.Extensions)
 
 	if items.Items == nil {
 		return res, nil
@@ -572,13 +628,13 @@ func (b *codeGenOpBuilder) HasValidations(sh spec.CommonValidations, rt resolved
 
 func (b *codeGenOpBuilder) MakeParameterItem(receiver, paramName, indexVar, path, valueExpression, location string, resolver *typeResolver, items, _ *spec.Items) (GenItems, error) {
 	var res GenItems
-	res.resolvedType = simpleResolvedType(b.GenOpts.diagnostics, items.Type, items.Format, items.Items, &items.CommonValidations)
+	res.resolvedType = b.simpleResolvedType(items.Type, items.Format, items.Items, &items.CommonValidations)
 
 	res.sharedValidations = sharedValidations{
 		Required:          false,
 		SchemaValidations: items.Validations(),
 	}
-	b.bindValidationConstants(&res.sharedValidations, b.parameterItemConstPrefix(paramName), res.GoType)
+	b.bindValidationConstants(&res.sharedValidations, b.parameterItemConstPrefix(paramName), res.GoType, res.resolvedType)
 	res.Name = paramName
 	res.Path = path
 	res.Location = location
@@ -590,6 +646,7 @@ func (b *codeGenOpBuilder) MakeParameterItem(receiver, paramName, indexVar, path
 
 	res.HasValidations, res.HasSliceValidations = b.HasValidations(items.CommonValidations, res.resolvedType)
 	res.IsEnumCI = b.GenOpts.AllowEnumCI || hasEnumCI(items.Extensions)
+	res.Extensions = maps.Clone(items.Extensions)
 	res.NeedsIndex = res.HasValidations || res.Converter != "" || (res.IsCustomFormatter && !res.SkipParse)
 
 	if items.Items == nil {
@@ -650,7 +707,7 @@ func (b *codeGenOpBuilder) MakeParameter(receiver string, resolver *typeResolver
 		Child:            child,
 		Location:         param.In,
 		AllowEmptyValue:  (param.In == "query" || param.In == "formData") && param.AllowEmptyValue,
-		Extensions:       param.Extensions,
+		Extensions:       maps.Clone(param.Extensions),
 	}
 
 	// res.CustomTag, err = b.inferCustomTag(param)
@@ -673,19 +730,20 @@ func (b *codeGenOpBuilder) MakeParameter(receiver string, resolver *typeResolver
 		}
 	} else {
 		// Process parameters declared in other inputs: path, query, header (SimpleSchema)
-		res.resolvedType = simpleResolvedType(b.GenOpts.diagnostics, param.Type, param.Format, param.Items, &param.CommonValidations)
+		res.resolvedType = b.simpleResolvedType(param.Type, param.Format, param.Items, &param.CommonValidations)
 		res.sharedValidations = sharedValidations{
 			Required:          param.Required,
 			SchemaValidations: param.Validations(),
 		}
-		b.bindValidationConstants(&res.sharedValidations, b.validationConstPrefix(b.Name, res.GoName), res.GoType)
+		b.bindValidationConstants(&res.sharedValidations, b.validationConstPrefix(b.Name, res.GoName), res.GoType, res.resolvedType)
 
 		res.ZeroValue = res.Zero()
 
 		hasChildValidations := false
 		if param.Items != nil {
 			// Follow Items definition for array parameters
-			pi, err := b.MakeParameterItem(receiver, param.Name+" "+res.IndexVar, res.IndexVar+"i", "fmt.Sprintf(\"%s.%v\", "+res.Path+", "+res.IndexVar+")", itemVarName(b.GenOpts.LanguageOpts.Mangler, res.Name), param.In, resolver, param.Items, nil)
+			itemsName, varName := b.itemNames(parameterKey(param.In, param.Name), param.Name, id, param.Extensions)
+			pi, err := b.MakeParameterItem(receiver, itemsName+" "+res.IndexVar, res.IndexVar+"i", "fmt.Sprintf(\"%s.%v\", "+res.Path+", "+res.IndexVar+")", varName, param.In, resolver, param.Items, nil)
 			if err != nil {
 				return GenParameter{}, err
 			}
@@ -705,6 +763,13 @@ func (b *codeGenOpBuilder) MakeParameter(receiver string, resolver *typeResolver
 	res.Converter = stringConverters[res.GoType]
 	res.Formatter = stringFormatters[res.GoType]
 	b.setBodyParamValidation(&res)
+	b.bindBodyValidationConstants(&res)
+
+	// after the converters, which an enum type does not have: planning may give the parameter one
+	if param.In != "body" && b.GenOpts.LanguageOpts != nil && b.GenOpts.LanguageOpts.Mangler != nil {
+		planParameterEnums(b.GenOpts.LanguageOpts.Mangler, b.GenOpts.diagnostics, b.GenOpts.WantsEnumTypes, b.Name,
+			pointerTo("paths", b.Path, strings.ToLower(b.Method)), &res)
+	}
 
 	return res, nil
 }
@@ -738,11 +803,14 @@ func (b *codeGenOpBuilder) MakeBodyParameter(res *GenParameter, resolver *typeRe
 	schema.HasValidations = schema.HasValidations || items.HasValidations
 	res.resolvedType = schema.resolvedType
 
-	// simple and schema views share the same validations.
-	// Body checks are rendered with the schema, which owns the constants.
+	// simple and schema views share the same validations
 	res.sharedValidations = schema.sharedValidations
-	res.stripValidationConstants()
 	res.ZeroValue = schema.Zero()
+
+	if hasUntypedEnum(res.Schema) && res.Schema.UntypedEnumValidator == "" && b.GenOpts.LanguageOpts != nil {
+		planBodyEnum(b.GenOpts.LanguageOpts.Mangler, b.GenOpts.diagnostics, b.Name,
+			pointerTo("paths", b.Path, strings.ToLower(b.Method)), res)
+	}
 
 	return nil
 }
@@ -770,16 +838,15 @@ func (b *codeGenOpBuilder) MakeBodyParameterItemsAndMaps(res *GenParameter, it *
 		next.IndexVar = res.Schema.IndexVar + "i"
 		next.KeyVar = res.Schema.KeyVar + "k"
 		next.ValueExpression = itemVarName(mangler, res.Name)
-		next.Location = "body"
 
 		for it != nil {
+			next.Location = body
 			next.resolvedType = it.resolvedType
 			next.sharedValidations = it.sharedValidations
 			next.Formatter = stringFormatters[it.SwaggerFormat]
 			next.Converter = stringConverters[res.GoType]
 			next.Parent = prev
-			_, next.IsCustomFormatter = customFormatters[it.GoType]
-			next.IsCustomFormatter = next.IsCustomFormatter && !it.IsStream
+			next.IsCustomFormatter = it.IsFormatType() && !it.IsStream
 
 			// special instruction to avoid using CollectionFormat for body params
 			next.SkipParse = true
@@ -799,7 +866,7 @@ func (b *codeGenOpBuilder) MakeBodyParameterItemsAndMaps(res *GenParameter, it *
 
 			// found a complex or aliased thing
 			// hide details from the aliased type and stop recursing
-			if next.IsAliased || next.IsComplexObject {
+			if next.IsAliased || next.IsComplexObject || isPrimitiveModel(&next.resolvedType) {
 				next.IsArray = false
 				next.IsMap = false
 				next.IsCustomFormatter = false
@@ -843,7 +910,7 @@ func (b *codeGenOpBuilder) MakeBodyParameterItemsAndMaps(res *GenParameter, it *
 		var fixNullable func(child *GenItems) string
 		fixNullable = func(child *GenItems) string {
 			if !child.IsArray && !child.IsMap {
-				if child.IsComplexObject {
+				if child.IsComplexObject && !isPrimitiveModel(&child.resolvedType) { // a nullable primitive model is a pointer
 					return child.GoType
 				}
 				return ""
@@ -860,6 +927,32 @@ func (b *codeGenOpBuilder) MakeBodyParameterItemsAndMaps(res *GenParameter, it *
 	}
 
 	return items
+}
+
+// itemNames returns the names for the items of an array parameter or header: the name their enum constants derive from,
+// and their variable name.
+//
+// Both derive from name, its name in the spec. A member that was renamed uses its Go name for the variable, which is
+// local. It uses it for the constants, which are exported, only when it got a number: another member has the same names.
+func (b *codeGenOpBuilder) itemNames(member, name, goName string, ext spec.Extensions) (itemsName, varName string) {
+	mangler := b.GenOpts.LanguageOpts.Mangler
+	itemsName, varName = name, itemVarName(mangler, name)
+	if goName != goident.ExtensionName(ext, name, mangler) {
+		varName = itemVarName(mangler, goName)
+	}
+	if b.numbered[member] {
+		itemsName = goName
+	}
+
+	return itemsName, varName
+}
+
+// simpleResolvedType resolves the type of a header, of a parameter outside the body, or of their items.
+func (b *codeGenOpBuilder) simpleResolvedType(tn, format string, items *spec.Items, v *spec.CommonValidations) resolvedType {
+	resolved := simpleResolvedType(b.GenOpts.diagnostics, goFormats{registry: b.GenOpts.formatRegistry()}, tn, format, items, v)
+	importFormat(b.Imports, resolved.goFormat)
+
+	return resolved
 }
 
 // applyGeneratorSettings inherits the generator settings into the operation builder.
@@ -949,6 +1042,10 @@ func (b *codeGenOpBuilder) paramMappings(params map[string]spec.Parameter) (map[
 		seenIDs[strings.ToLower(idMapping[p.In][p.Name])] = struct{ id, in string }{id: id, in: p.In}
 	}
 
+	if err := b.resolveParameterNames(params, idMapping); err != nil {
+		return nil, "", "", err
+	}
+
 	// pick a deconflicted private name for timeout for this operation
 	timeoutName := rename(timeoutVarNamePreferences)(seenIDs, timeoutVarNamePreferences[0], 0)
 	ctxName := rename(contextVarNamePreferences)(seenIDs, contextVarNamePreferences[0], 0)
@@ -997,23 +1094,22 @@ func (b *codeGenOpBuilder) setBodyParamValidation(p *GenParameter) {
 	s := p.Schema
 	if s != nil {
 		doNot := s.IsInterface || s.IsStream || s.IsBase64 || s.IsBinary
-		// composition of primitive fields must be properly identified: hack this through
-		_, isPrimitive := primitives[s.GoType]
-		_, isFormatter := customFormatters[s.GoType]
-		isComposedPrimitive := s.IsPrimitive && !isPrimitive && !isFormatter
+		isModel := func(t *GenSchema) bool {
+			return t.IsComplexObject || t.IsAliased || isPrimitiveModel(&t.resolvedType)
+		}
 
-		hasSimpleBodyParams = !s.IsComplexObject && !s.IsAliased && !isComposedPrimitive && !doNot
-		hasModelBodyParams = (s.IsComplexObject || s.IsAliased || isComposedPrimitive) && !doNot
+		hasSimpleBodyParams = !isModel(s) && !doNot
+		hasModelBodyParams = isModel(s) && !doNot
 
 		if s.IsArray && s.Items != nil {
 			it := s.Items
 			doNot = it.IsInterface || it.IsStream || it.IsBase64 || it.IsBinary
-			hasSimpleBodyItems = !it.IsComplexObject && !it.IsAliased && !doNot
-			hasModelBodyItems = (it.IsComplexObject || it.IsAliased) && !doNot
+			hasSimpleBodyItems = !isModel(it) && !doNot
+			hasModelBodyItems = isModel(it) && !doNot
 		}
 		if s.IsMap && s.AdditionalProperties != nil {
 			it := s.AdditionalProperties
-			hasSimpleBodyMap = !it.IsComplexObject && !it.IsAliased && !doNot
+			hasSimpleBodyMap = !isModel(it) && !doNot
 			hasModelBodyMap = !hasSimpleBodyMap && !doNot
 		}
 	}
@@ -1026,9 +1122,22 @@ func (b *codeGenOpBuilder) setBodyParamValidation(p *GenParameter) {
 	p.HasSimpleBodyMap = hasSimpleBodyMap
 }
 
+// isPrimitiveModel returns true for a $ref to a primitive definition, such as models.N with type N int64: its
+// Validate method checks the value.
+func isPrimitiveModel(t *resolvedType) bool {
+	_, isPrimitive := primitives[t.GoType]
+
+	return t.IsPrimitive && !isPrimitive && !t.IsFormatType()
+}
+
 // makeSecuritySchemes produces a sorted list of security schemes for this operation.
 func (b *codeGenOpBuilder) makeSecuritySchemes(receiver string) (GenSecuritySchemes, error) {
-	return gatherSecuritySchemes(b.SecurityDefinitions, b.Name, b.Principal, receiver, pkgnames.PrincipalIsNullable(b.GenOpts.Principal, b.GenOpts.PrincipalCustomIface))
+	goNames, err := securitySchemeNames(b.GenOpts, b.Analyzed, b.Doc.Spec().SecurityDefinitions)
+	if err != nil {
+		return nil, err
+	}
+
+	return gatherSecuritySchemes(b.SecurityDefinitions, goNames, b.Name, b.Principal, receiver, pkgnames.PrincipalIsNullable(b.GenOpts.Principal, b.GenOpts.PrincipalCustomIface))
 }
 
 // makeSecurityRequirements produces a sorted list of security requirements for this operation.
@@ -1129,6 +1238,7 @@ func (b *codeGenOpBuilder) liftExtraSchemas(resolver, rslv *typeResolver, bs *sp
 		vv := v
 		if !v.IsStream {
 			b.ExtraSchemas[vv.Name] = vv
+			maps.Copy(b.Imports, findImports(&vv))
 		}
 	}
 
@@ -1181,10 +1291,12 @@ func (b *codeGenOpBuilder) buildOperationSchema(schemaPath, containerName, schem
 		Named:                      false,
 		IncludeModel:               true,
 		IncludeValidator:           b.GenOpts.IncludeValidator,
-		ValidationConstants:        b.GenOpts.ValidationConstants,
+		WantsEnumTypes:             b.GenOpts.WantsEnumTypes,
+		typeName:                   schemaName,
 		StrictAdditionalProperties: b.GenOpts.StrictAdditionalProperties,
 		ExtraSchemas:               make(map[string]GenSchema),
 		StructTags:                 b.GenOpts.StructTags,
+		stopOnNameConflict:         b.GenOpts.StopOnNameConflict,
 		mangler:                    b.GenOpts.LanguageOpts.Mangler,
 		pascalize:                  pascalize,
 		jsonify:                    jsonify,
@@ -1219,7 +1331,7 @@ func (b *codeGenOpBuilder) buildOperationSchema(schemaPath, containerName, schem
 	}
 
 	// new schemas will be in api pkg
-	schemaPkg := b.GenOpts.LanguageOpts.ManglePackageName(b.APIPackage, "")
+	schemaPkg := b.APIPackageAlias
 	schema.Pkg = schemaPkg
 
 	if !schema.IsAnonymous {
@@ -1258,12 +1370,15 @@ func (b *codeGenOpBuilder) buildOperationSchema(schemaPath, containerName, schem
 		return schema, nil
 
 	case isInterface:
+		enum := schema.Enum
 		schema = GenSchema{}
 		schema.IsAnonymous = false
 		schema.IsComplexObject = false
 		schema.IsInterface = true
-		schema.HasValidations = false
 		schema.GoType = iface
+		// an enum is the only validation that applies to a value without a type
+		schema.Enum = enum
+		schema.HasValidations = len(enum) > 0
 
 		return schema, nil
 
@@ -1330,9 +1445,23 @@ func (b *codeGenOpBuilder) analyzeTags() (string, []string, bool) {
 	}
 
 	b.APIPackage = b.GenOpts.LanguageOpts.ManglePackageName(tag, b.APIPackage) // actual package name
-	b.APIPackageAlias = pkgnames.DeconflictTag(intersected, b.APIPackage)      // deconflicted import alias
+	b.APIPackageAlias = b.deconflictTagAlias(intersected)                      // deconflicted import alias
 
 	return tag, intersected, len(filter) == 0 || len(filter) > 0 && len(intersected) > 0
+}
+
+func (b *codeGenOpBuilder) deconflictTagAlias(tags []string) string {
+	if b.GenOpts == nil || !b.GenOpts.IsClient {
+		return pkgnames.DeconflictTag(tags, b.APIPackage)
+	}
+
+	lang := b.GenOpts.LanguageOpts
+
+	return pkgnames.DeconflictClientTag(tags, b.APIPackage, b.GenOpts.IncludeCLI,
+		lang.ManglePackageName(b.GenOpts.ModelPackage, defaultModelsTarget),
+		lang.ManglePackageName(b.GenOpts.ClientPackage, defaultClientTarget),
+		lang.ManglePackageName(b.GenOpts.CliPackage, defaultCliTarget),
+	)
 }
 
 var versionedPkgRex = regexp.MustCompile(`(?i)^(v)([0-9]+)$`)
@@ -1631,14 +1760,45 @@ func (b *codeGenOpBuilder) parameterItemConstPrefix(paramName string) string {
 	return b.validationConstPrefix(parts...)
 }
 
-func (b *codeGenOpBuilder) bindValidationConstants(validations *sharedValidations, prefix, goType string) {
+func (b *codeGenOpBuilder) bindValidationConstants(validations *sharedValidations, prefix, goType string, resolved resolvedType) {
 	if b.GenOpts == nil || !b.GenOpts.ValidationConstants {
 		return
 	}
 	mangler := b.GenOpts.LanguageOpts.Mangler
 	validations.applyValidationConstants(func(kind string) string {
 		return unexportedConstant(mangler, prefix, kind)
-	}, goType)
+	}, goType, resolved)
+}
+
+// bindBodyValidationConstants names the constants of a body parameter like the ones of any other parameter.
+//
+// The bounds of a model get none: its Validate method checks them.
+func (b *codeGenOpBuilder) bindBodyValidationConstants(p *GenParameter) {
+	if !p.IsBodyParam() {
+		return
+	}
+
+	bind := func(validations *sharedValidations, resolved resolvedType, parts []string) {
+		if !p.HasSimpleBodyParams || resolved.IsAliased || resolved.IsComplexObject {
+			return // checked by the Validate method of a model
+		}
+
+		b.bindValidationConstants(validations, b.validationConstPrefix(parts...), resolved.GoType, resolved)
+	}
+
+	parts := []string{b.Name, p.GoName}
+	bind(&p.sharedValidations, p.resolvedType, parts)
+
+	isMap := p.IsMap
+	for child := p.Child; child != nil; child = child.Child {
+		if isMap {
+			parts = append(parts, "value")
+		} else {
+			parts = append(parts, "item")
+		}
+		bind(&child.sharedValidations, child.resolvedType, parts)
+		isMap = child.IsMap
+	}
 }
 
 // isBinaryStream reports whether sch is a "type": "string", "format": "binary" schema, inline or through local $ref's,
@@ -1669,4 +1829,13 @@ func isBinaryStream(root *spec.Swagger, sch *spec.Schema) bool {
 	}
 
 	return false
+}
+
+// pathExtensions returns a copy of the vendor extensions of the path item at path.
+func pathExtensions(doc *loads.Document, path string) map[string]any {
+	if doc == nil || doc.Spec().Paths == nil {
+		return nil
+	}
+
+	return maps.Clone(doc.Spec().Paths.Paths[path].Extensions)
 }

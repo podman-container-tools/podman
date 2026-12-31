@@ -1,5 +1,8 @@
 {{ define "bodyvalidator" }}
   {{- if .HasModelBodyParams }}
+    {{- if .Schema.SkipExternalValidation }}
+  // no validation for this external type
+    {{- else }}
   // validate body object{{/* delegate validation to model object */}}
   if err := body.Validate(route.Formats); err != nil {
     res = append(res, err)
@@ -9,13 +12,14 @@
   if err := body.ContextValidate(ctx, route.Formats); err != nil {
     res = append(res, err)
   }
+    {{- end }}
 
   if len(res) == 0 {
     {{ .ReceiverName }}.{{ .ID }} = {{ if and (not .Schema.IsBaseType) .IsNullable }}&{{ end }}body
   }
   {{- else if and .HasSimpleBodyParams .HasModelBodyItems }}
 
-    {{- if or .Schema.HasSliceValidations .Schema.Items.HasValidations }}
+    {{- if or .Schema.HasSliceValidations (and .Schema.Items.HasValidations (not .Schema.Items.SkipExternalValidation)) }}
 
   // validate array of body objects
     {{- end }}
@@ -25,7 +29,7 @@
       {{ template "sliceparamvalidator" . }}
     {{- end }}
 
-    {{- if and .Schema.Items.HasValidations (not (or .Schema.Items.IsInterface .Schema.Items.IsStream)) }}
+    {{- if and .Schema.Items.HasValidations (not (or .Schema.Items.IsInterface .Schema.Items.IsStream .Schema.Items.SkipExternalValidation)) }}
   for {{ .IndexVar }} := range body {
       {{- if .Schema.Items.IsNullable }}
     if body[{{ .IndexVar }}] == nil {
@@ -55,8 +59,12 @@
     {{- end }}
 
   {{- else if and .HasSimpleBodyParams .HasModelBodyMap }}
+    {{- if or .MinProperties .MaxProperties }}
+      {{ .ReceiverName }}.{{ .ID }} = {{ if and (not .Schema.IsBaseType) .IsNullable }}&{{ end }}body
+      {{- template "minmaxpropertiesparamvalidator" (dict "Param" . "Map" "body") }}
+    {{- end }}
 
-    {{- if and .Schema.HasValidations (not (or .Schema.AdditionalProperties.IsInterface .Schema.AdditionalProperties.IsStream)) }}
+    {{- if and .Schema.HasValidations (not (or .Schema.AdditionalProperties.IsInterface .Schema.AdditionalProperties.IsStream .Schema.AdditionalProperties.SkipExternalValidation)) }}
   // validate map of body objects
   for {{ .KeyVar }} := range body {
       {{- if .Schema.AdditionalProperties.Required }}
@@ -113,14 +121,56 @@
   {{ .ReceiverName }}.{{ .ID }} = {{ if and (not .Schema.IsBaseType) .IsNullable }}&{{ end }}body
     {{- end}}
   {{- else }}
-    {{- if .IsInterface }}
+    {{- if and .IsInterface .Schema.UntypedEnumValidator }}
+  // validate the enum of the body, which has no type
+  {{ .ReceiverName }}.{{ .ID }} = {{ if and (not .Schema.IsBaseType) .IsNullable }}&{{ end }}body
+  if err := {{ .Schema.UntypedEnumValidator }}({{ printf "%q" .Name }}, {{ printf "%q" .Location }}, body); err != nil {
+    res = append(res, err)
+  }
+    {{- else if and .IsInterface .UntypedBodyEnum }}
+  // validate the enum of the body, which has no type
+  {{ .ReceiverName }}.{{ .ID }} = {{ if and (not .Schema.IsBaseType) .IsNullable }}&{{ end }}body
+  if err := {{ .ReceiverName }}.{{ .UntypedBodyEnum.ValidateFunc }}({{ printf "%q" .Name }}, {{ printf "%q" .Location }}, body); err != nil {
+    res = append(res, err)
+  }
+    {{- else if .IsInterface }}
   // no validation on generic interface
   {{ .ReceiverName }}.{{ .ID }} = {{ if and (not .Schema.IsBaseType) .IsNullable }}&{{ end }}body
     {{- end }}
   {{- end }}
 {{- end }}
 
+{{ define "sliceparamenumvalidator" }}{{/* .Param is an array parameter or array items with an enum, .Slice the Go expression of the array, of type .Param.GoType */}}
+  {{- $slice := .Slice }}
+  {{- with .Param }}
+
+// {{ .ItemsDepth }}Enum: {{ escapeDoubleQuoted (printf "%v" .Enum) }}
+{
+    {{- if .ComparesJSONEnum }}
+  // the array holds interface values: compare the decoded JSON
+  var (
+    value any
+    values []any
+  )
+  if err := jsonutils.FromDynamicJSON({{ $slice }}, &value); err != nil {
+    return err
+  }
+    {{- else }}
+  var values []{{ .GoType }}
+    {{- end }}
+  if err := json.Unmarshal([]byte({{ printf "%q" (json .Enum) }}), &values); err != nil {
+    return err
+  }
+  if err := validate.EnumCase({{ .Path }}, {{ printf "%q" .Location }}, {{ if .ComparesJSONEnum }}value{{ else }}{{ $slice }}{{ end }}, values, true); err != nil {
+    return err
+  }
+}
+  {{- end }}
+{{- end }}
+
 {{ define "sliceparamvalidator"}}
+  {{- $nested := and .Child (not (hasPrefix .ValueExpression "o.")) }}
+  {{- $raw := and $nested (not .SkipParse) }}{{/* the strings split from the parameter */}}
   {{- if or .MinItems .MaxItems }}
 
     {{ camelize .Name }}Size := int64(len({{ if and (not .IsArray) (not .HasDiscriminator) (not .IsInterface) (not .IsStream) .IsNullable }}*{{ end }}{{ if and .Child (not (hasPrefix .ValueExpression "o.")) }}{{ .Child.ValueExpression }}C{{ else }}{{ .ValueExpression }}{{ end }}))
@@ -142,27 +192,32 @@ if err := validate.MaxItems({{ .Path }}, {{ printf "%q" .Location }}, {{ cameliz
   {{- if .UniqueItems }}
 
 // {{ .ItemsDepth }}uniqueItems: true
-if err := validate.UniqueItems({{ .Path }}, {{ printf "%q" .Location }}, {{ if and (not .IsArray) (not .HasDiscriminator) (not .IsInterface) (not .IsStream) .IsNullable }}*{{ end }}{{ if and .Child (not ( hasPrefix .ValueExpression "o." )) }}{{ .Child.ValueExpression }}C{{ else }}{{ .ValueExpression }}{{ end }}); err != nil {
+    {{- $unique := "UniqueItems" }}
+    {{- if or $raw (and .ElemType .ElemType.IsScalar) }}
+      {{- $unique = "UniqueScalarItems" }}
+      {{- if and (not $raw) .ElemType.IsNullable }}
+        {{- $unique = "UniqueScalarPointerItems" }}
+      {{- end }}
+    {{- end }}
+    {{- $cmp := "" }}
+    {{- if and (eq $unique "UniqueItems") .ElemType .ElemType.CmpFunc }}
+      {{- $cmp = .ElemType.CmpFunc }}
+      {{- $unique = "UniqueItemsFunc" }}
+      {{- if .ElemType.IsNullable }}
+        {{- $unique = "UniquePointerItemsFunc" }}
+      {{- end }}
+    {{- end }}
+if err := validate.{{ $unique }}({{ .Path }}, {{ printf "%q" .Location }}, {{ if and (not .IsArray) (not .HasDiscriminator) (not .IsInterface) (not .IsStream) .IsNullable }}*{{ end }}{{ if and .Child (not ( hasPrefix .ValueExpression "o." )) }}{{ .Child.ValueExpression }}C{{ else }}{{ .ValueExpression }}{{ end }}{{ if $cmp }}, {{ $cmp }}{{ end }}); err != nil {
   return err
 }
  {{- end }}
- {{- if .Enum }}
-
-// {{ .ItemsDepth }}Enum: {{ escapeDoubleQuoted (printf "%v" .Enum) }}
-if err := validate.EnumCase(
-  {{- .Path }}, {{ printf "%q" .Location }},
-  {{- if and (not .IsArray) (not .HasDiscriminator) (not .IsInterface) (not .IsStream) .IsNullable }}*{{ end -}}
-  {{- if .Child -}}
-    {{- if not ( hasPrefix .ValueExpression "o." ) -}}
-    {{- .Child.ValueExpression }}C{{- if .IsCustomFormatter }}.String(){{ end -}}
-    {{- else -}}
-      {{- .ValueExpression -}}{{- if .Child.IsCustomFormatter }}.String(){{ end -}}
-    {{- end -}}
-  {{- end -}},
-  {{- printGoLiteral .Enum -}}, {{ if .IsEnumCI }}false{{ else }}true{{ end }}); err != nil {
-  return err
-  }
-  {{- end }}
+ {{- if and .Enum (not $raw) }}{{/* the enum of raw items is checked once they are parsed: see sliceparambinder */}}
+    {{- $slice := .ValueExpression }}
+    {{- if $nested }}
+      {{- $slice = print .Child.ValueExpression "C" }}
+    {{- end }}
+    {{- template "sliceparamenumvalidator" (dict "Param" . "Slice" $slice) }}
+ {{- end }}
 {{- end }}
 
 {{- define "childvalidator" }}
@@ -170,19 +225,25 @@ if err := validate.EnumCase(
     {{- if ne .SwaggerFormat "" }}
   // {{ .ItemsDepth }}Format: {{ printf "%q" .SwaggerFormat }}
     {{- end }}
-  {{ .ValueExpression }}, err := {{ .Converter }}({{ .ValueExpression }}V)
+  {{ .ValueExpression }}{{ if .IsEnumType }}B{{ end }}, err := {{ .Converter }}({{ .ValueExpression }}V)
   if err != nil {
-    return errors.InvalidType({{ .Path }}, {{ printf "%q" .Location }}, "{{ .GoType }}", {{ .ValueExpression }})
+    return errors.InvalidType({{ .Path }}, {{ printf "%q" .Location }}, "{{ .BaseGoType }}", {{ .ValueExpression }}{{ if .IsEnumType }}B{{ end }})
   }
+    {{- if .IsEnumType }}
+  {{ .ValueExpression }} := {{ .Typed (print .ValueExpression "B") }}
+    {{- end }}
   {{- else if and .IsCustomFormatter (not .SkipParse) }}{{/* parsing is skipped for simple body items */}}
   // {{ .ItemsDepth }}Format: {{ printf "%q" .SwaggerFormat }}
-  value, err := formats.Parse({{ printf "%q" .SwaggerFormat }},{{ .ValueExpression }}V)
+  value, err := formats.Parse({{ printf "%q" .RegistryFormat }},{{ .ValueExpression }}V)
   if err != nil {
-    return errors.InvalidType({{ .Path }}, {{ printf "%q" .Location }}, "{{ .GoType }}", value)
+    return errors.InvalidType({{ .Path }}, {{ printf "%q" .Location }}, "{{ .BaseGoType }}", value)
   }
-    {{ .ValueExpression }} := *(value.(*{{.GoType}}))
+    {{ .ValueExpression }} := {{ .Typed (print "*(value.(*" .BaseGoType "))") }}
   {{- else if and .IsComplexObject .HasValidations }}{{/* dedicated to nested body params */}}
   {{ .ValueExpression }} := {{ .ValueExpression }}V
+    {{- if and .IsPrimitive .IsNullable }}{{/* a null element of a map of arrays */}}
+  if {{ .ValueExpression }} != nil {
+    {{- end }}
   if err := {{ .ValueExpression }}.Validate(formats) ; err != nil {
     ve := new(errors.Validation)
     if stderrors.As(err, &ve) {
@@ -195,13 +256,37 @@ if err := validate.EnumCase(
 
     return err
   }
+    {{- if and .IsPrimitive .IsNullable }}
+  }
+    {{- end }}
   {{- else }}
-    {{ .ValueExpression }} := {{ .ValueExpression }}V
+    {{ .ValueExpression }} := {{ .Typed (print .ValueExpression "V") }}
   {{- end }}
   {{ template "propertyparamvalidator" . }}
 {{- end }}
 
+{{- define "minmaxpropertiesparamvalidator" }}{{/* .Param is a map parameter or map items, .Map the expression of the map */}}
+  {{- $map := .Map }}
+  {{- with .Param }}
+    {{- if .MinProperties }}
+
+  // minProperties: {{ .MinProperties }}
+  if len({{ $map }}) < {{ if .MinPropertiesConst }}{{ .MinPropertiesConst }}{{ else }}{{ .MinProperties }}{{ end }} {
+    return errors.TooFewProperties({{ .Path }}, {{ printf "%q" .Location }}, {{ if .MinPropertiesConst }}{{ .MinPropertiesConst }}{{ else }}{{ .MinProperties }}{{ end }})
+  }
+    {{- end }}
+    {{- if .MaxProperties }}
+
+  // maxProperties: {{ .MaxProperties }}
+  if len({{ $map }}) > {{ if .MaxPropertiesConst }}{{ .MaxPropertiesConst }}{{ else }}{{ .MaxProperties }}{{ end }} {
+    return errors.TooManyProperties({{ .Path }}, {{ printf "%q" .Location }}, {{ if .MaxPropertiesConst }}{{ .MaxPropertiesConst }}{{ else }}{{ .MaxProperties }}{{ end }})
+  }
+    {{- end }}
+  {{- end }}
+{{- end }}
+
 {{- define "mapparamvalidator" }}
+  {{- template "minmaxpropertiesparamvalidator" (dict "Param" . "Map" (print .Child.ValueExpression "C")) }}
   {{- if and .Child.HasValidations (not (or .Child.IsInterface .Child.IsStream)) }}
 
   // validations for map
@@ -242,7 +327,7 @@ if err := validate.EnumCase(
   {{- end }}
   {{- if and .IsCustomFormatter (not .IsStream) (not .IsBase64) (not .IsBinary) }}
 
-if err := validate.FormatOf({{.Path}}, {{ printf "%q" .Location }}, {{ printf "%q" .SwaggerFormat }}, {{ .ValueExpression}}.String(), formats); err != nil {
+if err := validate.FormatOf({{.Path}}, {{ printf "%q" .Location }}, {{ printf "%q" .RegistryFormat }}, {{ .UntypedValue .ValueExpression }}.String(), formats); err != nil {
   return err
 }
   {{- end }}
@@ -265,8 +350,14 @@ for {{ if .Child.NeedsIndex }}{{ .IndexVar }}{{ else }}_{{ end }}, {{ .Child.Val
     {{- if .Child.HasSliceValidations }}
       {{- template "sliceparamvalidator" .Child }}
     {{- end }}
+    {{- if and .Child.Enum (not .Child.SkipParse) }}{{/* an empty array is dropped, but checked first */}}
+    {{ template "sliceparambinder" .Child }}
+    {{- template "sliceparamenumvalidator" (dict "Param" .Child "Slice" (print .Child.Child.ValueExpression "R")) }}
+  if len({{ .Child.Child.ValueExpression }}C) > 0 {
+    {{- else }}
   if len({{ .Child.Child.ValueExpression }}C) > 0 {
     {{ template "sliceparambinder" .Child }}
+    {{- end }}
     {{ .Child.ValueExpression }}R = append({{ .Child.ValueExpression }}R, {{ .Child.ValueExpression }}{{ if or .Child.IsArray .Child.IsMap }}IR{{end}})
   }
   {{- else if .Child.IsMap }}{{/* simple map in items (possible with body params)*/}}
@@ -351,8 +442,8 @@ func New{{ pascalize .Name }}Params() {{ pascalize .Name }}Params {
   {{ range .ServerParams }}
       {{ if .HasDefault -}}
           {{ if not .IsFileParam }}{{ varname .ID}}Default =
-              {{- if and .IsPrimitive .IsCustomFormatter (not (stringContains .Zero "(\"" )) }}{{ .Zero }}{{/* strfmt type initializer requires UnmarshalText(), e.g. Date, Datetime, Duration */}}
-              {{- else if and .IsPrimitive .IsCustomFormatter (stringContains .Zero "(\"" ) }}{{.GoType}}({{- printGoLiteral .Default }}){{/* strfmt type initializer takes string */}}
+              {{- if and .IsPrimitive .IsCustomFormatter (not .IsStringFormat) }}{{ .Zero }}{{/* strfmt type initializer requires UnmarshalText(), e.g. Date, Datetime, Duration */}}
+              {{- else if and .IsPrimitive .IsCustomFormatter .IsStringFormat }}{{.GoType}}({{- printGoLiteral .Default }}){{/* strfmt type initializer takes string */}}
               {{- else if and .IsPrimitive (not .IsCustomFormatter) -}}{{.GoType}}({{- printGoLiteral .Default }}){{/* regular go primitive type initializer */}}
               {{- else if .IsArray -}}{{- /* Do not initialize from possible defaults in nested arrays */ -}}
                   {{- if and .Child.IsPrimitive .Child.IsCustomFormatter }}{{ .Zero }}{{/* initialization strategy with UnmarshalText() */}}
@@ -368,7 +459,14 @@ func New{{ pascalize .Name }}Params() {{ pascalize .Name }}Params {
   )
 
 {{ range .ServerParams }}{{ if .HasDefault -}}{{- /* carry out UnmarshalText initialization strategy */ -}}
-      {{ if and .IsPrimitive .IsCustomFormatter (not (stringContains .Zero "(\"")) }}{{ varname .ID}}Default.UnmarshalText([]byte({{ printf "%q" .Default }}))
+      {{ if and .IsPrimitive .IsCustomFormatter (not .IsStringFormat) }}{{ if not .IsStrfmt }}{{/* the generator can't check the default value of a custom format */ -}}
+          if err := {{ end }}{{ varname .ID}}Default.{{ if .IsNumberFormat }}UnmarshalJSON([]byte({{ printf "%q" (.NumberText .Default) }})){{ else }}UnmarshalText([]byte({{ printf "%q" .Default }})){{ end }}
+          {{- if not .IsStrfmt }}; err != nil {
+            // panics if specification is invalid
+            msg := fmt.Sprintf("invalid default value for parameter {{ varname .ID }}: %v",err)
+            panic(msg)
+          }
+          {{- end }}
       {{ else if .IsArray -}}
           {{ if or ( and .Child.IsPrimitive .Child.IsCustomFormatter ) .Child.IsArray -}}
           if err := json.Unmarshal([]byte(`{{ escapeBackticks (printf "%s" (json .Default)) }}`), &{{ varname .ID }}Default); err != nil {
@@ -430,6 +528,24 @@ const (
 {{- end }}
 )
 {{- end }}
+{{- range .DeclaredEnums }}{{/* the constants of the enums of this parameter, and the values for validation errors */}}
+  {{- if .Receiver }}{{/* an inline body enum without a type: the values and a validator method, no constants */}}
+
+{{ template "enumDeclarations" . }}
+  {{- else }}
+
+{{ template "enumConstants" . }}
+  {{- if .Cases }}
+
+var {{ .SliceVar }} = []{{ .ConstType }}{
+    {{- range .Elements }}
+  {{ . }},
+    {{- end }}
+}
+  {{- end }}
+{{ template "enumValuesFunc" (dict "Enum" . "Clone" (gt (len .Cases) 0)) }}
+  {{- end }}
+{{- end }}
 {{- end }}
 {{- if .WantsGetters }}
   {{- range .ServerParams }}
@@ -481,14 +597,14 @@ func ({{ .ReceiverName }} *{{ pascalize .Name }}Params) BindRequest(r *http.Requ
   {{- if not .IsArray }}
     {{- if .IsQueryParam }}
 
-  q{{ pascalize .Name }}, qhk{{ pascalize .Name }}, _ := qs.GetOK({{ .Path }})
-  if err := {{ .ReceiverName }}.bind{{ .ID }}(q{{ pascalize .Name }}, qhk{{ pascalize .Name }}, route.Formats); err != nil {
+  q{{ .ID }}, qhk{{ .ID }}, _ := qs.GetOK({{ .Path }})
+  if err := {{ .ReceiverName }}.bind{{ .ID }}(q{{ .ID }}, qhk{{ .ID }}, route.Formats); err != nil {
     res = append(res, err)
   }
     {{- else if .IsPathParam }}
 
-  r{{ pascalize .Name }}, rhk{{ pascalize .Name }}, _ := route.Params.GetOK({{ .Path }})
-  if err := {{ .ReceiverName }}.bind{{ .ID }}(r{{ pascalize .Name }}, rhk{{ pascalize .Name }}, route.Formats); err != nil {
+  r{{ .ID }}, rhk{{ .ID }}, _ := route.Params.GetOK({{ .Path }})
+  if err := {{ .ReceiverName }}.bind{{ .ID }}(r{{ .ID }}, rhk{{ .ID }}, route.Formats); err != nil {
     res = append(res, err)
   }
     {{- else if .IsHeaderParam }}
@@ -497,22 +613,22 @@ func ({{ .ReceiverName }} *{{ pascalize .Name }}Params) BindRequest(r *http.Requ
     res = append(res, err)
   }
     {{- else if and .IsFormParam (not .IsFileParam) }}
-  fd{{ pascalize .Name }}, fdhk{{ pascalize .Name }}, _ := fds.GetOK({{ .Path }})
-  if err := {{ .ReceiverName }}.bind{{ .ID }}(fd{{ pascalize .Name }}, fdhk{{ pascalize .Name }}, route.Formats); err != nil {
+  fd{{ .ID }}, fdhk{{ .ID }}, _ := fds.GetOK({{ .Path }})
+  if err := {{ .ReceiverName }}.bind{{ .ID }}(fd{{ .ID }}, fdhk{{ .ID }}, route.Formats); err != nil {
     res = append(res, err)
   }
     {{- end }}
   {{- else if .IsArray }}
     {{- if .IsQueryParam }}
 
-  q{{ pascalize .Name }}, qhk{{ pascalize .Name }}, _ := qs.GetOK({{ .Path }})
-  if err := {{ .ReceiverName }}.bind{{ .ID }}(q{{ pascalize .Name }}, qhk{{ pascalize .Name }}, route.Formats); err != nil {
+  q{{ .ID }}, qhk{{ .ID }}, _ := qs.GetOK({{ .Path }})
+  if err := {{ .ReceiverName }}.bind{{ .ID }}(q{{ .ID }}, qhk{{ .ID }}, route.Formats); err != nil {
     res = append(res, err)
   }
     {{- else if .IsPathParam }}
 
-  r{{ pascalize .Name }}, rhk{{ pascalize .Name }}, _ := route.Params.GetOK({{ .Path }})
-  if err := {{ .ReceiverName }}.bind{{ .ID }}(r{{ pascalize .Name }}, rhk{{ pascalize .Name }}, route.Formats); err != nil {
+  r{{ .ID }}, rhk{{ .ID }}, _ := route.Params.GetOK({{ .Path }})
+  if err := {{ .ReceiverName }}.bind{{ .ID }}(r{{ .ID }}, rhk{{ .ID }}, route.Formats); err != nil {
     res = append(res, err)
   }
     {{- else if .IsHeaderParam }}
@@ -522,8 +638,8 @@ func ({{ .ReceiverName }} *{{ pascalize .Name }}Params) BindRequest(r *http.Requ
   }
     {{- else if and .IsFormParam }}
 
-  fd{{ pascalize .Name }}, fdhk{{ pascalize .Name }}, _ := fds.GetOK({{ .Path }})
-  if err := {{ .ReceiverName }}.bind{{ .ID }}(fd{{ pascalize .Name }}, fdhk{{ pascalize .Name }}, route.Formats); err != nil {
+  fd{{ .ID }}, fdhk{{ .ID }}, _ := fds.GetOK({{ .Path }})
+  if err := {{ .ReceiverName }}.bind{{ .ID }}(fd{{ .ID }}, fdhk{{ .ID }}, route.Formats); err != nil {
     res = append(res, err)
   }
     {{- end }}
@@ -652,9 +768,9 @@ func ({{ .ReceiverName }} *{{ $className }}Params) bind{{ .ID }}(rawData []strin
       {{- else if and ( not .IsPathParam ) (or (not .Required) .AllowEmptyValue) }}
 
   if raw == "" { // empty values pass all other validations
-        {{- if and .AllowEmptyValue (eq .GoType "string") (not .Converter) (not .IsCustomFormatter) }}
+        {{- if and .AllowEmptyValue (eq .BaseGoType "string") (not .Converter) (not .IsCustomFormatter) }}
     if hasKey { // allowEmptyValue: the parameter is sent with an empty value, which replaces any default
-      {{ .ValueExpression }} = {{ if .IsNullable }}&{{ end }}raw
+      {{ .ValueExpression }} = {{ if .IsNullable }}{{ .TypedRef "raw" }}{{ else }}{{ .Typed "raw" }}{{ end }}
     }
         {{- end }}
         {{- if .HasDefault }}
@@ -668,19 +784,20 @@ func ({{ .ReceiverName }} *{{ $className }}Params) bind{{ .ID }}(rawData []strin
 
   value, err := {{ .Converter }}(raw)
   if err != nil {
-    return errors.InvalidType({{ .Path }}, {{ printf "%q" .Location }}, {{ printf "%q" .GoType }}, raw)
+    return errors.InvalidType({{ .Path }}, {{ printf "%q" .Location }}, {{ printf "%q" .BaseGoType }}, raw)
   }
-  {{ .ValueExpression }} = {{ if .IsNullable }}&{{ end }}value
+  {{ .ValueExpression }} = {{ if .IsNullable }}{{ .TypedRef "value" }}{{ else }}{{ .Typed "value" }}{{ end }}
       {{- else if .IsCustomFormatter }}
 
   // Format: {{ escapeDoubleQuoted .SwaggerFormat }}
-  value, err := formats.Parse({{ printf "%q" .SwaggerFormat }}, raw)
+  value, err := formats.Parse({{ printf "%q" .RegistryFormat }}, raw)
   if err != nil {
-    return errors.InvalidType({{ .Path }}, {{ printf "%q" .Location }}, {{ printf "%q" .GoType }}, raw)
+    return errors.InvalidType({{ .Path }}, {{ printf "%q" .Location }}, {{ printf "%q" .BaseGoType }}, raw)
   }
-  {{ .ValueExpression }} = {{ if or .IsArray .HasDiscriminator .IsFileParam .IsStream (not .IsNullable) }}*{{ end }}(value.(*{{ .GoType }}))
+        {{- $parsed := print "(value.(*" .BaseGoType "))" }}
+  {{ .ValueExpression }} = {{ if or .IsArray .HasDiscriminator .IsFileParam .IsStream (not .IsNullable) }}{{ .Typed (print "*" $parsed) }}{{ else }}{{ .TypedPtr $parsed }}{{ end }}
       {{- else}}
-  {{ .ValueExpression }} = {{ if .IsNullable }}&{{ end }}raw
+  {{ .ValueExpression }} = {{ if .IsNullable }}{{ .TypedRef "raw" }}{{ else }}{{ .Typed "raw" }}{{ end }}
       {{- end }}
 
       {{- if .HasValidations }}

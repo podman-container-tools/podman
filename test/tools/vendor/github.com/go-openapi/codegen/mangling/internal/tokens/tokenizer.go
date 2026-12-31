@@ -197,7 +197,8 @@ func runeCase(r rune) int {
 func IsCombiningMark(r rune) bool {
 	// No combining mark (Mn/Mc/Me) exists below U+0300, so ASCII and Latin-1 skip the three range-table binary
 	// searches — this runs per rune on the hot path.
-	if r < 0x0300 {
+	const minCombiningMarkRune = 0x0300
+	if r < minCombiningMarkRune {
 		return false
 	}
 

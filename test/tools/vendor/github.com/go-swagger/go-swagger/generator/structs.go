@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -88,6 +89,9 @@ type GenSchema struct {
 	HasAdditionalProperties    bool
 	IsAdditionalProperties     bool
 	AdditionalProperties       *GenSchema
+	// MapField is the Go name of the struct field that holds the additional properties, e.g. Shape for the
+	// definition Shape. An unexported struct adds the suffix Field. See [schemaGenContext.mapFieldName].
+	MapField                   string
 	StrictAdditionalProperties bool
 	ReadOnly                   bool
 	IsVirtual                  bool
@@ -97,8 +101,17 @@ type GenSchema struct {
 	IsExported                 bool
 	IsElem                     bool // IsElem gives some context when the schema is part of an array or a map
 	IsProperty                 bool // IsProperty gives some context when the schema is a property of an object
-	DiscriminatorField         string
-	DiscriminatorValue         string
+	// DiscriminatorField is the discriminator that the factory of a base type switches on, or that selects a subtype.
+	DiscriminatorField string
+	// DiscriminatorFields are all the discriminators of a type of a hierarchy, root first: more than one when an
+	// intermediate type declares a discriminator of its own. Each holds DiscriminatorValue.
+	DiscriminatorFields []string
+	DiscriminatorValue  string
+	// DiscriminatorUndeclared marks a type of a hierarchy whose discriminator is not a property, in an invalid spec read
+	// with --skip-validation: no field holds it, so MarshalJSON writes DiscriminatorValue itself.
+	DiscriminatorUndeclared bool
+	// UndeclaredDiscriminators are the discriminators that MarshalJSON writes itself, when DiscriminatorUndeclared.
+	UndeclaredDiscriminators []string
 	Discriminates              map[string]string
 	Parents                    []string
 	IncludeValidator           bool
@@ -107,10 +120,220 @@ type GenSchema struct {
 	WantsMarshalBinary         bool // do we generate MarshalBinary interface?
 	WantsStringer              bool // do we generate the fmt.Stringer String() method?
 	WantsGetters               bool // do we generate a Get<Field> method for each field?
+	WantsDeepCopy              bool // do we generate the DeepCopy and DeepCopyInto methods?
 	StructTags                 []string
 	ExtraImports               map[string]string // non-standard imports detected when using external types
 	ExternalDocs               *spec.ExternalDocumentation
 	WantsRootedErrorPath       bool
+
+	// Extensions holds the vendor extensions of this schema, as written in the spec.
+	// It shadows resolvedType.Extensions, which the type resolver fills for its own needs.
+	// A $ref schema holds its sibling extensions only, not those of the definition it refers to.
+	Extensions spec.Extensions
+
+	// GenEnum holds the generated names for the Enum of this schema. It is nil when the schema has no enum, or when the
+	// rendered type has no validators.
+	GenEnum *GenEnum
+	// ItemsGenEnum holds the generated names for ItemsEnum. It is the GenEnum of ItemsEnumSchema.
+	ItemsGenEnum *GenEnum
+	// NestedEnums lists the enums of the schemas rendered inline below the properties of the type, such as an inline allOf:
+	// the type declares them. [planEnums] sets it on the top schema only.
+	NestedEnums []*GenEnum
+	// UntypedEnumValidator is the function that checks a value of this schema, a $ref to a definition that is an
+	// interface (any) with an enum, such as ValidateAnything: see [untypedEnumValidator]. An interface type has no
+	// Validate method.
+	UntypedEnumValidator string
+
+	// enums lists the enums declared with the rendered type: [planEnums] sets it on the top schema only.
+	enums []*GenEnum
+	// validationConstants lists the constants declared with the rendered type: [planValidationConstants] sets it on the
+	// top schema only.
+	validationConstants []ValidationConstant
+	// enumConstPrefix is the prefix of the constants of the enum of a type hoisted from an inline enum, when the type
+	// has another name (x-go-enum-type): the constants keep the names of the inline enum. Empty means GoType.
+	enumConstPrefix string
+
+	// Owner is the Go type the schema belongs to. Lab: set alongside IsBaseType, IsSubType and HasBaseType, read by no
+	// template yet.
+	Owner GenOwner
+	// PolyKind tells if the schema holds a polymorphic value. Lab: read by no template yet.
+	PolyKind polyKind
+	// PolyOrigin tells how the schema relates to its owner: own, inherited, discriminator. Lab: read by no template yet.
+	PolyOrigin polyOrigin
+	// PolyRole is the role of a definition in its hierarchy; plain for any other schema.
+	PolyRole polyRole
+	// PolyFactory is the function that decodes a polymorphic value, e.g. UnmarshalPet or models.UnmarshalPet.
+	PolyFactory string
+	// PolyCases are the cases of the factory of a root or an intermediate type, ordered by their first value.
+	PolyCases []GenPolyCase
+	// PolyStructs are the structs of the values of a root or an intermediate type: its unexported struct and the
+	// struct of each of its descendants, at any depth. Two interfaces of a hierarchy may have the same methods, so a
+	// type switch on them picks the wrong one: deepCopy<Type> switches on these structs instead.
+	PolyStructs []string
+	// IsFlatMember marks an allOf member of a root or an intermediate type that is not embedded in its interface: the
+	// impl struct holds its properties as private fields, with accessors.
+	IsFlatMember bool
+	// IsYAMLInline marks an embedded allOf member that needs the tag yaml:",inline".
+	IsYAMLInline bool
+	// CapturesKeys marks an allOf member that keeps the JSON keys it does not declare, in a map. The composed type
+	// hands it only the keys outside SiblingKeys, or only OwnKeys.
+	CapturesKeys bool
+	// SiblingKeys are the JSON names that the composed schema and the other allOf members declare, and this member does
+	// not. Set on the first member that captures keys: it keeps the keys that no member declares. Also set on a
+	// polymorphic member (IsBaseType) under --strict-additional-properties: the factory of its base type receives the
+	// other keys, and rejects those that the subtype does not declare.
+	SiblingKeys []string
+	// OwnKeysOnly marks a member that receives only OwnKeys, the JSON names it declares: a member that captures keys
+	// after the first one, so that a key is held by one member; or a member that decodes strictly, with
+	// --strict-additional-properties.
+	OwnKeysOnly bool
+	// OwnKeys are the JSON names that this member declares. Set when OwnKeysOnly is true.
+	OwnKeys []string
+	// IsStrictExternal marks the external type that a struct embeds, when its definition is only a $ref to this type:
+	// it decodes with DisallowUnknownFields, with --strict-additional-properties.
+	IsStrictExternal bool
+	// ChainProperties are the properties of a root or an intermediate type along its ancestor chain, root first:
+	// its impl struct holds them, with accessors, and a leaf child inherits them all.
+	ChainProperties GenSchemaList
+	// UndeclaredKeys tells what the decoder of a composed type or a subtype does with the JSON keys that no type of
+	// the composition declares. Nil when it drops them, or when a member of a composed type keeps them
+	// (CapturesKeys).
+	UndeclaredKeys *GenUndeclaredKeys
+}
+
+// GenUndeclaredKeys tells what the decoder of a composed type or a subtype does with the JSON keys that neither the
+// type, nor its allOf members, nor its base types declare: a map keeps them, or, with --strict-additional-properties,
+// the decoder rejects them.
+//
+// In a subtype, one map owns these keys: the map of the subtype, else the map of one of its inline allOf members,
+// else the map of its base type. Another map of the hierarchy stays empty.
+type GenUndeclaredKeys struct {
+	// Declared are the JSON names that the type, its allOf members and its base types declare.
+	Declared []string
+	// Reject tells the decoder to return an error for a key outside Declared.
+	Reject bool
+	// Field is the name of the map field that keeps the keys outside Declared. Empty when Reject is true.
+	Field string
+	// Value is the schema of the values of the map. Nil when Reject is true.
+	Value *GenSchema
+}
+
+// IsDiscriminator tells if the property name is a discriminator of the type g: its getter returns
+// DiscriminatorValue, and no field holds it.
+func (g GenSchema) IsDiscriminator(name string) bool {
+	return name != "" && slices.Contains(discriminatorsOf(&g), name)
+}
+
+// discriminatorsOf returns the discriminators of g, a type of a hierarchy.
+func discriminatorsOf(g *GenSchema) []string {
+	if len(g.DiscriminatorFields) > 0 {
+		return g.DiscriminatorFields
+	}
+	if g.DiscriminatorField != "" {
+		return []string{g.DiscriminatorField}
+	}
+
+	return nil
+}
+
+// UndeclaredKeysMap returns the UndeclaredKeys of g when a map keeps them, and nil when the decoder drops or rejects
+// them.
+func (g GenSchema) UndeclaredKeysMap() *GenUndeclaredKeys {
+	if g.UndeclaredKeys == nil || g.UndeclaredKeys.Field == "" {
+		return nil
+	}
+
+	return g.UndeclaredKeys
+}
+
+// ImplKeys returns the map that keeps the undeclared keys of the unexported struct behind a base or an intermediate
+// type, or nil. A type with additionalProperties keeps them in its own map: the keys of its properties along the
+// chain are declared. An intermediate type keeps them in the map of its base type: see [GenSchema.UndeclaredKeysMap].
+func (g GenSchema) ImplKeys() *GenUndeclaredKeys {
+	if !g.HasAdditionalProperties || g.AdditionalProperties == nil {
+		return g.UndeclaredKeysMap()
+	}
+
+	field := g.MapField
+	if !g.IsExported {
+		field += "Field" // as schemaBody names it
+	}
+	properties := g.ChainProperties
+	if len(properties) == 0 {
+		properties = g.Properties
+	}
+	declared := make([]string, 0, len(properties)+1)
+	for _, property := range properties {
+		declared = append(declared, property.OriginalName)
+	}
+	for _, field := range discriminatorsOf(&g) {
+		if !slices.Contains(declared, field) {
+			declared = append(declared, field) // a discriminator that is not a property: MarshalJSON writes it
+		}
+	}
+
+	return &GenUndeclaredKeys{Declared: declared, Field: field, Value: g.AdditionalProperties}
+}
+
+// GenEnum holds the names and constants that templates render for one enum.
+//
+// Names are set once per rendered type, after its data model is built: see [planEnums].
+type GenEnum struct {
+	// ConstType is the Go type of the constants.
+	ConstType string
+	// IsNamedType tells if ConstType is a defined type, which doc comments link to.
+	IsNamedType bool
+	// DeclaredType is the underlying type of ConstType, when the enum declares ConstType: the enum of a parameter or
+	// a header with a defined type (--with-enum-types). Empty otherwise.
+	DeclaredType string
+	// Consts lists the values that get a constant, in the order of the spec. It is empty when the enum
+	// has no constants.
+	//
+	// The names come from x-go-enum-varnames (or x-enum-varnames) when the spec sets it: a value with no name
+	// in the list gets no constant.
+	Consts []GenEnumConst
+	// SwitchExpr is the expression ValidateFunc switches on: the value, or the value in lower case when IsCI is set.
+	SwitchExpr string
+	// Cases lists the cases of the switch in ValidateFunc: one per distinct value, the name of its constant or else
+	// its literal. ValidateFunc returns errors.EnumFailT for any other value. It is empty when ValidateFunc calls
+	// validate.EnumCase instead.
+	Cases []string
+	// SliceVar is the unexported variable that holds the values, typed as the values are.
+	SliceVar string
+	// Elements lists the Go expressions of Values, for a slice literal: the name of the constant of each value, or
+	// else its literal. It is empty when a value has no literal: SliceVar is then decoded from the JSON of Values.
+	Elements []string
+	// ValidateFunc is the method that checks a value against the enum.
+	ValidateFunc string
+	// ValuesFunc is the exported function that returns a copy of the values.
+	ValuesFunc string
+	// IsScalar marks an enum whose values have a string, boolean or numeric underlying type.
+	IsScalar bool
+	// IsCI marks a case-insensitive string enum (x-go-enum-ci). Enums of other types are never case-insensitive.
+	IsCI bool
+	// Values lists every value of the enum, in the order of the spec. A value listed twice is kept once.
+	Values []any
+	// Receiver is the receiver of ValidateFunc, e.g. "m *Pet".
+	Receiver string
+	// ValuePointer tells if ValidateFunc takes a pointer to the value.
+	ValuePointer bool
+	// ValueSchema is the schema of one value: templates render its Go type. It is nil for the enum of a parameter
+	// or a header.
+	ValueSchema *GenSchema `json:"-"`
+
+	valueType *resolvedType // valueType is the type of one value, for any holder of the enum
+	owner     string        // owner names the schema of the enum in diagnostics, e.g. "Pet.status"
+	location  string        // location is the JSON pointer of the schema of the enum, or empty
+}
+
+// GenEnumConst is one enum value with a constant.
+type GenEnumConst struct {
+	Name    string // Name is the Go identifier of the constant.
+	Value   any    // Value is the enum value, as decoded from the spec.
+	Literal string // Literal is the Go literal of the value.
+
+	// Description documents the value, from x-enum-descriptions or x-go-enum-desc. It may be empty.
+	Description string
 }
 
 // PrintTags takes care of rendering tags for a struct field.
@@ -120,6 +343,10 @@ func (g GenSchema) PrintTags() string {
 	orderedTags := make([]string, 0, sensibleDefaultTagsAlloc)
 
 	tags["json"] = g.renderMarshalTag(g.IsJSONString)
+	if g.IsNumberFormat() && !g.IsNullable && !g.hasScalarFormat() {
+		// encoding/json never omits a struct with omitempty, and would write 0 for an unset strfmt.BigInt
+		tags["json"] = strings.Replace(tags["json"], ",omitempty", ",omitzero", 1)
+	}
 	orderedTags = append(orderedTags, "json")
 
 	if len(g.XMLName) > 0 {
@@ -332,6 +559,16 @@ type GenResponse struct {
 	ReturnErrors     bool
 }
 
+// DeclaredEnums returns the enums of the headers of this response, which the responses file declares.
+func (g GenResponse) DeclaredEnums() []*GenEnum {
+	var out []*GenEnum
+	for i := range g.Headers {
+		out = append(out, g.Headers[i].DeclaredEnums()...)
+	}
+
+	return out
+}
+
 // ErrPath returns a quoted error location.
 func (g GenResponse) ErrPath() string {
 	if g.Path == "" {
@@ -383,6 +620,27 @@ type GenHeader struct {
 	Formatter string
 
 	ZeroValue string
+
+	// Extensions holds the vendor extensions of this header, as written in the spec.
+	Extensions spec.Extensions
+
+	// GenEnum holds the constants of the enum of this header, or is nil. Copies of the header share it.
+	GenEnum *GenEnum
+}
+
+// DeclaredEnums returns the enums of this header and of its nested array items, which the responses file declares.
+func (h *GenHeader) DeclaredEnums() []*GenEnum {
+	var out []*GenEnum
+	if h.GenEnum != nil {
+		out = append(out, h.GenEnum)
+	}
+	for child := h.Child; child != nil; child = child.Child {
+		if child.GenEnum != nil {
+			out = append(out, child.GenEnum)
+		}
+	}
+
+	return out
 }
 
 // ItemsDepth returns a string "items.items..." with as many items as the level of nesting of the array.
@@ -477,7 +735,40 @@ type GenParameter struct {
 	HasSimpleBodyMap    bool
 	HasModelBodyMap     bool
 
+	// GenEnum holds the constants and the slice variable of the enum of this parameter, when its values can be
+	// constants: see [canHoldConsts]. It is nil otherwise, and for a body parameter.
+	GenEnum *GenEnum
+
 	Extensions map[string]any
+}
+
+// DeclaredEnums returns the enums of this parameter and of its nested array items, which the parameters file
+// declares.
+func (g *GenParameter) DeclaredEnums() []*GenEnum {
+	var out []*GenEnum
+	if g.GenEnum != nil {
+		out = append(out, g.GenEnum)
+	}
+	if g.UntypedBodyEnum() != nil {
+		out = append(out, g.UntypedBodyEnum())
+	}
+	for child := g.Child; child != nil; child = child.Child {
+		if child.GenEnum != nil {
+			out = append(out, child.GenEnum)
+		}
+	}
+
+	return out
+}
+
+// UntypedBodyEnum returns the enum of an inline body parameter whose schema is an interface (any) with an enum, or
+// nil. Its values are decoded from JSON: it has no constants.
+func (g *GenParameter) UntypedBodyEnum() *GenEnum {
+	if !g.IsBodyParam() || g.Schema == nil || !g.Schema.IsInterface {
+		return nil
+	}
+
+	return g.Schema.GenEnum
 }
 
 // IsQueryParam returns true when this parameter is a query param.
@@ -510,9 +801,14 @@ func (g *GenParameter) IsFileParam() bool {
 	return g.SwaggerType == file
 }
 
+// ComparesJSONEnum tells if the enum of this array parameter compares decoded JSON: see [GenItems.ComparesJSONEnum].
+func (g GenParameter) ComparesJSONEnum() bool {
+	return g.Child != nil && g.Child.ComparesJSONEnum()
+}
+
 // ItemsDepth returns a string "items.items..." with as many items as the level of nesting of the array.
 // For a parameter object, it always returns "".
-func (g *GenParameter) ItemsDepth() string {
+func (g GenParameter) ItemsDepth() string {
 	// NOTE: this is currently used by templates to generate explicit comments in nested structures
 	return ""
 }
@@ -588,6 +884,26 @@ type GenItems struct {
 	SkipParse bool
 	// instructs generator that some nested structure needs an higher level loop index
 	NeedsIndex bool
+
+	// GenEnum holds the constants and the slice variable of the enum of these items, in a parameter: see
+	// [GenParameter.GenEnum].
+	GenEnum *GenEnum
+
+	// Extensions holds the vendor extensions of these items, as written in the spec.
+	Extensions spec.Extensions
+}
+
+// ComparesJSONEnum tells if an enum of arrays of these items compares decoded JSON, not Go values: the innermost items are
+// interface values, of any type or of a polymorphic type.
+//
+// The enum in the spec cannot be decoded into a polymorphic type, and a number in a value of any may be a json.Number.
+func (g *GenItems) ComparesJSONEnum() bool {
+	inner := g
+	for inner.Child != nil {
+		inner = inner.Child
+	}
+
+	return inner.IsInterface || inner.IsBaseType
 }
 
 // ItemsDepth returns a string "items.items..." with as many items as the level of nesting of the array.
@@ -637,6 +953,9 @@ type GenOperationGroup struct {
 	PackageAlias   string
 
 	ClientOptions *GenClientOptions
+
+	// Extensions holds the vendor extensions of the spec tag that names this group, if any.
+	Extensions map[string]any
 }
 
 // GenOperationGroups is a sorted collection of operation groups.
@@ -756,7 +1075,8 @@ type GenOperation struct {
 	TimeoutName          string
 	ContextName          string
 
-	Extensions map[string]any
+	Extensions     map[string]any
+	PathExtensions map[string]any // vendor extensions of the path item that holds this operation
 
 	StrictResponders bool
 	ReturnErrors     bool
@@ -765,6 +1085,8 @@ type GenOperation struct {
 	Produces         []string // original produces for operation (for doc)
 	Consumes         []string // original consumes for operation (for doc)
 	GenOpts          *GenOpts
+
+	specTag string // the spec tag that names the package of this operation, if any
 }
 
 // ErrPath returns a quoted error location.
@@ -823,6 +1145,8 @@ type GenApp struct {
 	SwaggerJSON string
 	ExcludeSpec bool
 	GenOpts     *GenOpts
+
+	Extensions map[string]any // vendor extensions at the root of the spec
 }
 
 // UseGoStructFlags returns true when no strategy is specified or it is set to "go-flags".
@@ -905,7 +1229,8 @@ type GenSerializer struct {
 // GenSecurityScheme represents a security scheme for code generation.
 type GenSecurityScheme struct {
 	AppName             string
-	ID                  string
+	ID                  string // name of the scheme in the spec
+	GoName              string // unique among the schemes of the spec
 	Name                string
 	ReceiverName        string
 	IsBasicAuth         bool

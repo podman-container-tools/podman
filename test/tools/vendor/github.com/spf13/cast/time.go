@@ -64,6 +64,17 @@ func ToTimeInDefaultLocationE(i any, location *time.Location) (tim time.Time, er
 func ToDurationE(i any) (time.Duration, error) {
 	i, _ = indirect(i)
 
+	// Preserve integer nanoseconds above 2^53. Fractional and exponent
+	// forms still use the float conversion below.
+	if n, ok := i.(json.Number); ok && n != "" && !strings.ContainsAny(string(n), ".eE") {
+		ns, err := n.Int64()
+		if err != nil {
+			return 0, fmt.Errorf(errorMsgWith, i, i, time.Duration(0), err)
+		}
+
+		return time.Duration(ns), nil
+	}
+
 	switch s := i.(type) {
 	case time.Duration:
 		return s, nil

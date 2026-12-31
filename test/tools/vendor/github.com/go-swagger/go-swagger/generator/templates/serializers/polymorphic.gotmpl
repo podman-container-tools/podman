@@ -42,6 +42,18 @@ func unmarshal{{ .GoName }}(data []byte, consumer runtime.Consumer) ({{ .GoName 
 
   // The value of {{ escapeDoubleQuoted .DiscriminatorField }} is used to determine which type to create and unmarshal the data into
   switch getType.{{ pascalize .DiscriminatorField }} {
+    {{- range .PolyCases }}
+    case {{ range $i, $value := .Values }}{{ if $i }}, {{ end }}{{ printf "%q" $value }}{{ end }}:
+      {{- if .Factory }}
+      return {{ .Factory }}(data, consumer)
+      {{- else }}
+      var result {{ .GoType }}
+      if err := consumer.Consume(buf2, &result); err != nil {
+        return nil, err
+      }
+      return &result, nil
+      {{- end }}
+    {{- else }}{{/* a type out of the role analysis (e.g. a cycle) */}}
     {{- range $k, $v := .Discriminates }}
     case {{ printf "%q" $k }}:
       var result {{ if eq (upper $.GoName) (upper $v) }}{{ camelize $.Name }}{{ else }}{{ $v }}{{ end }}
@@ -49,6 +61,7 @@ func unmarshal{{ .GoName }}(data []byte, consumer runtime.Consumer) ({{ .GoName 
         return nil, err
       }
       return &result, nil
+    {{- end }}
     {{- end }}
   }
   return nil, errors.New(422, "invalid {{ escapeDoubleQuoted .DiscriminatorField }} value: %q", getType.{{ pascalize .DiscriminatorField }})

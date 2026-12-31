@@ -37,20 +37,20 @@ type Authentication struct {
   {{- range .SecurityDefinitions }}
     {{- if .IsBasicAuth }}
 
-  // {{ pascalize .ID }} checks the user and the password of the "{{ escapeDoubleQuoted .ID }}" scheme.
-  {{ pascalize .ID }} func({{ $in }} {{ $inType }}, user, password string) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error)
+  // {{ .GoName }} checks the user and the password of the "{{ escapeDoubleQuoted .ID }}" scheme.
+  {{ .GoName }} func({{ $in }} {{ $inType }}, user, password string) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error)
     {{- else if .IsAPIKeyAuth }}
 
-  // {{ pascalize .ID }} checks the API key of the "{{ escapeDoubleQuoted .ID }}" scheme: {{ escapeDoubleQuoted .Source }} "{{ escapeDoubleQuoted .Name }}".
-  {{ pascalize .ID }} func({{ $in }} {{ $inType }}, key string) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error)
+  // {{ .GoName }} checks the API key of the "{{ escapeDoubleQuoted .ID }}" scheme: {{ escapeDoubleQuoted .Source }} "{{ escapeDoubleQuoted .Name }}".
+  {{ .GoName }} func({{ $in }} {{ $inType }}, key string) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error)
     {{- else if .IsClientCert }}
 
-  // {{ pascalize .ID }} checks the TLS certificate of the client, for the "{{ escapeDoubleQuoted .ID }}" scheme. The certificate is verified: see
+  // {{ .GoName }} checks the TLS certificate of the client, for the "{{ escapeDoubleQuoted .ID }}" scheme. The certificate is verified: see
   // ClientCertOptions in the API.
-  {{ pascalize .ID }} func({{ $in }} {{ $inType }}, cert *x509.Certificate) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error)
+  {{ .GoName }} func({{ $in }} {{ $inType }}, cert *x509.Certificate) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error)
     {{- else if .IsOAuth2 }}
 
-  // {{ pascalize .ID }} checks the bearer token of the "{{ escapeDoubleQuoted .ID }}" scheme.
+  // {{ .GoName }} checks the bearer token of the "{{ escapeDoubleQuoted .ID }}" scheme.
   //
   // It also returns the scopes granted to the token: a request that lacks a scope required by the operation is rejected
   // with a 403.
@@ -61,7 +61,7 @@ type Authentication struct {
   //  - "{{ escapeDoubleQuoted .Name }}"{{ if .Description }}: {{ escapeDoubleQuoted .Description }}{{ end }}
         {{- end }}
       {{- end }}
-  {{ pascalize .ID }} func({{ $in }} {{ $inType }}, token string) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, []string, error)
+  {{ .GoName }} func({{ $in }} {{ $inType }}, token string) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, []string, error)
     {{- end }}
   {{- end }}
 }
@@ -72,8 +72,8 @@ type Authentication struct {
 func configureAuth(api *{{.APIPackageAlias}}.{{ pascalize .Name }}API, auth Authentication) {
   var missing []string
   {{- range .SecurityDefinitions }}
-  if auth.{{ pascalize .ID }} == nil {
-    missing = append(missing, "{{ pascalize .ID }}")
+  if auth.{{ .GoName }} == nil {
+    missing = append(missing, "{{ .GoName }}")
   }
   {{- end }}
   if len(missing) > 0 {
@@ -83,45 +83,45 @@ func configureAuth(api *{{.APIPackageAlias}}.{{ pascalize .Name }}API, auth Auth
   {{- range .SecurityDefinitions }}
     {{- if .IsBasicAuth }}
       {{- if $.GenOpts.WithAuthRequest }}
-  api.{{ pascalize .ID }}AuthRequest = func(r *http.Request, user, password string) (context.Context, {{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
-    principal, err := auth.{{ pascalize .ID }}(r, user, password)
+  api.{{ .GoName }}AuthRequest = func(r *http.Request, user, password string) (context.Context, {{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+    principal, err := auth.{{ .GoName }}(r, user, password)
 
     return r.Context(), principal, err
   }
       {{- else }}
-  api.{{ pascalize .ID }}AuthCtx = security.CheckUserPass(auth.{{ pascalize .ID }})
+  api.{{ .GoName }}AuthCtx = security.CheckUserPass(auth.{{ .GoName }})
       {{- end }}
     {{- else if .IsAPIKeyAuth }}
       {{- if $.GenOpts.WithAuthRequest }}
-  api.{{ pascalize .ID }}AuthRequest = func(r *http.Request, key string) (context.Context, {{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
-    principal, err := auth.{{ pascalize .ID }}(r, key)
+  api.{{ .GoName }}AuthRequest = func(r *http.Request, key string) (context.Context, {{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+    principal, err := auth.{{ .GoName }}(r, key)
 
     return r.Context(), principal, err
   }
       {{- else }}
-  api.{{ pascalize .ID }}AuthCtx = security.CheckToken(auth.{{ pascalize .ID }})
+  api.{{ .GoName }}AuthCtx = security.CheckToken(auth.{{ .GoName }})
       {{- end }}
     {{- else if .IsClientCert }}
       {{- if $.GenOpts.WithAuthRequest }}
-  api.{{ pascalize .ID }}AuthRequest = func(r *http.Request, cert *x509.Certificate) (context.Context, {{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
-    principal, err := auth.{{ pascalize .ID }}(r, cert)
+  api.{{ .GoName }}AuthRequest = func(r *http.Request, cert *x509.Certificate) (context.Context, {{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+    principal, err := auth.{{ .GoName }}(r, cert)
 
     return r.Context(), principal, err
   }
       {{- else }}
-  api.{{ pascalize .ID }}AuthCtx = security.CheckClientCert(auth.{{ pascalize .ID }})
+  api.{{ .GoName }}AuthCtx = security.CheckClientCert(auth.{{ .GoName }})
       {{- end }}
     {{- else if .IsOAuth2 }}
       {{- if $.GenOpts.WithAuthRequest }}
-  api.{{ pascalize .ID }}AuthRequest = func(r *http.Request, token string, scopes []string) (context.Context, {{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+  api.{{ .GoName }}AuthRequest = func(r *http.Request, token string, scopes []string) (context.Context, {{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
     check := security.CheckScopedToken(func(_ context.Context, token string) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, []string, error) {
-      return auth.{{ pascalize .ID }}(r, token)
+      return auth.{{ .GoName }}(r, token)
     })
 
     return check(r.Context(), token, scopes)
   }
       {{- else }}
-  api.{{ pascalize .ID }}AuthCtx = security.CheckScopedToken(auth.{{ pascalize .ID }})
+  api.{{ .GoName }}AuthCtx = security.CheckScopedToken(auth.{{ .GoName }})
       {{- end }}
     {{- end }}
   {{- end }}

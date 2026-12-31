@@ -35,7 +35,7 @@ func GenerateMarkdownSite(modelNames, operationIDs []string, opts *GenOpts) erro
 		return err
 	}
 
-	return opts.summarize(generator.generateMarkdownSite())
+	return opts.finish(generator.generateMarkdownSite())
 }
 
 func (a *appGenerator) generateMarkdownSite() error {

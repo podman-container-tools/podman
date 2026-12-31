@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2015-2025 go-swagger maintainers
 // SPDX-License-Identifier: Apache-2.0
 //
-// The spec sorting and its position bookkeeping follow
+// The spec sorting follows
 // golang.org/x/tools/internal/imports/sortimports.go, itself a copy of go/ast/import.go, which
 // carries:
 //
@@ -18,8 +18,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-
-	"golang.org/x/tools/go/ast/astutil"
 )
 
 // sortImports orders the imports of every import block and removes the duplicates it safely can.
@@ -30,9 +28,10 @@ import (
 // rejects with "bytes redeclared in this block". [groupBreaks] and [spacer] put the blank lines
 // back, from the prefixes [WithImportGroups] was given.
 //
-// It mutates the file and the token.File: a spec keeps the position of whichever spec used to sit
-// where it lands, so the printer lays the block out on consecutive lines.
-func sortImports(tokFile *token.File, file *ast.File, groups []string) {
+// It mutates the file and the token.File: every spec takes the position of the first one, so the
+// printer lays the block out on consecutive lines. No comment may be left inside the block, which
+// [takeComments] sees to. A declaration importing "C" is left alone.
+func sortImports(tokFile *token.File, file *ast.File, groups []string, comments *importComments) {
 	for i, decl := range file.Decls {
 		gen, ok := decl.(*ast.GenDecl)
 		if !ok || gen.Tok != token.IMPORT {
@@ -45,26 +44,22 @@ func sortImports(tokFile *token.File, file *ast.File, groups []string) {
 			continue
 		}
 
-		if !gen.Lparen.IsValid() {
-			continue // a single import needs no sorting
+		if !gen.Lparen.IsValid() || declaresCgo(gen) {
+			continue // a single import needs no sorting, and cgo reads the comment above "C"
 		}
 
-		gen.Specs = sortSpecs(tokFile, file, gen.Specs, groups)
+		gen.Specs = sortSpecs(gen.Specs, groups, comments)
 		closeGap(tokFile, gen)
 	}
 }
 
-// closeGap removes the blank line a dedup may have left before the closing parenthesis.
+// closeGap puts the closing parenthesis on the line after the imports.
 func closeGap(tokFile *token.File, gen *ast.GenDecl) {
-	if len(gen.Specs) == 0 {
-		return
-	}
+	line := func(pos token.Pos) int { return tokFile.PositionFor(pos, false).Line }
 
-	last := gen.Specs[len(gen.Specs)-1]
-	lastLine := tokFile.PositionFor(last.Pos(), false).Line
-
-	if rparen := tokFile.PositionFor(gen.Rparen, false).Line; rparen > lastLine+1 {
-		tokFile.MergeLine(rparen - 1)
+	first := line(gen.Specs[0].Pos())
+	for line(gen.Rparen) > first+1 {
+		tokFile.MergeLine(first)
 	}
 }
 
@@ -72,35 +67,32 @@ func closeGap(tokFile *token.File, gen *ast.GenDecl) {
 //
 // A cgo preamble is attached to the import that carries it, so a declaration importing "C" is left
 // where it is.
-func mergeImports(file *ast.File) {
-	if len(file.Decls) <= 1 {
+//
+// Merging moves the comments around those declarations too: see [importComments.takeStandalone].
+func mergeImports(file *ast.File, comments *importComments) {
+	decls := importDecls(file)
+	if len(decls) <= 1 {
 		return
 	}
 
-	var first *ast.GenDecl
+	comments.takeStandalone(file, decls)
 
-	for i := 0; i < len(file.Decls); i++ {
-		gen, ok := file.Decls[i].(*ast.GenDecl)
-		if !ok || gen.Tok != token.IMPORT || declaresCgo(gen) {
-			continue
-		}
-
-		if first == nil {
-			first = gen
-
-			continue
-		}
-
-		first.Lparen = first.Pos() // more than one import, so the block needs parentheses
-
-		for _, spec := range gen.Specs {
-			updateBasicLitPos(spec.(*ast.ImportSpec).Path, first.Pos())
-			first.Specs = append(first.Specs, spec)
-		}
-
-		file.Decls = slices.Delete(file.Decls, i, i+1)
-		i--
+	first := decls[0]
+	if !first.Lparen.IsValid() {
+		// more than one import, so the block needs parentheses, closed before any later comment
+		first.Rparen = first.End()
+		first.Lparen = first.Pos()
 	}
+
+	for _, gen := range decls[1:] {
+		first.Specs = append(first.Specs, gen.Specs...)
+	}
+
+	file.Decls = slices.DeleteFunc(file.Decls, func(decl ast.Decl) bool {
+		gen, ok := decl.(*ast.GenDecl)
+
+		return ok && slices.Contains(decls[1:], gen)
+	})
 }
 
 func declaresCgo(gen *ast.GenDecl) bool {
@@ -147,13 +139,13 @@ func isThirdParty(importPath string) bool {
 //
 // The printer lays the sorted block out on consecutive lines, so these are the paths a blank line
 // has to precede. [spacer] inserts them while the output is written.
-func groupBreaks(fset *token.FileSet, file *ast.File, groups []string) []string {
+func groupBreaks(file *ast.File, groups []string) []string {
 	var breaks []string
 
-	for _, block := range astutil.Imports(fset, file) {
+	for _, gen := range importDecls(file) {
 		previous := -1
 
-		for _, spec := range block {
+		for _, spec := range gen.Specs {
 			importPath := specPath(spec)
 			group := importGroup(groups, importPath)
 
@@ -168,82 +160,33 @@ func groupBreaks(fset *token.FileSet, file *ast.File, groups []string) []string 
 	return breaks
 }
 
-// sortSpecs sorts an import block and reassigns positions so it prints on consecutive lines.
-func sortSpecs(tokFile *token.File, file *ast.File, specs []ast.Spec, groups []string) []ast.Spec {
+// sortSpecs sorts an import block, removes the duplicates and gives every spec the first position.
+func sortSpecs(specs []ast.Spec, groups []string, comments *importComments) []ast.Spec {
 	if len(specs) <= 1 {
 		return specs // a lone import is sorted, and has nothing to collapse against
 	}
 
-	positions := make([]posSpan, len(specs))
-	for i, spec := range specs {
-		positions[i] = posSpan{Start: spec.Pos(), End: spec.End()}
+	start, end := specs[0].Pos(), specs[0].End()
+
+	sort.Stable(byImportSpec{groups: groups, specs: specs})
+	specs = dedup(specs, comments)
+
+	for _, s := range specs {
+		spec := s.(*ast.ImportSpec)
+
+		if spec.Name != nil {
+			spec.Name.NamePos = start
+		}
+
+		updateBasicLitPos(spec.Path, start)
+		spec.EndPos = end
 	}
-
-	comments := commentsInRun(tokFile, file, positions)
-	attached := attachComments(comments, specs, positions)
-
-	sort.Sort(byImportSpec{groups: groups, specs: specs})
-	specs = dedup(tokFile, specs)
-
-	replaceSpecPositions(specs, positions, attached)
-	sort.Sort(byCommentPos(comments))
-	closeRunGaps(tokFile, specs)
 
 	return specs
 }
 
-type posSpan struct {
-	Start token.Pos
-	End   token.Pos
-}
-
-// commentsInRun returns the comment groups written inside the span the specs cover.
-func commentsInRun(tokFile *token.File, file *ast.File, positions []posSpan) []*ast.CommentGroup {
-	lastLine := tokFile.Line(positions[len(positions)-1].End)
-	start, end := len(file.Comments), len(file.Comments)
-
-	for i, group := range file.Comments {
-		if group.Pos() < positions[0].Start {
-			continue
-		}
-
-		if i < start {
-			start = i
-		}
-
-		if tokFile.Line(group.End()) > lastLine {
-			end = i
-
-			break
-		}
-	}
-
-	return file.Comments[start:end]
-}
-
-// attachComments assigns each comment group to the spec it follows.
-func attachComments(
-	comments []*ast.CommentGroup,
-	specs []ast.Spec,
-	positions []posSpan,
-) map[*ast.ImportSpec][]*ast.CommentGroup {
-	attached := make(map[*ast.ImportSpec][]*ast.CommentGroup, len(specs))
-	current := 0
-
-	for _, group := range comments {
-		for current+1 < len(specs) && positions[current+1].Start <= group.Pos() {
-			current++
-		}
-
-		spec := specs[current].(*ast.ImportSpec)
-		attached[spec] = append(attached[spec], group)
-	}
-
-	return attached
-}
-
 // dedup drops a spec that repeats the one before it, now that sorting has made them adjacent.
-func dedup(tokFile *token.File, specs []ast.Spec) []ast.Spec {
+func dedup(specs []ast.Spec, comments *importComments) []ast.Spec {
 	deduped := specs[:0]
 
 	for i, spec := range specs {
@@ -253,68 +196,15 @@ func dedup(tokFile *token.File, specs []ast.Spec) []ast.Spec {
 			continue
 		}
 
-		tokFile.MergeLine(tokFile.Line(spec.Pos()))
+		comments.merge(specs[i+1].(*ast.ImportSpec), spec.(*ast.ImportSpec))
 	}
 
 	return deduped
 }
 
-// collapses reports whether previous may be dropped in favour of next, losing nothing.
+// collapses reports whether two specs import the same path under the same name.
 func collapses(previous, next ast.Spec) bool {
-	if specPath(next) != specPath(previous) || specName(next) != specName(previous) {
-		return false
-	}
-
-	return previous.(*ast.ImportSpec).Comment == nil
-}
-
-// replaceSpecPositions gives the sorted specs the positions the block occupied before sorting.
-func replaceSpecPositions(
-	specs []ast.Spec,
-	positions []posSpan,
-	attached map[*ast.ImportSpec][]*ast.CommentGroup,
-) {
-	for i, s := range specs {
-		spec := s.(*ast.ImportSpec)
-
-		if spec.Name != nil {
-			spec.Name.NamePos = positions[i].Start
-		}
-
-		updateBasicLitPos(spec.Path, positions[i].Start)
-		spec.EndPos = positions[i].End
-
-		next := positions[i].End
-		for _, group := range attached[spec] {
-			for _, comment := range group.List {
-				comment.Slash = positions[i].End
-				next = comment.End()
-			}
-		}
-
-		if i < len(specs)-1 {
-			positions[i+1].Start = next
-			positions[i+1].End = next
-		}
-	}
-}
-
-// closeRunGaps merges away the blank lines, both the ones the source wrote between its own groups
-// and the ones moving the comments opened.
-func closeRunGaps(tokFile *token.File, specs []ast.Spec) {
-	firstLine := tokFile.Line(specs[0].Pos())
-
-	for _, spec := range specs[1:] {
-		for line := tokFile.Line(spec.Pos()) - 1; line >= firstLine; line-- {
-			// MergeLine panics outside the line range, and a comment can put a spec there.
-			// golang/go#50329
-			if line <= 0 || line >= tokFile.LineCount() {
-				break
-			}
-
-			tokFile.MergeLine(line)
-		}
-	}
+	return specPath(next) == specPath(previous) && specName(next) == specName(previous)
 }
 
 // updateBasicLitPos moves a literal, keeping its end in step with its start.
@@ -347,14 +237,6 @@ func specName(spec ast.Spec) string {
 	return ""
 }
 
-func specComment(spec ast.Spec) string {
-	if comment := spec.(*ast.ImportSpec).Comment; comment != nil {
-		return comment.Text()
-	}
-
-	return ""
-}
-
 type byImportSpec struct {
 	groups []string
 	specs  []ast.Spec
@@ -375,16 +257,5 @@ func (x byImportSpec) Less(i, j int) bool {
 		return ipath < jpath
 	}
 
-	iname, jname := specName(x.specs[i]), specName(x.specs[j])
-	if iname != jname {
-		return iname < jname
-	}
-
-	return specComment(x.specs[i]) < specComment(x.specs[j])
+	return specName(x.specs[i]) < specName(x.specs[j])
 }
-
-type byCommentPos []*ast.CommentGroup
-
-func (x byCommentPos) Len() int           { return len(x) }
-func (x byCommentPos) Swap(i, j int)      { x[i], x[j] = x[j], x[i] }
-func (x byCommentPos) Less(i, j int) bool { return x[i].Pos() < x[j].Pos() }

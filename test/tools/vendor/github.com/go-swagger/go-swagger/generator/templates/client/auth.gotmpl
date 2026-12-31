@@ -32,22 +32,22 @@ type {{ $type }} struct {
   {{- range .SecurityDefinitions }}
     {{- if .IsBasicAuth }}
 
-  // {{ pascalize .ID }} is the user and the password of the "{{ escapeDoubleQuoted .ID }}" scheme.
-  {{ pascalize .ID }} *credentials.Cache[credentials.UserPassword]
+  // {{ .GoName }} is the user and the password of the "{{ escapeDoubleQuoted .ID }}" scheme.
+  {{ .GoName }} *credentials.Cache[credentials.UserPassword]
     {{- else if .IsAPIKeyAuth }}
 
-  // {{ pascalize .ID }} is the API key of the "{{ escapeDoubleQuoted .ID }}" scheme: {{ escapeDoubleQuoted .In }} "{{ escapeDoubleQuoted .Name }}".
-  {{ pascalize .ID }} *credentials.Cache[string]
+  // {{ .GoName }} is the API key of the "{{ escapeDoubleQuoted .ID }}" scheme: {{ escapeDoubleQuoted .In }} "{{ escapeDoubleQuoted .Name }}".
+  {{ .GoName }} *credentials.Cache[string]
     {{- else if .IsClientCert }}
 
-  // {{ pascalize .ID }} tells that the transport has a TLS client certificate, for the "{{ escapeDoubleQuoted .ID }}" scheme. The certificate belongs to the
+  // {{ .GoName }} tells that the transport has a TLS client certificate, for the "{{ escapeDoubleQuoted .ID }}" scheme. The certificate belongs to the
   // connection: set it when you build the transport, with [httptransport.TLSClientOptions].
-  {{ pascalize .ID }} bool
+  {{ .GoName }} bool
     {{- else if .IsOAuth2 }}
 
-  // {{ pascalize .ID }} is the OAuth2 access token of the "{{ escapeDoubleQuoted .ID }}" scheme.
+  // {{ .GoName }} is the OAuth2 access token of the "{{ escapeDoubleQuoted .ID }}" scheme.
       {{- if eq .Flow "application" }}
-  // See [{{ pascalize .ID }}ClientCredentials] to get it from the token URL.
+  // See [{{ .GoName }}ClientCredentials] to get it from the token URL.
       {{- end }}
       {{- if .ScopesDesc }}
   //
@@ -56,7 +56,7 @@ type {{ $type }} struct {
   //  - "{{ escapeDoubleQuoted .Name }}"{{ if .Description }}: {{ escapeDoubleQuoted .Description }}{{ end }}
         {{- end }}
       {{- end }}
-  {{ pascalize .ID }} *credentials.Cache[credentials.Token]
+  {{ .GoName }} *credentials.Cache[credentials.Token]
     {{- end }}
   {{- end }}
 }
@@ -64,11 +64,11 @@ type {{ $type }} struct {
   {{- range .SecurityDefinitions }}
     {{- if and .IsOAuth2 (eq .Flow "application") }}
 
-// {{ pascalize .ID }}ClientCredentials configures the OAuth2 client credentials grant for the "{{ escapeDoubleQuoted .ID }}" scheme, with
+// {{ .GoName }}ClientCredentials configures the OAuth2 client credentials grant for the "{{ escapeDoubleQuoted .ID }}" scheme, with
 // the token URL of the spec. Pass the result to [credentials.ClientCredentials].
 //
 // Without [WithOAuth2Scopes], the server grants the default scopes of the client.
-func {{ pascalize .ID }}ClientCredentials(clientID, clientSecret string, opts ...OAuth2Option) credentials.ClientCredentialsConfig {
+func {{ .GoName }}ClientCredentials(clientID, clientSecret string, opts ...OAuth2Option) credentials.ClientCredentialsConfig {
   cfg := credentials.ClientCredentialsConfig{
     TokenURL: {{ printf "%q" .TokenURL }},
     ClientID: clientID,
@@ -111,15 +111,15 @@ func NewHTTPClientWithAuth(formats strfmt.Registry, cfg *TransportConfig, auth {
 func NewAuthTransport(transport runtime.ContextualTransport, auth {{ $type }}) runtime.ContextualTransport {
   writers := make(map[string]runtime.ClientAuthInfoWriter)
   {{- range .SecurityDefinitions }}
-  if auth.{{ pascalize .ID }}{{ if not .IsClientCert }} != nil{{ end }} {
+  if auth.{{ .GoName }}{{ if not .IsClientCert }} != nil{{ end }} {
     {{- if .IsBasicAuth }}
-    writers[{{ printf "%q" .ID }}] = credentials.Basic(auth.{{ pascalize .ID }})
+    writers[{{ printf "%q" .ID }}] = credentials.Basic(auth.{{ .GoName }})
     {{- else if .IsAPIKeyAuth }}
-    writers[{{ printf "%q" .ID }}] = credentials.APIKey({{ printf "%q" .Name }}, {{ printf "%q" .In }}, auth.{{ pascalize .ID }})
+    writers[{{ printf "%q" .ID }}] = credentials.APIKey({{ printf "%q" .Name }}, {{ printf "%q" .In }}, auth.{{ .GoName }})
     {{- else if .IsClientCert }}
     writers[{{ printf "%q" .ID }}] = httptransport.PassThroughAuth // nothing to add to the request
     {{- else if .IsOAuth2 }}
-    writers[{{ printf "%q" .ID }}] = credentials.OAuth2(auth.{{ pascalize .ID }})
+    writers[{{ printf "%q" .ID }}] = credentials.OAuth2(auth.{{ .GoName }})
     {{- end }}
   }
   {{- end }}

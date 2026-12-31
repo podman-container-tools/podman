@@ -4,12 +4,14 @@
 package generator
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -27,7 +29,12 @@ import (
 	"github.com/go-swagger/go-swagger/generator/internal/pkgnames"
 )
 
-const asMethod = "()"
+const (
+	asMethod = "()"
+
+	// tupleElementPrefix starts the names of the properties that hold the elements of an inline tuple: P0, P1...
+	tupleElementPrefix = "P"
+)
 
 /*
 Rewrite specification document first:
@@ -40,7 +47,6 @@ Rewrite specification document first:
 Find string enums and generate specialized idiomatic enum with them
 
 Every action that happens tracks the path which is a linked list of refs
-
 
 */
 
@@ -58,7 +64,7 @@ func GenerateModels(modelNames []string, opts *GenOpts) error {
 		return err
 	}
 
-	return opts.summarize(generator.Generate())
+	return opts.finish(generator.Generate())
 }
 
 // GenerateDefinition generates a single model file for some schema definitions.
@@ -67,12 +73,12 @@ func GenerateDefinition(modelNames []string, opts *GenOpts) error {
 		return err
 	}
 
-	specDoc, analyzed, err := analyzeSpec(opts)
+	specDoc, _, err := analyzeSpec(opts)
 	if err != nil {
 		return err
 	}
 
-	sharedAnalysis := newModelAnalysis(specDoc, analyzed, opts)
+	sharedAnalysis := newModelAnalysis(specDoc, opts) // prepares the hierarchies
 
 	modelNames = pruneEmpty(modelNames)
 	if len(modelNames) == 0 {
@@ -106,6 +112,10 @@ func GenerateDefinition(modelNames []string, opts *GenOpts) error {
 		built = append(built, mod)
 	}
 
+	if err := checkModelNames(opts.StopOnNameConflict, opts.diagnostics, opts.ModelPackage, built); err != nil {
+		return err
+	}
+
 	if opts.DumpData || !opts.IncludeModel {
 		return nil
 	}
@@ -124,7 +134,7 @@ func GenerateDefinition(modelNames []string, opts *GenOpts) error {
 		})
 	}
 
-	return opts.summarize(genGroup.Wait())
+	return opts.finish(genGroup.Wait())
 }
 
 func dumpDefinition(mod *GenDefinition) error {
@@ -138,24 +148,24 @@ func dumpDefinition(mod *GenDefinition) error {
 
 // modelAnalysis holds the spec data shared by all models of a generation run.
 //
-// Generation mutates the spec, so an [analysis.Spec] cannot be cached: only the derived
-// discriminator info is kept. Analyzing the spec for every model made code generation
+// Generation mutates the spec, so an [analysis.Spec] cannot be cached: only the hierarchies
+// built by [polymorphismOf] are kept. Analyzing the spec for every model made code generation
 // quadratic in the size of the spec (go-swagger/go-swagger#3151).
 type modelAnalysis struct {
-	discriminators *discInfo
+	// polymorphism holds the roles of the definitions in the polymorphic hierarchies.
+	polymorphism *polyAnalysis
 
 	// diagnostics receives the observations of the analysis, see [GenOpts.OnDiagnostic].
 	diagnostics *diagnostics
 }
 
-func newModelAnalysis(specDoc *loads.Document, analyzed *analysis.Spec, opts *GenOpts) *modelAnalysis {
-	if analyzed == nil {
-		analyzed = analysis.New(specDoc.Spec())
-	}
+func newModelAnalysis(specDoc *loads.Document, opts *GenOpts) *modelAnalysis {
+	// the app generators have prepared the hierarchies already; GenerateDefinition and the tests have not
+	inheritDiscriminators(specDoc.Spec(), opts)
 
 	return &modelAnalysis{
-		discriminators: discriminatorInfo(analyzed, opts),
-		diagnostics:    opts.diagnostics,
+		polymorphism: polymorphismOf(specDoc.Spec(), opts),
+		diagnostics:  opts.diagnostics,
 	}
 }
 
@@ -174,6 +184,10 @@ func makeGenDefinitionWithAnalysis(name, pkg string, schema spec.Schema, specDoc
 		// are referring to them. This results in correct but inelegant code with empty validations.
 		gd.HasValidations = shallowValidationLookup(gd.GenSchema)
 		warnEmptyAdditionalProperties(opts.diagnostics, gd.GenSchema)
+		planEnums(opts.LanguageOpts.Mangler, opts.diagnostics, pointerTo("definitions", name), &gd.GenSchema)
+		if opts.ValidationConstants {
+			planValidationConstants(opts.LanguageOpts.Mangler, &gd.GenSchema)
+		}
 	}
 	return gd, err
 }
@@ -215,11 +229,14 @@ func shallowValidationLookup(sch GenSchema) bool {
 	for _, p := range sch.Properties {
 		// Using a base type within another structure triggers validation of the base type.
 		// The discriminator property in the base type definition itself does not.
-		if (p.HasValidations || p.Required) && (!sch.IsBaseType || p.Name != sch.DiscriminatorField) || (p.IsAliased || p.IsComplexObject) && !p.IsInterface && !p.IsStream {
+		if (p.HasValidations || p.Required) && (!sch.IsBaseType || !sch.IsDiscriminator(p.OriginalName)) || (p.IsAliased || p.IsComplexObject) && !p.IsInterface && !p.IsStream {
 			return true
 		}
 	}
 	if sch.IsTuple && (sch.AdditionalItems != nil && (sch.AdditionalItems.HasValidations || sch.AdditionalItems.Required)) {
+		return true
+	}
+	if sch.HasAdditionalProperties && sch.AdditionalProperties != nil && hasUntypedEnum(sch.AdditionalProperties) {
 		return true
 	}
 	if sch.HasAdditionalProperties && sch.AdditionalProperties != nil && (sch.AdditionalProperties.IsInterface || sch.AdditionalProperties.IsStream) {
@@ -239,12 +256,77 @@ func shallowValidationLookup(sch GenSchema) bool {
 	return false
 }
 
+// externalRefKind tells how a definition that is only a $ref to an external type is generated.
+type externalRefKind uint8
+
+const (
+	// notExternalRef is any other schema.
+	notExternalRef externalRefKind = iota
+
+	// externalRefAlias is an alias of the external type.
+	externalRefAlias
+
+	// externalRefStruct is a struct that embeds the external type, like a $ref to a generated object.
+	externalRefStruct
+)
+
+// classifyExternalRef tells how a $ref to an external type is generated. The $ref may go through other definitions
+// that are only a $ref.
+func classifyExternalRef(root *spec.Swagger, schema *spec.Schema) (externalRefKind, error) {
+	if schema.Ref.String() == "" {
+		return notExternalRef, nil
+	}
+
+	seen := make(map[string]struct{})
+	for ref := schema.Ref.String(); ref != "" && !isExternal(*schema); ref = schema.Ref.String() {
+		if _, isCycle := seen[ref]; isCycle {
+			return notExternalRef, nil
+		}
+		seen[ref] = struct{}{}
+
+		target, err := spec.ResolveRef(root, &schema.Ref)
+		if err != nil {
+			return notExternalRef, err
+		}
+		schema = target
+	}
+
+	extType, ok := hasExternalType(nil, schema.Extensions) // the type resolver reports a bad x-go-type
+	switch {
+	case !ok || extType.Embedded:
+		return notExternalRef, nil
+	case goident.IsBuiltinType(extType.Type):
+		return externalRefAlias, nil
+	case extType.Hints.Kind == object:
+		return externalRefStruct, nil
+	case extType.Hints.Kind == "" && (len(schema.Properties) > 0 || len(schema.AllOf) > 0):
+		// with no hint, the spec tells that the external type is an object
+		return externalRefStruct, nil
+	default:
+		return externalRefAlias, nil
+	}
+}
+
+// isClosedExternalRef tells if schema is a direct $ref to an external type whose definition does not allow additional
+// properties. A $ref to another $ref embeds a generated struct, which checks its own keys.
+func isClosedExternalRef(root *spec.Swagger, schema *spec.Schema) bool {
+	target, ok := followRef(root, schema, make(map[string]struct{}))
+
+	return ok && isExternal(*target) && !hasOwnMap(target)
+}
+
+// delegatesValidation tells if the code that validates the elements of an array or the values of a map calls their
+// Validate method: they are a $ref or an alias. An interface, a stream and an external type with the noValidation hint
+// have no such method.
+func delegatesValidation(schema *spec.Schema, gen *GenSchema) bool {
+	return (schema.Ref.String() != "" || gen.IsAliased) && !gen.IsInterface && !gen.IsStream && !gen.SkipExternalValidation
+}
+
 func isExternal(schema spec.Schema) bool {
 	extType, ok := hasExternalType(nil, schema.Extensions) // the type resolver reports a bad x-go-type
 	return ok && !extType.Embedded
 }
 
-//nolint:gocognit,maintidx // maintainers: refactor
 func makeGenDefinitionHierarchy(name, pkg, container string, schema spec.Schema, specDoc *loads.Document, opts *GenOpts, sharedAnalysis *modelAnalysis) (*GenDefinition, error) {
 	// Check if model is imported from external package using x-go-type
 	receiver := "m"
@@ -254,9 +336,8 @@ func makeGenDefinitionHierarchy(name, pkg, container string, schema spec.Schema,
 	resolver.ModelName = name
 
 	if sharedAnalysis == nil {
-		sharedAnalysis = newModelAnalysis(specDoc, nil, opts)
+		sharedAnalysis = newModelAnalysis(specDoc, opts)
 	}
-	di := sharedAnalysis.discriminators
 
 	pascalize, ok := opts.funcMap["pascalize"].(func(string) string)
 	if !ok {
@@ -280,7 +361,7 @@ func makeGenDefinitionHierarchy(name, pkg, container string, schema spec.Schema,
 		TypeResolver:               resolver,
 		Named:                      true,
 		ExtraSchemas:               make(map[string]GenSchema),
-		Discrimination:             di,
+		polymorphism:               sharedAnalysis.polymorphism,
 		Container:                  container,
 		IncludeValidator:           opts.IncludeValidator,
 		IncludeModel:               opts.IncludeModel,
@@ -290,8 +371,10 @@ func makeGenDefinitionHierarchy(name, pkg, container string, schema spec.Schema,
 		WantsRootedErrorPath:       opts.WantsRootedErrorPath,
 		WantsStringer:              opts.WantsStringer,
 		WantsGetters:               opts.WantsGetters,
-		ValidationConstants:        opts.ValidationConstants,
+		WantsDeepCopy:              opts.WantsDeepCopy,
 		WantsEnumCI:                opts.AllowEnumCI,
+		WantsEnumTypes:             opts.WantsEnumTypes,
+		stopOnNameConflict:         opts.StopOnNameConflict,
 		mangler:                    opts.LanguageOpts.Mangler,
 		pascalize:                  pascalize,
 		jsonify:                    jsonify,
@@ -301,122 +384,44 @@ func makeGenDefinitionHierarchy(name, pkg, container string, schema spec.Schema,
 		return nil, fmt.Errorf("could not generate schema for %s: %w", name, err)
 	}
 
-	dsi, ok := di.Discriminators["#/definitions/"+name]
-	if ok {
-		// when these 2 are true then the schema will render as an interface
-		pg.GenSchema.IsBaseType = true
-		pg.GenSchema.IsExported = true
-		pg.GenSchema.DiscriminatorField = dsi.FieldName
-
-		if pg.GenSchema.Discriminates == nil {
-			pg.GenSchema.Discriminates = make(map[string]string)
-		}
-		pg.GenSchema.Discriminates[name] = dsi.GoType
-		pg.GenSchema.DiscriminatorValue = name
-
-		for _, v := range dsi.Children {
-			pg.GenSchema.Discriminates[v.FieldValue] = v.GoType
-		}
-
-		for j := range pg.GenSchema.Properties {
-			if !strings.HasSuffix(pg.GenSchema.Properties[j].ValueExpression, asMethod) {
-				pg.GenSchema.Properties[j].ValueExpression += asMethod
-			}
+	member := pg.polymorphismMember(name)
+	if member != nil && member.Role.IsPolymorphic() {
+		if err := makeRootHierarchy(&pg, schema, pkg, member, specDoc, opts, sharedAnalysis); err != nil {
+			return nil, err
 		}
 	}
 
-	dse, ok := di.Discriminated["#/definitions/"+name]
-	if ok {
-		pg.GenSchema.DiscriminatorField = dse.FieldName
-		pg.GenSchema.DiscriminatorValue = dse.FieldValue
-		pg.GenSchema.IsSubType = true
-		knownProperties := make(map[string]struct{})
-
-		// find the referenced definitions
-		// check if it has a discriminator defined
-		// when it has a discriminator get the schema and run makeGenSchema for it.
-		// replace the ref with this new genschema
-		swsp := specDoc.Spec()
-		for i, ss := range schema.AllOf {
-			if pg.GenSchema.AllOf == nil {
-				opts.diagnostics.reportf(SeverityWarning, CodeEmptySchema, pointerTo("definitions", name, "allOf", strconv.Itoa(i)),
-					"the resolved schema of allOf[%d] in %q is empty: skipped", i, name)
-				continue
-			}
-			ref := ss.Ref
-			for ref.String() != "" {
-				var rsch *spec.Schema
-				var err error
-				rsch, err = spec.ResolveRef(swsp, &ref)
-				if err != nil {
-					return nil, err
-				}
-				if rsch != nil && rsch.Ref.String() != "" {
-					ref = rsch.Ref
-					continue
-				}
-				ref = spec.Ref{}
-				if rsch != nil && rsch.Discriminator != "" {
-					gs, err := makeGenDefinitionHierarchy(strings.TrimPrefix(ss.Ref.String(), "#/definitions/"), pkg, pg.GenSchema.Name, *rsch, specDoc, opts, sharedAnalysis)
-					if err != nil {
-						return nil, err
-					}
-					gs.IsBaseType = true
-					gs.IsExported = true
-					pg.GenSchema.AllOf[i] = gs.GenSchema
-					schPtr := &pg.GenSchema.AllOf[i]
-					if schPtr.AdditionalItems != nil {
-						schPtr.AdditionalItems.IsBaseType = true
-					}
-					if schPtr.AdditionalProperties != nil {
-						schPtr.AdditionalProperties.IsBaseType = true
-					}
-					for j := range schPtr.Properties {
-						schPtr.Properties[j].IsBaseType = true
-						knownProperties[schPtr.Properties[j].Name] = struct{}{}
-					}
-				}
-			}
-		}
-
-		// dedupe the fields
-		alreadySeen := make(map[string]struct{})
-		for i, ss := range pg.GenSchema.AllOf {
-			var remainingProperties GenSchemaList
-			for _, p := range ss.Properties {
-				if _, ok := knownProperties[p.Name]; !ok || ss.IsBaseType {
-					if _, seen := alreadySeen[p.Name]; !seen {
-						remainingProperties = append(remainingProperties, p)
-						alreadySeen[p.Name] = struct{}{}
-					}
-				}
-			}
-			pg.GenSchema.AllOf[i].Properties = remainingProperties
+	if member != nil && member.Parent != "" {
+		if err := makeSubTypeHierarchy(&pg, schema, name, pkg, member, specDoc, opts, sharedAnalysis); err != nil {
+			return nil, err
 		}
 	}
 
-	defaultImports := map[string]string{
-		"errors":      "github.com/go-openapi/errors",
-		"runtime":     "github.com/go-openapi/runtime",
-		"strfmt":      "github.com/go-openapi/strfmt",
-		"conv":        "github.com/go-openapi/swag/conv",
-		"jsonutils":   "github.com/go-openapi/swag/jsonutils",
-		"netutils":    "github.com/go-openapi/swag/netutils",
-		"stringutils": "github.com/go-openapi/swag/stringutils",
-		"typeutils":   "github.com/go-openapi/swag/typeutils",
-		"validate":    "github.com/go-openapi/validate",
+	if member != nil && member.Role.IsPolymorphic() {
+		// the unexported struct is named after the Go name, as the template does: x-go-name may change it
+		pg.GenSchema.PolyCases = polyCases(member, pg.mangler.CamelName(pg.GenSchema.Name))
+		pg.GenSchema.PolyStructs = polyStructs(member, pg.mangler.CamelName(pg.GenSchema.Name), pg.mangler.CamelName)
+		pg.GenSchema.ChainProperties = chainPropertiesOf(&pg.GenSchema)
 	}
 
+	if opts.StrictAdditionalProperties {
+		rejectUndeclaredKeys(&pg.GenSchema, specDoc.Spec(), &schema, opts.WantsObjectAsMap)
+	}
+
+	defaultImports := modelDefaultImports()
 	imports := findImports(&pg.GenSchema)
+	for _, extra := range pg.ExtraSchemas {
+		// extra schemas are rendered in the same file: an anonymous allOf member may embed an external type
+		maps.Copy(imports, findImports(&extra))
+	}
 	if err := pkgnames.EnsureDedupedImports(defaultImports, imports); err != nil {
-		// guard against internal dev errors
 		return nil, err
 	}
 
 	var targetImport string
 	if !opts.skipImports { // for some targets, e.g. markdown, we skip imports
 		var err error
-		targetImport, err = opts.LanguageOpts.BaseImport(opts.Target)
+		targetImport, err = opts.targetImport()
 		if err != nil {
 			return nil, errTarget(opts.Target, err)
 		}
@@ -432,15 +437,392 @@ func makeGenDefinitionHierarchy(name, pkg, container string, schema spec.Schema,
 		GenSchema:      pg.GenSchema,
 		DependsOn:      pg.Dependencies,
 		DefaultImports: defaultImports,
-		ExtraSchemas:   gatherExtraSchemas(opts.diagnostics, pg.ExtraSchemas),
+		ExtraSchemas:   gatherExtraSchemas(opts, pg.ExtraSchemas),
 		Imports:        imports,
 		External:       isExternal(schema),
 	}, nil
 }
 
+// makeRootHierarchy completes the GenSchema of a definition that declares a discriminator, so that it renders as an
+// interface.
+func makeRootHierarchy(pg *schemaGenContext, schema spec.Schema, pkg string, pm *polyMember, specDoc *loads.Document, opts *GenOpts, sharedAnalysis *modelAnalysis) error {
+	// when these 2 are true then the schema will render as an interface
+	pg.GenSchema.IsBaseType = true
+	pg.GenSchema.IsExported = true
+	pg.GenSchema.DiscriminatorField = pm.DiscriminatorField
+
+	if pg.GenSchema.Discriminates == nil {
+		pg.GenSchema.Discriminates = make(map[string]string)
+	}
+	pg.GenSchema.Discriminates[pm.DiscriminatorValue] = pm.GoType
+	pg.GenSchema.DiscriminatorValue = pm.DiscriminatorValue
+	setDiscriminators(&pg.GenSchema, pm, &schema, specDoc.Spec())
+
+	for _, childName := range pm.Children {
+		child := pm.Hierarchy.Members[childName]
+		pg.GenSchema.Discriminates[child.DiscriminatorValue] = child.GoType
+	}
+
+	addAsMethod(pg.GenSchema.Properties)
+
+	// the impl struct holds the properties of its allOf members as private fields too, except those of the
+	// members embedded in its interface
+	built := builtAllOfMembers(&schema, opts.WantsObjectAsMap)
+	for i := range pg.GenSchema.AllOf {
+		member := &pg.GenSchema.AllOf[i]
+		if embedsInInterface(member) {
+			continue
+		}
+		member.IsFlatMember = true
+		if !member.IsAnonymous && i < len(built) && schema.AllOf[built[i]].Ref.String() != "" {
+			// a named member, e.g. hoisted by a full flatten, is a $ref without properties: take those of its
+			// definition
+			ref := schema.AllOf[built[i]].Ref
+			target, err := spec.ResolveRef(specDoc.Spec(), &ref)
+			if err != nil {
+				return err
+			}
+			memberName, _ := localDefinitionName(ref)
+			def, err := makeGenDefinitionHierarchy(memberName, pkg, pg.GenSchema.Name, *target, specDoc, opts, sharedAnalysis)
+			if err != nil {
+				return err
+			}
+			member.Properties = def.Properties
+		}
+		addAsMethod(member.Properties)
+		for j := range member.Properties {
+			if member.Properties[j].Name == pg.GenSchema.DiscriminatorField {
+				// the member has no discriminator key: force its discriminator property non-nullable, as
+				// buildProperties does for the root's own
+				member.Properties[j].IsNullable = false
+			}
+		}
+	}
+
+	if pg.GenSchema.UndeclaredKeys == nil {
+		// the map of an inline member keeps the keys that no property declares, as it does for a subtype
+		pg.GenSchema.UndeclaredKeys = undeclaredKeysOf(&pg.GenSchema, specDoc.Spec(), &schema, built)
+	}
+
+	return nil
+}
+
+// setDiscriminators sets the discriminators of gs, the type of member, and those that schema, its definition, does not
+// declare as a property.
+func setDiscriminators(gs *GenSchema, member *polyMember, schema *spec.Schema, root *spec.Swagger) {
+	fields := []string{gs.DiscriminatorField}
+	if member != nil && len(member.DiscriminatorFields) > 0 {
+		fields = member.DiscriminatorFields
+	}
+	gs.DiscriminatorFields = fields
+	gs.UndeclaredDiscriminators = nil
+	for _, field := range fields {
+		if !declaresProperty(root, schema, field, make(map[string]struct{})) {
+			gs.UndeclaredDiscriminators = append(gs.UndeclaredDiscriminators, field)
+		}
+	}
+	gs.DiscriminatorUndeclared = len(gs.UndeclaredDiscriminators) > 0
+}
+
+// makeSubTypeHierarchy completes the GenSchema of a subtype: it replaces each allOf $ref to a parent with the
+// GenSchema of that parent, then removes the properties declared more than once.
+func makeSubTypeHierarchy(pg *schemaGenContext, schema spec.Schema, name, pkg string, member *polyMember, specDoc *loads.Document, opts *GenOpts, sharedAnalysis *modelAnalysis) error {
+	if !pg.GenSchema.IsBaseType {
+		// an intermediate type keeps the discriminator its factory switches on
+		pg.GenSchema.DiscriminatorField = member.DiscriminatorField
+	}
+	pg.GenSchema.DiscriminatorValue = member.DiscriminatorValue
+	setDiscriminators(&pg.GenSchema, member, &schema, specDoc.Spec())
+	pg.GenSchema.IsSubType = true
+	knownProperties := make(map[string]struct{})
+
+	for position, i := range builtAllOfMembers(&schema, opts.WantsObjectAsMap) {
+		ss := schema.AllOf[i]
+		if pg.GenSchema.AllOf == nil {
+			opts.diagnostics.reportf(SeverityWarning, CodeEmptySchema, pointerTo("definitions", name, "allOf", strconv.Itoa(i)),
+				"the resolved schema of allOf[%d] in %q is empty: skipped", i, name)
+			continue
+		}
+		gs, err := parentDefinition(ss.Ref, pkg, pg.GenSchema.Name, specDoc, opts, sharedAnalysis)
+		if err != nil {
+			return err
+		}
+		if gs == nil {
+			continue
+		}
+		pg.GenSchema.AllOf[position] = gs.GenSchema
+		schPtr := &pg.GenSchema.AllOf[position]
+		if schPtr.AdditionalItems != nil {
+			schPtr.AdditionalItems.IsBaseType = true
+		}
+		if schPtr.AdditionalProperties != nil {
+			schPtr.AdditionalProperties.IsBaseType = true
+		}
+		for j := range schPtr.Properties {
+			schPtr.Properties[j].IsBaseType = true
+			knownProperties[schPtr.Properties[j].Name] = struct{}{}
+		}
+		markInheritedMember(schPtr, pg.GenSchema.Owner, pg.polymorphismMember(name), ss.Ref)
+	}
+
+	dedupeAllOfProperties(pg.GenSchema.AllOf, knownProperties)
+	pg.GenSchema.UndeclaredKeys = undeclaredKeysOf(&pg.GenSchema, specDoc.Spec(), &schema, builtAllOfMembers(&schema, opts.WantsObjectAsMap))
+
+	return nil
+}
+
+// undeclaredKeysOf returns the map of the subtype gs that keeps the JSON keys that no type of its hierarchy declares,
+// or nil when no type of the hierarchy allows additionalProperties, or when a named allOf member keeps them. schema is
+// the definition of gs, and built the positions in schema.AllOf of the members of gs.
+//
+// The map of the subtype owns the keys, else the map of its first inline allOf member, else the map of its base
+// type. A member is a candidate when the struct of the subtype holds its map as an exported field.
+//
+// A named member that keeps keys (see [GenSchema.CapturesKeys]) decodes itself: it is an inline member hoisted to a
+// type. It owns the keys, unless the subtype has a map: it then receives only the keys it declares.
+func undeclaredKeysOf(gs *GenSchema, root *spec.Swagger, schema *spec.Schema, built []int) *GenUndeclaredKeys {
+	hasMap := func(s *GenSchema) bool {
+		return s.HasAdditionalProperties && s.AdditionalProperties != nil
+	}
+
+	for position := range gs.AllOf {
+		member := &gs.AllOf[position]
+		if member.IsAnonymous || member.IsBaseType || !member.CapturesKeys || member.OwnKeysOnly {
+			continue
+		}
+		if !hasMap(gs) {
+			return nil
+		}
+		if position >= len(built) {
+			continue
+		}
+		own := make(map[string]struct{})
+		collectDeclaredKeys(root, &schema.AllOf[built[position]], own, make(map[string]struct{}))
+		member.OwnKeysOnly = true
+		member.SiblingKeys = nil
+		member.OwnKeys = slices.Sorted(maps.Keys(own))
+	}
+
+	var owner *GenSchema
+	switch {
+	case hasMap(gs):
+		owner = gs
+	default:
+		for _, base := range []bool{false, true} {
+			for i := range gs.AllOf {
+				member := &gs.AllOf[i]
+				if member.IsBaseType != base || !hasMap(member) || !member.IsExported || member.IsSubType {
+					continue
+				}
+				if !base && !member.IsAnonymous {
+					continue // a named member decodes itself
+				}
+				owner = member
+
+				break
+			}
+			if owner != nil {
+				break
+			}
+		}
+	}
+	if owner == nil {
+		return nil
+	}
+
+	declared := make(map[string]struct{})
+	collectDeclaredKeys(root, schema, declared, make(map[string]struct{}))
+
+	return &GenUndeclaredKeys{
+		Field:    owner.MapField,
+		Value:    owner.AdditionalProperties,
+		Declared: slices.Sorted(maps.Keys(declared)),
+	}
+}
+
+// rejectUndeclaredKeys sets the decoder of gs to reject the JSON keys that no type of its composition declares, under
+// --strict-additional-properties. gs is a definition decoded by serializers/sub-type.gotmpl (a subtype, or a type
+// with polymorphic properties) or by the unexported struct of a base or an intermediate type. schema is its
+// definition.
+//
+// As for a plain allOf (see [schemaGenContext.markStrictMembers]), gs rejects nothing when a map keeps the keys, or
+// when a member is an external type, whose JSON names are not known.
+func rejectUndeclaredKeys(gs *GenSchema, root *spec.Swagger, schema *spec.Schema, objectAsMap bool) {
+	if gs.UndeclaredKeys != nil || (!gs.IsSubType && !gs.HasBaseType && !gs.IsBaseType) {
+		return
+	}
+	if gs.HasAdditionalProperties && gs.AdditionalProperties != nil {
+		return
+	}
+	for i := range gs.AllOf {
+		if gs.AllOf[i].CapturesKeys {
+			return
+		}
+	}
+	for i := range schema.AllOf {
+		if classifyAllOfMember(&schema.AllOf[i], objectAsMap) == allOfMemberExternal {
+			return
+		}
+	}
+
+	declared := make(map[string]struct{})
+	collectDeclaredKeys(root, schema, declared, make(map[string]struct{}))
+	gs.UndeclaredKeys = &GenUndeclaredKeys{Declared: slices.Sorted(maps.Keys(declared)), Reject: true}
+}
+
+// memberMap tells if field is the map of an inline allOf member of gs.
+func memberMap(gs *GenDefinition, field string) bool {
+	for i := range gs.AllOf {
+		if member := &gs.AllOf[i]; member.IsAnonymous && member.MapField == field {
+			return true
+		}
+	}
+
+	return false
+}
+
+// parentDefinition follows the $ref of an allOf member of a subtype. It returns the GenDefinition of the target when
+// the target declares a discriminator, and nil otherwise.
+func parentDefinition(memberRef spec.Ref, pkg, container string, specDoc *loads.Document, opts *GenOpts, sharedAnalysis *modelAnalysis) (*GenDefinition, error) {
+	ref := memberRef
+	for ref.String() != "" {
+		rsch, err := spec.ResolveRef(specDoc.Spec(), &ref)
+		if err != nil {
+			return nil, err
+		}
+		if rsch != nil && rsch.Ref.String() != "" {
+			ref = rsch.Ref
+			continue
+		}
+		if rsch == nil || rsch.Discriminator == "" {
+			return nil, nil //nolint:nilnil // a member without a discriminator is a composition, not a parent
+		}
+
+		parent := strings.TrimPrefix(memberRef.String(), "#/definitions/")
+		gs, err := makeGenDefinitionHierarchy(parent, pkg, container, *rsch, specDoc, opts, sharedAnalysis)
+		if err != nil {
+			return nil, err
+		}
+		gs.IsBaseType = true
+		gs.IsExported = true
+		gs.IsSubType = false // an intermediate type is a base type to its subtypes, with or without properties
+		// the interface of an intermediate subtype embeds its parent by the Go name, which x-go-name may set
+		if i := strings.LastIndexByte(gs.GoType, '.'); i >= 0 {
+			gs.GoType = gs.GoType[:i+1] + gs.GoName
+		} else {
+			gs.GoType = gs.GoName
+		}
+		if len(gs.ChainProperties) > 0 {
+			// the parent passes on the properties of its whole chain: a leaf of an intermediate type sees
+			// its parent as flat as a root, with the map of its base type
+			keys := gs.UndeclaredKeysMap()
+			fromMember := keys != nil && memberMap(gs, keys.Field)
+			gs.Properties = slices.Clone(gs.ChainProperties)
+			gs.AllOf = nil
+			if keys != nil && !gs.HasAdditionalProperties {
+				field := keys.Field
+				if fromMember {
+					// the map of an inline allOf member of the parent is named after the member
+					// (AO1AdditionalProperties), as a map of a member of the subtype may be: name it after the parent
+					field = opts.LanguageOpts.Mangler.GoName(parent + " additionalProperties")
+				}
+				gs.HasAdditionalProperties = true
+				gs.AdditionalProperties = keys.Value
+				gs.MapField = field
+				if field != keys.Field {
+					// the values validate through the renamed map
+					gs.AdditionalProperties = rebasedValue(keys.Value, gs.ValueExpression+"."+keys.Field, gs.ValueExpression+"."+field)
+				}
+				gs.ValueExpression += "." + field // as buildAdditionalProperties does for the root
+			}
+		}
+
+		return gs, nil
+	}
+
+	return nil, nil //nolint:nilnil // an inline member is not a parent
+}
+
+// rebasedValue returns a copy of value, the values of a map, with the value expressions of the value, its items and
+// its nested map values moved from the map expression from to to.
+func rebasedValue(value *GenSchema, from, to string) *GenSchema {
+	if value == nil {
+		return nil
+	}
+	rebased := *value
+	if rest, ok := strings.CutPrefix(rebased.ValueExpression, from); ok {
+		rebased.ValueExpression = to + rest
+	}
+	rebased.Items = rebasedValue(value.Items, from, to)
+	rebased.AdditionalProperties = rebasedValue(value.AdditionalProperties, from, to)
+
+	return &rebased
+}
+
+// dedupeAllOfProperties keeps the first occurrence of each property across the allOf members. A property known from
+// a parent is dropped from the other members.
+func dedupeAllOfProperties(allOf GenSchemaList, knownProperties map[string]struct{}) {
+	alreadySeen := make(map[string]struct{})
+	for i, ss := range allOf {
+		var remainingProperties GenSchemaList
+		for _, p := range ss.Properties {
+			if _, ok := knownProperties[p.Name]; ok && !ss.IsBaseType {
+				continue
+			}
+			if _, seen := alreadySeen[p.Name]; seen {
+				continue
+			}
+			remainingProperties = append(remainingProperties, p)
+			alreadySeen[p.Name] = struct{}{}
+		}
+		allOf[i].Properties = remainingProperties
+	}
+}
+
+// addAsMethod makes the value expression of each property call the accessor method of a polymorphic type.
+func addAsMethod(properties GenSchemaList) {
+	for j := range properties {
+		field := properties[j].ValueExpression
+		if strings.HasSuffix(field, asMethod) {
+			continue
+		}
+
+		properties[j] = *readWithAccessor(&properties[j], field)
+		properties[j].ValueExpression = field + asMethod
+	}
+}
+
+// readWithAccessor returns a copy of schema that reads the values below field, such as m.Host.Name or m.Tags[i], from
+// the result of its accessor method: m.Host().Name. The copy shares no nested schema with the original, which another
+// type may render with plain fields.
+func readWithAccessor(schema *GenSchema, field string) *GenSchema {
+	if schema == nil {
+		return nil
+	}
+
+	clone := *schema
+	if below, ok := strings.CutPrefix(clone.ValueExpression, field); ok && !strings.HasPrefix(below, asMethod) {
+		clone.ValueExpression = field + asMethod + below
+	}
+	clone.Items = readWithAccessor(schema.Items, field)
+	clone.AdditionalItems = readWithAccessor(schema.AdditionalItems, field)
+	clone.AdditionalProperties = readWithAccessor(schema.AdditionalProperties, field)
+	clone.Properties = slices.Clone(schema.Properties)
+	for i := range clone.Properties {
+		clone.Properties[i] = *readWithAccessor(&clone.Properties[i], field)
+	}
+	clone.AllOf = slices.Clone(schema.AllOf)
+	for i := range clone.AllOf {
+		clone.AllOf[i] = *readWithAccessor(&clone.AllOf[i], field)
+	}
+
+	return &clone
+}
+
 func findImports(sch *GenSchema) map[string]string {
 	imp := make(map[string]string, sensibleDefaultMapAlloc)
 	t := sch.resolvedType
+	importFormat(imp, t.goFormat)
 	if t.Pkg != "" && t.PkgAlias != "" {
 		imp[t.PkgAlias] = t.Pkg
 	}
@@ -501,11 +883,12 @@ type schemaGenContext struct {
 	WantsRootedErrorPath       bool
 	WantsStringer              bool
 	WantsGetters               bool
-	ValidationConstants        bool
-	constParent                string // owning type used to prefix validation constant names
-	constPlace                 string // "", "value", or "additional items"
+	WantsDeepCopy              bool
 	WithXML                    bool
 	WantsEnumCI                bool
+	WantsEnumTypes             bool   // give inline enums a defined type: see [schemaGenContext.enumTypeName]
+	typeName                   string // Go name of the type the properties go into, when Name does not give it
+	enumItemsPrefix            string // prefix of the constants of the enum of items, set by the property
 	Index                      int
 
 	Path         string
@@ -524,9 +907,9 @@ type schemaGenContext struct {
 	GenSchema      GenSchema
 	Dependencies   []string // NOTE: Dependencies is actually set nowhere
 	ExtraSchemas   map[string]GenSchema
-	Discriminator  *discor
-	Discriminated  *discee
-	Discrimination *discInfo
+	polymorphism  *polyAnalysis // roles of the definitions, shared by the run
+	owner         GenOwner      // owner of the schemas built from this context
+	isComposition bool          // the context builds an allOf member: its properties go to the owner
 
 	// force to use container in inlined definitions (for deconflicting)
 	UseContainerInName bool
@@ -541,6 +924,15 @@ type schemaGenContext struct {
 
 	// diagnostics receives the observations of the model builder, see [GenOpts.OnDiagnostic]. Branches share it.
 	diagnostics *diagnostics
+
+	// Name conflicts between properties and generated methods, see reserved_names.go.
+	stopOnNameConflict bool              // see [GenOpts.StopOnNameConflict]
+	goName             string            // Go name of a property, when its parent renamed it
+	tupleLen           int               // number of elements of an inline tuple, whose properties are P0, P1...
+	specName           string            // name of a property in the spec, when Name is another one: see [schemaGenContext.NewStructBranch]
+	propertyGoNames    map[string]string // Go names of the properties, by spec name, set by buildProperties
+	propertyNumbered   map[string]bool   // properties whose Go name got a number, by spec name, set by buildProperties
+	structNames        *structNames      // names of the fields of the type, which its inline allOf members share
 }
 
 func (sg *schemaGenContext) NewSliceBranch(schema *spec.Schema) *schemaGenContext {
@@ -551,10 +943,17 @@ func (sg *schemaGenContext) NewSliceBranch(schema *spec.Schema) *schemaGenContex
 	} else {
 		pg.Path = pg.Path + "+ \".\" + strconv.Itoa(" + indexVar + ")"
 	}
+	hasElemType := sg.GenSchema.ElemType != nil // not known for an external type with the kind hint "array"
+
 	// check who is parent, if it's a base type then rewrite the value expression
-	if sg.Discrimination != nil && sg.Discrimination.Discriminators != nil {
-		_, rewriteValueExpr := sg.Discrimination.Discriminators["#/definitions/"+sg.TypeResolver.ModelName]
-		if (pg.IndexVar == "i" && rewriteValueExpr) || sg.GenSchema.ElemType.IsBaseType {
+	if sg.polymorphism != nil {
+		rewriteValueExpr := sg.polymorphism.Role(sg.TypeResolver.ModelName).IsPolymorphic()
+		// the private field holds the array only when the array is a property of its owner: an array in a map or in
+		// another array is reached through its container
+		isOwnProperty := sg.IsProperty && !sg.IsElem
+		// nor is it a private field below another property: in an inline allOf, or in a map
+		isNested := sg.ValueExpr != sg.Receiver && sg.ValueExpr != sg.Receiver+"."+sg.goName
+		if !isNested && ((pg.IndexVar == "i" && rewriteValueExpr) || (hasElemType && sg.GenSchema.ElemType.IsBaseType && isOwnProperty)) {
 			if !sg.GenSchema.IsAliased {
 				pg.ValueExpr = sg.Receiver + "." + sg.mangler.CamelName(sg.GenSchema.Name) + "Field"
 			} else {
@@ -562,13 +961,12 @@ func (sg *schemaGenContext) NewSliceBranch(schema *spec.Schema) *schemaGenContex
 			}
 		}
 	}
-	sg.GenSchema.IsBaseType = sg.GenSchema.ElemType.HasDiscriminator
+	sg.GenSchema.IsBaseType = hasElemType && sg.GenSchema.ElemType.HasDiscriminator
 	pg.IndexVar = indexVar + "i"
 	pg.ValueExpr = pg.ValueExpr + "[" + indexVar + "]"
 	pg.Schema = *schema
 	pg.Required = false
 	pg.IsElem = true
-	pg.constPlace = ""
 	if sg.IsVirtual {
 		pg.TypeResolver = sg.TypeResolver.NewWithModelName(sg.TypeResolver.ModelName)
 	}
@@ -581,7 +979,7 @@ func (sg *schemaGenContext) NewAdditionalItems(schema *spec.Schema) *schemaGenCo
 	pg := sg.shallowClone()
 	indexVar := pg.IndexVar
 	pg.Name = sg.Name + " items"
-	itemsLen := 0
+	itemsLen := sg.tupleLen
 	if sg.Schema.Items != nil {
 		itemsLen = sg.Schema.Items.Len()
 	}
@@ -601,7 +999,6 @@ func (sg *schemaGenContext) NewAdditionalItems(schema *spec.Schema) *schemaGenCo
 		pg.Schema = *schema
 	}
 	pg.Required = false
-	pg.constPlace = "additional items"
 	return pg
 }
 
@@ -621,21 +1018,35 @@ func (sg *schemaGenContext) NewTupleElement(schema *spec.Schema, index int) *sch
 	return pg
 }
 
+// NewStructBranch returns the context that builds the property name.
+//
+// A property whose Go name got a number, such as MyProp2, is built under this name: the names derived from it (private
+// field, hoisted types, enum constants) are distinct from those of the property MyProp.
 func (sg *schemaGenContext) NewStructBranch(name string, schema spec.Schema) *schemaGenContext {
 	pg := sg.shallowClone()
+	segment := name
+	if sg.tupleLen > 0 {
+		segment = strings.TrimPrefix(name, tupleElementPrefix) // the errors have the index of the element
+	}
 	if sg.Path == "" {
-		pg.Path = fmt.Sprintf("%q", name)
+		pg.Path = fmt.Sprintf("%q", segment)
 	} else {
-		pg.Path = pg.Path + "+\".\"+" + fmt.Sprintf("%q", name)
+		pg.Path = pg.Path + "+\".\"+" + fmt.Sprintf("%q", segment)
 	}
 	pg.Name = name
-	pg.ValueExpr = pg.ValueExpr + "." + goident.SchemaName(&schema, name, sg.mangler)
+	pg.typeName, pg.enumItemsPrefix = "", ""
+	pg.goName = goident.SchemaName(&schema, name, sg.mangler)
+	if renamed, ok := sg.propertyGoNames[name]; ok {
+		pg.goName = renamed
+	}
+	if sg.propertyNumbered[name] {
+		pg.Name, pg.specName = pg.goName, name
+	}
+	pg.ValueExpr = pg.ValueExpr + "." + pg.goName
 	pg.Schema = schema
 	pg.IsProperty = true
-	pg.constPlace = ""
-	if slices.Contains(sg.Schema.Required, name) {
-		pg.Required = true
-	}
+	// not the status of the parent: the context of an allOf member has the one of the property that holds the allOf
+	pg.Required = slices.Contains(sg.Schema.Required, name)
 	return pg
 }
 
@@ -646,7 +1057,9 @@ func (sg *schemaGenContext) NewCompositionBranch(schema spec.Schema, index int) 
 	if sg.Name != sg.TypeResolver.ModelName {
 		pg.Name = sg.Name + pg.Name
 	}
+	pg.typeName = sg.ownerTypeName() // the properties of a member go into the composed type
 	pg.Index = index
+	pg.isComposition = true
 	return pg
 }
 
@@ -664,7 +1077,6 @@ func (sg *schemaGenContext) NewAdditionalProperty(schema spec.Schema) *schemaGen
 		pg.Path = sg.Path + "+\".\"+" + pg.KeyVar
 	}
 	pg.IsElem = true
-	pg.constPlace = "value"
 	// propagates the special IsNullable override for maps of slices and
 	// maps of aliased types.
 	pg.GenSchema.IsMapNullOverride = sg.GenSchema.IsMapNullOverride
@@ -675,7 +1087,8 @@ func (sg *schemaGenContext) MergeResult(other *schemaGenContext, liftsRequired b
 	sg.GenSchema.HasValidations = sg.GenSchema.HasValidations || mergeValidation(other)
 	sg.GenSchema.HasContextValidations = sg.GenSchema.HasContextValidations || other.GenSchema.HasContextValidations
 
-	if liftsRequired && other.GenSchema.AdditionalProperties != nil && other.GenSchema.AdditionalProperties.Required {
+	if liftsRequired && other.GenSchema.AdditionalProperties != nil && other.GenSchema.AdditionalProperties.Required &&
+		!other.isFlatMemberOfPolymorphic() { // the map of a flat member is a field of the impl struct, never required
 		sg.GenSchema.Required = true
 	}
 	if liftsRequired && other.GenSchema.Required {
@@ -712,8 +1125,15 @@ func (sg *schemaGenContext) shallowClone() *schemaGenContext {
 		pg.Container = sg.Name
 	}
 	pg.GenSchema = GenSchema{StructTags: sg.StructTags}
+	pg.goName = ""
+	pg.tupleLen = 0
+	pg.specName = ""
+	pg.propertyGoNames = nil
+	pg.propertyNumbered = nil
+	pg.structNames = nil
 	pg.Dependencies = nil
 	pg.Named = false
+	pg.isComposition = false
 	pg.Index = 0
 	pg.IsTuple = false
 	pg.IncludeValidator = sg.IncludeValidator
@@ -751,8 +1171,18 @@ func (sg *schemaGenContext) schemaValidations() sharedValidations {
 
 //nolint:gocognit,gocyclo,cyclop,maintidx // maintainers: refactor
 func (sg *schemaGenContext) buildProperties() error {
-	for k, v := range sg.Schema.Properties {
-		vv := v
+	if sg.tupleLen > 0 {
+		sg.GenSchema.Properties = make(GenSchemaList, sg.tupleLen)
+	}
+
+	if err := sg.resolvePropertyNames(); err != nil {
+		return err
+	}
+
+	// in a stable order: the types hoisted from the properties get unique names in this order
+	for _, k := range slices.Sorted(maps.Keys(sg.Schema.Properties)) {
+		vv := sg.Schema.Properties[k]
+		v := vv
 
 		// check if this requires de-anonymizing, if so lift this as a new struct and extra schema
 		tpe, err := sg.TypeResolver.ResolveSchema(&vv, true, sg.IsTuple || slices.Contains(sg.Schema.Required, k))
@@ -764,15 +1194,32 @@ func (sg *schemaGenContext) buildProperties() error {
 		}
 
 		var hasValidation bool
-		if tpe.IsComplexObject && tpe.IsAnonymous && len(v.Properties) > 0 {
-			// this is an anonymous complex construct: build a new type for it
-			pg := sg.makeNewStruct(sg.makeRefName()+sg.mangler.GoName(k), v)
-			pg.IsTuple = sg.IsTuple
-			if sg.Path != "" {
-				pg.Path = sg.Path + "+ \".\"+" + fmt.Sprintf("%q", k)
-			} else {
-				pg.Path = fmt.Sprintf("%q", k)
+		typeSuffix := k // names the types hoisted from the property
+		if sg.propertyNumbered[k] {
+			typeSuffix = sg.propertyGoNames[k]
+		}
+		inferred := sg.ownerTypeName() + sg.mangler.ExportedName(typeSuffix) // the prefix of the constants of an inline enum
+		enumType, isEnumType, err := sg.enumTypeName(&vv, &tpe, sg.Name+"."+k, inferred)
+		if err != nil {
+			return err
+		}
+
+		switch {
+		case isEnumType:
+			// an inline enum with a defined type: hoist it as a new type, and refer to it
+			field, err := sg.makeNewEnumType(enumType, inferred, v)
+			if err != nil {
+				return err
 			}
+			vv = *field
+			hasValidation = true
+		case tpe.IsComplexObject && tpe.IsAnonymous &&
+			(len(v.Properties) > 0 || embedsRefMember(&v, sg.TypeResolver.objectAsMap) || sg.composesPolymorphicProperty(&v)):
+			// this is an anonymous complex construct: build a new type for it. An inline allOf that embeds a $ref
+			// member, or has a polymorphic property, needs JSON methods, which an anonymous struct cannot declare.
+			pg := sg.makeNewStruct(sg.makeRefName()+sg.mangler.GoName(typeSuffix), v)
+			// pg.Path stays empty: the validator of sg adds the path of the property to the errors of the new type
+			pg.IsTuple = sg.IsTuple
 			if err := pg.makeGenSchema(); err != nil {
 				return err
 			}
@@ -791,16 +1238,21 @@ func (sg *schemaGenContext) buildProperties() error {
 
 		emprop := sg.NewStructBranch(k, vv)
 		emprop.IsTuple = sg.IsTuple
+		emprop.enumItemsPrefix = sg.ownerTypeName() + emprop.goName + "Items"
 
 		if err := emprop.makeGenSchema(); err != nil {
 			return err
 		}
 
-		// whatever the validations says, if we have an any, do not validate
-		// NOTE: this may be the case when the type is left empty and we get a Enum validation.
-		if emprop.GenSchema.IsInterface || emprop.GenSchema.IsStream {
+		// whatever the validations says, if we have an any, do not validate, except its enum: the values may be
+		// compared without a type.
+		switch {
+		case hasUntypedEnum(&emprop.GenSchema):
+			emprop.GenSchema.HasValidations = true
+			sg.GenSchema.HasValidations = true
+		case emprop.GenSchema.IsStream || emprop.GenSchema.IsInterface:
 			emprop.GenSchema.HasValidations = false
-		} else if hasValidation || emprop.GenSchema.HasValidations || emprop.GenSchema.Required || emprop.GenSchema.IsAliased || len(emprop.GenSchema.AllOf) > 0 {
+		case hasValidation || emprop.GenSchema.HasValidations || emprop.GenSchema.Required || emprop.GenSchema.IsAliased || len(emprop.GenSchema.AllOf) > 0:
 			emprop.GenSchema.HasValidations = true
 			sg.GenSchema.HasValidations = true
 		}
@@ -831,13 +1283,13 @@ func (sg *schemaGenContext) buildProperties() error {
 				sch = rsch
 			}
 
-			if emprop.Discrimination != nil {
-				if _, ok := emprop.Discrimination.Discriminators[emprop.Schema.Ref.String()]; ok {
+			if m := emprop.polymorphismMemberOfRef(emprop.Schema.Ref); m != nil {
+				if m.Role.IsPolymorphic() {
+					// a root or an intermediate type: the property holds a polymorphic value
 					emprop.GenSchema.IsBaseType = true
 					emprop.GenSchema.IsNullable = false
 					emprop.GenSchema.HasBaseType = true
-				}
-				if _, ok := emprop.Discrimination.Discriminated[emprop.Schema.Ref.String()]; ok {
+				} else if m.Parent != "" {
 					emprop.GenSchema.IsSubType = true
 				}
 			}
@@ -850,7 +1302,7 @@ func (sg *schemaGenContext) buildProperties() error {
 			if err != nil {
 				return err
 			}
-			if ttpe.IsAliased {
+			if ttpe.IsAliased && !emprop.GenSchema.checksFormat() {
 				emprop.GenSchema.IsAliased = true
 			}
 
@@ -897,17 +1349,21 @@ func (sg *schemaGenContext) buildProperties() error {
 			// maintainers: when no other property than discriminator, there is no validation
 			emprop.GenSchema.IsNullable = false
 		}
-		if emprop.GenSchema.IsBaseType {
+		// a container of polymorphic values is decoded by the subType serializer of its owner, as a polymorphic value
+		// is. A composed type keeps the allOf serializer, which decodes its containers itself: the subType serializer
+		// would embed the members in one struct, and a member with its own UnmarshalJSON would hide the others.
+		isComposed := sg.isComposition || len(sg.Schema.AllOf) > 0
+		if emprop.GenSchema.IsBaseType || (emprop.GenSchema.PolyKind.IsContainer() && !isComposed) {
 			sg.GenSchema.HasBaseType = true
 		}
 		sg.MergeResult(emprop, false)
 
-		// when discriminated, data is accessed via a getter func
-		if emprop.GenSchema.HasDiscriminator {
+		// when discriminated, data is accessed via a getter func, except in a tuple, where it is a public field
+		if emprop.GenSchema.HasDiscriminator && !sg.IsTuple {
 			emprop.GenSchema.ValueExpression += asMethod
 		}
 
-		emprop.GenSchema.Extensions = emprop.Schema.Extensions
+		emprop.GenSchema.Extensions = maps.Clone(emprop.Schema.Extensions)
 
 		// set custom serializer tag
 		if customTag, found := tpe.Extensions[extensions.GoCustomTag]; found {
@@ -919,121 +1375,42 @@ func (sg *schemaGenContext) buildProperties() error {
 					"%s extension on %q must be a string, got %v: skipped", extensions.GoCustomTag, sg.Name, customTag)
 			}
 		}
-		sg.GenSchema.Properties = append(sg.GenSchema.Properties, emprop.GenSchema)
+		if sg.tupleLen > 0 {
+			// buildItems gives each inline tuple element the key P<index>. Its position is independent of x-order.
+			index, err := tupleElementIndex(k, sg.tupleLen)
+			if err != nil {
+				return err
+			}
+			sg.GenSchema.Properties[index] = emprop.GenSchema
+		} else {
+			sg.GenSchema.Properties = append(sg.GenSchema.Properties, emprop.GenSchema)
+		}
 	}
-	sort.Sort(sg.GenSchema.Properties)
+	if sg.tupleLen == 0 {
+		sort.Sort(sg.GenSchema.Properties)
+	}
 
 	return nil
 }
 
-//nolint:gocognit // maintainers: refactor
-func (sg *schemaGenContext) buildAllOf() error {
-	if len(sg.Schema.AllOf) == 0 {
-		return nil
+func tupleElementIndex(key string, tupleLen int) (int, error) {
+	suffix, ok := strings.CutPrefix(key, tupleElementPrefix)
+	index, err := strconv.Atoi(suffix)
+	if !ok || err != nil || suffix != strconv.Itoa(index) {
+		return 0, fmt.Errorf("unexpected tuple property key %q", key)
+	}
+	if index < 0 || index >= tupleLen {
+		return 0, fmt.Errorf("tuple property key %q out of range for length %d", key, tupleLen)
 	}
 
-	var hasArray, hasNonArray int
-
-	sort.Sort(sg.GenSchema.AllOf)
-	if sg.Container == "" {
-		sg.Container = sg.Name
-	}
-	for i, schema := range sg.Schema.AllOf {
-		sch := schema
-		tpe, ert := sg.TypeResolver.ResolveSchema(&sch, sch.Ref.String() == "", false)
-		if ert != nil {
-			return ert
-		}
-
-		// check for multiple arrays in allOf branches.
-		// Although a valid JSON-Schema construct, it is not suited for serialization.
-		// This is the same if we attempt to serialize an array with another object.
-		// We issue a generation warning on this.
-		if tpe.IsArray {
-			hasArray++
-		} else {
-			hasNonArray++
-		}
-		if (tpe.IsAnonymous && len(sch.AllOf) > 0) || (sch.Ref.String() == "" && !tpe.IsComplexObject && (tpe.IsArray || tpe.IsInterface || tpe.IsPrimitive)) {
-			// cases where anonymous structures cause the creation of a new type:
-			// - nested allOf: this one is itself a AllOf: build a new type for it
-			// - anonymous simple types for edge cases: array, primitive, any
-			// NOTE: when branches are aliased or anonymous, the nullable property in the branch type is lost.
-			name := sg.mangler.VarName(goName(&sch, sg.makeRefName()+"AllOf"+strconv.Itoa(i)))
-			ng := sg.makeNewStruct(name, sch)
-			if err := ng.makeGenSchema(); err != nil {
-				return err
-			}
-
-			newsch := spec.RefProperty("#/definitions/" + ng.Name)
-			sg.Schema.AllOf[i] = *newsch
-
-			pg := sg.NewCompositionBranch(*newsch, i)
-			if err := pg.makeGenSchema(); err != nil {
-				return err
-			}
-
-			// lift extra schemas & validations from new type
-			pg.MergeResult(ng, true)
-
-			// lift validations when complex or ref'ed:
-			// - parent always calls its Validatable child
-			// - child may or may not have validations
-			//
-			// Exception: child is not Validatable when interface or stream
-			if !pg.GenSchema.IsInterface && !pg.GenSchema.IsStream {
-				sg.GenSchema.HasValidations = true
-			}
-
-			// add the newly created type to the list of schemas to be rendered inline
-			pg.ExtraSchemas[ng.Name] = ng.GenSchema
-
-			sg.MergeResult(pg, true)
-
-			sg.GenSchema.AllOf = append(sg.GenSchema.AllOf, pg.GenSchema)
-
-			continue
-		}
-
-		comprop := sg.NewCompositionBranch(sch, i)
-		if err := comprop.makeGenSchema(); err != nil {
-			return err
-		}
-		if comprop.GenSchema.IsMap && comprop.GenSchema.HasAdditionalProperties && comprop.GenSchema.AdditionalProperties != nil && !comprop.GenSchema.IsInterface {
-			// the anonymous branch is a map for AdditionalProperties: rewrite value expression
-			comprop.GenSchema.ValueExpression = comprop.GenSchema.ValueExpression + "." + comprop.GenSchema.GoName
-			comprop.GenSchema.AdditionalProperties.ValueExpression = comprop.GenSchema.ValueExpression + "[" + comprop.GenSchema.AdditionalProperties.KeyVar + "]"
-		}
-
-		// lift validations when complex or ref'ed
-		if (comprop.GenSchema.IsComplexObject || comprop.Schema.Ref.String() != "") && !comprop.GenSchema.IsInterface && !comprop.GenSchema.IsStream {
-			comprop.GenSchema.HasValidations = true
-		}
-		sg.MergeResult(comprop, true)
-		sg.GenSchema.AllOf = append(sg.GenSchema.AllOf, comprop.GenSchema)
-	}
-
-	if hasArray > 1 || (hasArray > 0 && hasNonArray > 0) {
-		sg.diagnostics.reportf(SeverityWarning, CodeAllOfConflict, "",
-			"allOf in %q has conflicting array definitions: its JSON serialization is not supported", sg.Container)
-	}
-
-	// AllOf types are always considered nullable, except when an extension says otherwise
-	if override, ok := sg.TypeResolver.isNullableOverride(&sg.Schema); ok {
-		sg.GenSchema.IsNullable = override
-	} else {
-		sg.GenSchema.IsNullable = true
-	}
-
-	// prevent IsAliased to bubble up (e.g. when a single branch is itself aliased)
-	const boundConsideredSingleBranch = 2
-	sg.GenSchema.IsAliased = sg.GenSchema.IsAliased && len(sg.GenSchema.AllOf) < boundConsideredSingleBranch
-
-	return nil
+	return index, nil
 }
 
 //nolint:gocognit,gocyclo,cyclop,maintidx // maintainers: refactor
 func (sg *schemaGenContext) buildAdditionalProperties() error {
+	// an object without properties may imply "additionalProperties: {}", as the type resolver does: with
+	// minProperties or maxProperties, --with-object-as-map or x-go-map.
+	sg.Schema.AdditionalProperties = impliedAdditionalProperties(&sg.Schema, sg.TypeResolver.objectAsMap)
 	if sg.Schema.AdditionalProperties == nil {
 		if sg.Schema.MinProperties == nil && sg.Schema.MaxProperties == nil {
 			return nil
@@ -1061,16 +1438,16 @@ func (sg *schemaGenContext) buildAdditionalProperties() error {
 	if addp.Schema == nil {
 		// this is for AdditionalProperties:true|false
 		if addp.Allows {
-			// additionalProperties: true is rendered as: map[string]any
+			// additionalProperties: true is rendered as: map[string]any. The values are any JSON value: an empty
+			// schema, not an object, which --with-object-as-map would render as a map.
 			addp.Schema = &spec.Schema{}
-
-			addp.Schema.Typed("object", "")
 			sg.GenSchema.HasAdditionalProperties = true
 			sg.GenSchema.IsComplexObject = false
 			sg.GenSchema.IsMap = true
 
+			field := sg.mapFieldName(sg.mangler.GoName(sg.Name + " additionalProperties"))
 			if !sg.IsElem && !sg.IsProperty {
-				sg.GenSchema.ValueExpression += "." + sg.mangler.GoName(sg.Name+" additionalProperties")
+				sg.GenSchema.ValueExpression += "." + field
 			}
 			cp := sg.NewAdditionalProperty(*addp.Schema)
 			cp.Name += "AdditionalProperties"
@@ -1080,12 +1457,20 @@ func (sg *schemaGenContext) buildAdditionalProperties() error {
 			}
 			sg.MergeResult(cp, false)
 			sg.GenSchema.AdditionalProperties = &cp.GenSchema
+			sg.GenSchema.MapField = field
 		}
 		return nil
 	}
 
-	if !sg.GenSchema.IsMap && (sg.GenSchema.IsAdditionalProperties && sg.Named) {
+	flat := sg.isFlatMemberOfPolymorphic()
+	if !sg.GenSchema.IsMap && (sg.GenSchema.IsAdditionalProperties && (sg.Named || flat)) {
 		// we have a complex object with an AdditionalProperties schema
+		field := sg.mapFieldName(sg.GenSchema.GoName)
+		if flat {
+			// the map is a field of the impl struct, named after the member as for additionalProperties: true
+			field = sg.mapFieldName(sg.mangler.GoName(sg.Name + " additionalProperties"))
+		}
+		sg.GenSchema.MapField = field
 
 		tpe, ert := sg.TypeResolver.ResolveSchema(addp.Schema, addp.Schema.Ref.String() == "", false)
 		if ert != nil {
@@ -1101,7 +1486,7 @@ func (sg *schemaGenContext) buildAdditionalProperties() error {
 			sg.MergeResult(pg, false)
 			sg.ExtraSchemas[pg.Name] = pg.GenSchema
 
-			sg.Schema.AdditionalProperties.Schema = spec.RefProperty("#/definitions/" + pg.Name)
+			sg.Schema.AdditionalProperties = withAdditional(sg.Schema.AdditionalProperties, spec.RefProperty("#/definitions/"+pg.Name))
 			sg.IsVirtual = true
 
 			comprop := sg.NewAdditionalProperty(*sg.Schema.AdditionalProperties.Schema)
@@ -1112,11 +1497,11 @@ func (sg *schemaGenContext) buildAdditionalProperties() error {
 			comprop.GenSchema.Required = true
 			comprop.GenSchema.HasValidations = true
 
-			comprop.GenSchema.ValueExpression = sg.GenSchema.ValueExpression + "." + sg.GenSchema.GoName + "[" + comprop.KeyVar + "]"
+			comprop.GenSchema.ValueExpression = sg.GenSchema.ValueExpression + "." + field + "[" + comprop.KeyVar + "]"
 
 			sg.GenSchema.AdditionalProperties = &comprop.GenSchema
 			sg.GenSchema.HasAdditionalProperties = true
-			sg.GenSchema.ValueExpression += "." + sg.GenSchema.GoName
+			sg.GenSchema.ValueExpression += "." + field
 
 			sg.MergeResult(comprop, false)
 
@@ -1124,7 +1509,7 @@ func (sg *schemaGenContext) buildAdditionalProperties() error {
 		}
 
 		// this is a regular named schema for AdditionalProperties
-		sg.GenSchema.ValueExpression += "." + sg.GenSchema.GoName
+		sg.GenSchema.ValueExpression += "." + field
 		comprop := sg.NewAdditionalProperty(*addp.Schema)
 		d := sg.TypeResolver.Doc
 		asch, err := analysis.Schema(analysis.SchemaOpts{
@@ -1143,8 +1528,16 @@ func (sg *schemaGenContext) buildAdditionalProperties() error {
 		sg.GenSchema.AdditionalProperties = &comprop.GenSchema
 		sg.GenSchema.AdditionalProperties.ValueExpression = sg.GenSchema.ValueExpression + "[" + comprop.KeyVar + "]"
 
+		values := sg.GenSchema.AdditionalProperties
+		isNamedContainer := addp.Schema.Ref.String() != "" && (values.IsArray || values.IsMap) && !values.IsInterface
+		if isNamedContainer {
+			// a $ref to a named array or map: call its Validate method, its elements are not known here
+			values.IsAliased = true
+			values.HasValidations = true
+		}
+
 		// rewrite value expression for arrays and arrays of arrays in maps (rendered as map[string][][]...)
-		if sg.GenSchema.AdditionalProperties.IsArray {
+		if values.IsArray && !isNamedContainer {
 			// maps of slices are where an override may take effect
 			if sg.GenSchema.AdditionalProperties.Items == nil {
 				return fmt.Errorf("items schema not defined for additional property in %q", sg.Name)
@@ -1161,6 +1554,10 @@ func (sg *schemaGenContext) buildAdditionalProperties() error {
 
 		// lift validation
 		if (sg.GenSchema.AdditionalProperties.IsComplexObject || sg.GenSchema.AdditionalProperties.IsAliased || sg.GenSchema.AdditionalProperties.Required) && !sg.GenSchema.AdditionalProperties.IsInterface && !sg.GenSchema.IsStream {
+			sg.GenSchema.HasValidations = true
+		}
+		if sg.GenSchema.AdditionalProperties.UntypedEnumValidator != "" {
+			sg.GenSchema.AdditionalProperties.HasValidations = true
 			sg.GenSchema.HasValidations = true
 		}
 		return nil
@@ -1210,16 +1607,67 @@ func (sg *schemaGenContext) buildAdditionalProperties() error {
 	return nil
 }
 
+// isFlatMemberOfPolymorphic tells if sg builds an inline allOf member of a base or intermediate type. The impl struct of
+// such a type holds the properties and the map of the member as its own fields: an interface cannot embed a struct.
+func (sg *schemaGenContext) isFlatMemberOfPolymorphic() bool {
+	return sg.isComposition && sg.Schema.Ref.String() == "" && sg.Name == "AO"+strconv.Itoa(sg.Index) &&
+		sg.polymorphism.Role(sg.TypeResolver.ModelName).IsPolymorphic()
+}
+
 func (sg *schemaGenContext) makeNewStruct(name string, schema spec.Schema) *schemaGenContext {
-	sp := sg.TypeResolver.Doc.Spec()
+	return sg.makeNewType(sg.uniqueTypeName(sg.newTypeName(name), &schema), schema)
+}
+
+// uniqueTypeName returns name, or a new name when another definition of the spec already has it: a definition of the
+// spec, or a type hoisted from another anonymous schema, e.g. the items of a property blueprintInputs and the items
+// of the property inputs of a property blueprint. The new name is name with the suffix Alt, Alt2, ... and a
+// [CodeNameConflict] warning.
+//
+// A definition equal to schema keeps the name: the same anonymous schema, hoisted again when another definition
+// builds it, e.g. a subtype that builds the properties of its base type.
+func (sg *schemaGenContext) uniqueTypeName(name string, schema *spec.Schema) string {
+	definitions := sg.TypeResolver.Doc.Spec().Definitions
+	taken := func(candidate string) bool {
+		existing, ok := definitions[candidate]
+
+		return ok && !reflect.DeepEqual(existing, *schema)
+	}
+	if !taken(name) {
+		return name
+	}
+
+	const firstNumbered = 2
+	unique := name + "Alt"
+	for n := firstNumbered; taken(unique); n++ {
+		unique = name + "Alt" + strconv.Itoa(n)
+	}
+	sg.diagnostics.reportf(SeverityWarning, CodeNameConflict, "",
+		"the type %s for an anonymous schema of %s has the name of another type: it is renamed %s",
+		name, sg.TypeResolver.ModelName, unique)
+
+	return unique
+}
+
+// newTypeName returns the Go name of a type hoisted from an anonymous schema of sg: name, prefixed with the model
+// when sg is nested in it.
+func (sg *schemaGenContext) newTypeName(name string) string {
 	name = sg.mangler.GoName(name)
 	if sg.TypeResolver.ModelName != sg.Name {
 		name = sg.mangler.GoName(sg.TypeResolver.ModelName + " " + name)
 	}
+
+	return name
+}
+
+// makeNewType adds schema to the definitions of the spec under name, and returns the context that builds it as a
+// named type, rendered with sg.
+func (sg *schemaGenContext) makeNewType(name string, schema spec.Schema) *schemaGenContext {
+	sp := sg.TypeResolver.Doc.Spec()
 	if sp.Definitions == nil {
 		sp.Definitions = make(spec.Definitions)
 	}
 	sp.Definitions[name] = schema
+	sg.polymorphism.addHoisted(name, schema)
 	pg := schemaGenContext{
 		diagnostics:                sg.diagnostics,
 		Path:                       "",
@@ -1231,13 +1679,15 @@ func (sg *schemaGenContext) makeNewStruct(name string, schema spec.Schema) *sche
 		Required:                   false,
 		Named:                      true,
 		ExtraSchemas:               make(map[string]GenSchema),
-		Discrimination:             sg.Discrimination,
+		polymorphism:               sg.polymorphism,
 		Container:                  sg.Container,
 		IncludeValidator:           sg.IncludeValidator,
 		IncludeModel:               sg.IncludeModel,
 		StrictAdditionalProperties: sg.StrictAdditionalProperties,
-		ValidationConstants:        sg.ValidationConstants,
+		WantsEnumTypes:             sg.WantsEnumTypes,
+		WantsDeepCopy:              sg.WantsDeepCopy, // the enclosing type calls the DeepCopy method of this one
 		StructTags:                 sg.StructTags,
+		stopOnNameConflict:         sg.stopOnNameConflict,
 		mangler:                    sg.mangler,
 		pascalize:                  sg.pascalize,
 		jsonify:                    sg.jsonify,
@@ -1252,9 +1702,39 @@ func (sg *schemaGenContext) makeNewStruct(name string, schema spec.Schema) *sche
 }
 
 func (sg *schemaGenContext) buildArray() error {
+	if got := sg.TypeResolver.firstType(&sg.Schema); got != array {
+		name := sg.Name
+		if model := sg.TypeResolver.ModelName; model != "" && model != name {
+			name = model + "." + name
+		}
+		if len(sg.Schema.Type) == 0 || sg.Schema.Type[0] == "" {
+			return fmt.Errorf("schema %q: items requires type: array, but type is missing", name)
+		}
+		return fmt.Errorf("schema %q: items requires type: array, got type %q", name, got)
+	}
+
 	tpe, err := sg.TypeResolver.ResolveSchema(sg.Schema.Items.Schema, true, false)
 	if err != nil {
 		return err
+	}
+
+	// an inline enum of items with a defined type: hoist it as a new type, and refer to it
+	inferred := sg.enumItemsPrefix // the prefix of the constants of an inline enum of items
+	if inferred == "" {
+		inferred = sg.ownerTypeName() + "Items"
+	}
+	enumType, isEnumType, err := sg.enumTypeName(sg.Schema.Items.Schema, &tpe, sg.Name+".items", inferred)
+	if err != nil {
+		return err
+	}
+	if isEnumType {
+		field, err := sg.makeNewEnumType(enumType, inferred, *sg.Schema.Items.Schema)
+		if err != nil {
+			return err
+		}
+		sg.Schema.Items = withItems(sg.Schema.Items, field)
+
+		return sg.makeGenSchema()
 	}
 
 	// check if the element is a complex object, if so generate a new type for it
@@ -1265,7 +1745,7 @@ func (sg *schemaGenContext) buildArray() error {
 		}
 		sg.MergeResult(pg, false)
 		sg.ExtraSchemas[pg.Name] = pg.GenSchema
-		sg.Schema.Items.Schema = spec.RefProperty("#/definitions/" + pg.Name)
+		sg.Schema.Items = withItems(sg.Schema.Items, spec.RefProperty("#/definitions/"+pg.Name))
 		sg.IsVirtual = true
 		return sg.makeGenSchema()
 	}
@@ -1286,7 +1766,9 @@ func (sg *schemaGenContext) buildArray() error {
 
 	sg.MergeResult(elProp, false)
 
-	sg.GenSchema.IsBaseType = elProp.GenSchema.IsBaseType
+	// only a flat array of a base type is read through an accessor: a deeper array is a container, decoded by its owner
+	// like a map
+	sg.GenSchema.IsBaseType = elProp.GenSchema.IsBaseType && !elProp.GenSchema.IsArray
 	// ItemsEnum is the enum of the innermost items, through nested arrays: every depth calls the same
 	// validate<Name>ItemsEnum helper.
 	sg.GenSchema.ItemsEnum = elProp.GenSchema.Enum
@@ -1302,6 +1784,10 @@ func (sg *schemaGenContext) buildArray() error {
 		sg.GenSchema.GoType = "[]*" + elProp.GenSchema.GoType
 	} else {
 		sg.GenSchema.GoType = "[]" + elProp.GenSchema.GoType
+	}
+	if sg.GenSchema.ElemType != nil {
+		// the element is a pointer when the slice says so: the template picks validate.UniqueScalarPointerItems from it
+		sg.GenSchema.ElemType.IsNullable = elProp.GenSchema.IsNullable
 	}
 
 	sg.GenSchema.IsArray = true
@@ -1325,7 +1811,11 @@ func (sg *schemaGenContext) buildArray() error {
 		schemaCopy.HasValidations = true
 	}
 
-	if (elProp.Schema.Ref.String() != "" || elProp.GenSchema.IsAliased) && !elProp.GenSchema.IsInterface && !elProp.GenSchema.IsStream {
+	if delegatesValidation(&elProp.Schema, &elProp.GenSchema) {
+		schemaCopy.HasValidations = true
+	}
+
+	if elProp.GenSchema.UntypedEnumValidator != "" {
 		schemaCopy.HasValidations = true
 	}
 
@@ -1413,12 +1903,14 @@ func (sg *schemaGenContext) buildItems() error {
 	sch.Typed("object", "")
 	sch.Properties = make(map[string]spec.Schema, len(sg.Schema.Items.Schemas))
 	for i, v := range sg.Schema.Items.Schemas {
-		sch.Required = append(sch.Required, "P"+strconv.Itoa(i))
-		sch.Properties["P"+strconv.Itoa(i)] = v
+		name := tupleElementPrefix + strconv.Itoa(i)
+		sch.Required = append(sch.Required, name)
+		sch.Properties[name] = v
 	}
 	sch.AdditionalItems = sg.Schema.AdditionalItems
 	tup := sg.makeNewStruct(sg.GenSchema.Name+"Tuple"+strconv.Itoa(sg.Index), sch)
 	tup.IsTuple = true
+	tup.tupleLen = len(sg.Schema.Items.Schemas)
 	if err := tup.makeGenSchema(); err != nil {
 		return err
 	}
@@ -1452,7 +1944,7 @@ func (sg *schemaGenContext) buildAdditionalItems() error {
 			if err := pg.makeGenSchema(); err != nil {
 				return err
 			}
-			sg.Schema.AdditionalItems.Schema = spec.RefProperty("#/definitions/" + pg.Name)
+			sg.Schema.AdditionalItems = withAdditional(sg.Schema.AdditionalItems, spec.RefProperty("#/definitions/"+pg.Name))
 			pg.GenSchema.HasValidations = true
 			sg.MergeResult(pg, false)
 			sg.ExtraSchemas[pg.Name] = pg.GenSchema
@@ -1489,7 +1981,7 @@ func (sg *schemaGenContext) buildXMLNameWithTags() error {
 	// - struct tags CLI option contains xml
 	// - XML object present in spec for this schema
 	if sg.WithXML || slices.Contains(sg.StructTags, "xml") || sg.Schema.XML != nil {
-		sg.GenSchema.XMLName = sg.Name
+		sg.GenSchema.XMLName = cmp.Or(sg.specName, sg.Name)
 
 		if sg.Schema.XML != nil {
 			if sg.Schema.XML.Name != "" {
@@ -1514,12 +2006,13 @@ func (sg *schemaGenContext) shortCircuitNamedRef() (bool, error) {
 		return false, nil
 	}
 
-	// Simple aliased types (arrays, maps and primitives)
+	// Simple aliased types (arrays, maps and primitives), and external types
 	//
 	// Before deciding to make a struct with a composition branch (below),
-	// check if the $ref points to a simple type or polymorphic (base) type.
+	// check if the $ref points to a simple type, a polymorphic (base) type or an external type (x-go-type) that is not
+	// an object.
 	//
-	// If this is the case, just realias this simple type, without creating a struct.
+	// If this is the case, just realias this type, without creating a struct.
 	//
 	// In templates this case is identified by .IsSuperAlias = true
 	asch, era := analysis.Schema(analysis.SchemaOpts{
@@ -1531,7 +2024,13 @@ func (sg *schemaGenContext) shortCircuitNamedRef() (bool, error) {
 		return false, era
 	}
 
-	if asch.IsArray || asch.IsMap || asch.IsKnownType || asch.IsBaseType {
+	externalRef, ert := classifyExternalRef(sg.TypeResolver.Doc.Spec(), &sg.Schema)
+	if ert != nil {
+		return false, ert
+	}
+
+	isSimple := asch.IsArray || asch.IsMap || asch.IsKnownType || asch.IsBaseType
+	if externalRef != externalRefStruct && (isSimple || externalRef == externalRefAlias) {
 		tpx, ers := sg.TypeResolver.ResolveSchema(&sg.Schema, false, true)
 		if ers != nil {
 			return false, ers
@@ -1548,8 +2047,10 @@ func (sg *schemaGenContext) shortCircuitNamedRef() (bool, error) {
 		tpe.IsCustomFormatter = false
 		tpe.IsBaseType = tpx.IsBaseType
 
-		tpe.GoType = sg.TypeResolver.goTypeName(path.Base(sg.Schema.Ref.String()))
-		tpe.Pkg = sg.TypeResolver.definitionPkg
+		// the Go type of the target: its definition, or the type set by x-go-type, which has no generated definition
+		tpe.GoType = tpx.GoType
+		tpe.Pkg = tpx.Pkg
+		tpe.PkgAlias = tpx.PkgAlias
 
 		tpe.IsNullable = tpx.IsNullable
 		tpe.IsNullableSet = tpx.IsNullableSet
@@ -1559,7 +2060,14 @@ func (sg *schemaGenContext) shortCircuitNamedRef() (bool, error) {
 
 		tpe.SwaggerType = tpx.SwaggerType
 		sch := spec.Schema{}
-		pg := sg.makeNewStruct(sg.Name, sch)
+		name := sg.newTypeName(sg.Name)
+		definitions := sg.TypeResolver.Doc.Spec().Definitions
+		definition, isDefinition := definitions[name]
+		pg := sg.makeNewType(name, sch)
+		if isDefinition {
+			// makeNewType wrote the empty schema over the definition: the types planned next resolve their $ref to it
+			definitions[name] = definition
+		}
 		if err := pg.makeGenSchema(); err != nil {
 			return true, err
 		}
@@ -1612,54 +2120,16 @@ func (sg *schemaGenContext) shortCircuitNamedRef() (bool, error) {
 	}
 	// we don't know the actual validation status yet. So assume true,
 	// unless we can infer that no Validate() method will be present
-	branch.GenSchema.HasValidations = !tpx.IsInterface && !tpx.IsStream
+	branch.GenSchema.HasValidations = !tpx.IsInterface && !tpx.IsStream && !tpx.SkipExternalValidation
+	branch.GenSchema.IsStrictExternal = sg.StrictAdditionalProperties && isClosedExternalRef(sg.TypeResolver.Doc.Spec(), &sg.Schema)
 	sg.GenSchema.AllOf = append(sg.GenSchema.AllOf, branch.GenSchema)
 
+	// Promoted methods take and return the embedded type, so the wrapper needs its own DeepCopy and DeepCopyInto.
+	sg.GenSchema.WantsDeepCopy = branch.GenSchema.WantsDeepCopy
+
+	sg.markYAMLInline([]int{0}, []spec.Schema{sg.Schema})
+
 	return true, nil
-}
-
-// liftSpecialAllOf attempts to simplify the rendering of allOf constructs by lifting simple things into the current schema.
-func (sg *schemaGenContext) liftSpecialAllOf() error {
-	// if there is only a $ref or a primitive and an x-isnullable schema then this is a nullable pointer
-	// so this should not compose several objects, just 1
-	// if there is a ref with a discriminator then we look for x-class on the current definition to know
-	// the value of the discriminator to instantiate the class
-	const boundConsideredSingleBranch = 2
-	if len(sg.Schema.AllOf) < boundConsideredSingleBranch {
-		return nil
-	}
-	var seenSchema int
-	var seenNullable bool
-	var schemaToLift spec.Schema
-
-	for _, schema := range sg.Schema.AllOf {
-		sch := schema
-		tpe, err := sg.TypeResolver.ResolveSchema(&sch, true, true)
-		if err != nil {
-			return err
-		}
-		if sg.TypeResolver.isNullable(&sch) {
-			seenNullable = true
-		}
-		if len(sch.Type) > 0 || len(sch.Properties) > 0 || sch.Ref.GetURL() != nil || len(sch.AllOf) > 0 {
-			seenSchema++
-			if seenSchema > 1 {
-				// won't do anything if several candidates for a lift
-				break
-			}
-			if (!tpe.IsAnonymous && tpe.IsComplexObject) || tpe.IsPrimitive {
-				// lifting complex objects here results in inlined structs in the model
-				schemaToLift = sch
-			}
-		}
-	}
-
-	if seenSchema == 1 {
-		// when there only a single schema to lift in allOf, replace the schema by its allOf definition
-		sg.Schema = schemaToLift
-		sg.GenSchema.IsNullable = seenNullable
-	}
-	return nil
 }
 
 func (sg *schemaGenContext) buildAliased() error {
@@ -1688,6 +2158,16 @@ func (sg *schemaGenContext) buildAliased() error {
 		sg.GenSchema.IsAliased = !strings.HasPrefix(sg.GenSchema.GoType, "[]")
 	}
 	return nil
+}
+
+// ownerTypeName returns the Go name of the type that the properties of sg go into: the type of sg, or the type an
+// allOf member or an operation body is merged into.
+func (sg *schemaGenContext) ownerTypeName() string {
+	if sg.typeName != "" {
+		return sg.typeName
+	}
+
+	return sg.newTypeName(sg.makeRefName())
 }
 
 func (sg schemaGenContext) makeRefName() string {
@@ -1777,6 +2257,8 @@ func (sg *schemaGenContext) buildMapOfNullable(sch *GenSchema) {
 
 //nolint:gocognit,gocyclo,cyclop,maintidx // maintainers: refactor
 func (sg *schemaGenContext) makeGenSchema() error {
+	sg.inlineAllOfMembers()
+
 	sg.GenSchema.Example = ""
 	if sg.Schema.Example != nil {
 		data, err := sg.jsonify(sg.Schema.Example)
@@ -1788,12 +2270,13 @@ func (sg *schemaGenContext) makeGenSchema() error {
 		sg.GenSchema.Example = strings.Trim(data, "\"")
 	}
 	sg.GenSchema.ExternalDocs = trimExternalDoc(sg.Schema.ExternalDocs)
+	sg.GenSchema.Extensions = maps.Clone(sg.Schema.Extensions)
 	sg.GenSchema.IsExported = true
 	sg.GenSchema.Path = sg.Path
 	sg.GenSchema.IndexVar = sg.IndexVar
 	sg.GenSchema.Location = body
 	sg.GenSchema.KeyVar = sg.KeyVar
-	sg.GenSchema.OriginalName = sg.Name
+	sg.GenSchema.OriginalName = cmp.Or(sg.specName, sg.Name)
 	sg.GenSchema.Name = sg.GoName()
 	sg.GenSchema.Title = sg.Schema.Title
 	sg.GenSchema.Description = trimBOM(sg.Schema.Description)
@@ -1812,7 +2295,24 @@ func (sg *schemaGenContext) makeGenSchema() error {
 	sg.GenSchema.IsElem = sg.IsElem
 	sg.GenSchema.IsProperty = sg.IsProperty
 	sg.GenSchema.GoName = goident.SchemaName(&sg.Schema, sg.Name, sg.mangler)
+	if sg.goName != "" {
+		sg.GenSchema.GoName = sg.goName
+	}
 	sg.GenSchema.ValueExpression = sg.ValueExpr
+
+	outer := sg.owner
+	sg.owner = sg.childrenOwner()
+	defer sg.setOwnerAndKind(outer)
+
+	if err := sg.liftSingleRefAllOfChildren(); err != nil {
+		return err
+	}
+
+	// a definition lifted to a $ref renders as the $ref, below
+	if e := sg.liftSpecialAllOf(); e != nil {
+		return e
+	}
+	nullableOverride := sg.GenSchema.IsNullable
 
 	var err error
 	returns, err := sg.shortCircuitNamedRef()
@@ -1823,11 +2323,6 @@ func (sg *schemaGenContext) makeGenSchema() error {
 		// short circuited on a resolved $ref
 		return nil
 	}
-
-	if e := sg.liftSpecialAllOf(); e != nil {
-		return e
-	}
-	nullableOverride := sg.GenSchema.IsNullable
 
 	if sg.Container == "" {
 		sg.Container = sg.GenSchema.Name
@@ -1849,24 +2344,34 @@ func (sg *schemaGenContext) makeGenSchema() error {
 	tpe.IsNullable = tpe.IsNullable || nullableOverride
 	sg.GenSchema.resolvedType = tpe
 	sg.GenSchema.IsBaseType = tpe.IsBaseType
+	sg.GenSchema.UntypedEnumValidator = sg.refUntypedEnumValidator(tpe)
 
 	// an interface (any) does not render its enum: only check the others
 	if !tpe.IsInterface {
-		if errEnum := checkEnum(&sg.Schema); errEnum != nil {
+		if errEnum := checkEnum(sg.TypeResolver.formats, &sg.Schema); errEnum != nil {
 			return fmt.Errorf("schema %q: %w", sg.Name, errEnum)
 		}
+		owner := sg.Name
+		if model := sg.TypeResolver.ModelName; model != "" && model != owner {
+			owner = model + "." + owner // as the enum declarations name it, e.g. Pet.status
+		}
+		warnInvalidValues(sg.diagnostics, sg.TypeResolver.Doc, sg.TypeResolver.formats, owner, &sg.Schema)
 	}
 	sg.GenSchema.HasDiscriminator = tpe.HasDiscriminator
 
 	// include format validations, excluding binary
 	sg.GenSchema.HasValidations = sg.GenSchema.HasValidations || hasFormatValidation(tpe)
 
-	// include context validations
-	sg.GenSchema.HasContextValidations = sg.GenSchema.HasContextValidations || hasContextValidations(&sg.Schema) && !tpe.IsInterface && !tpe.IsStream && !tpe.SkipExternalValidation
+	// include context validations: a $ref to the Go type of a format has no ContextValidate method
+	refersToFormat := sg.Schema.Ref.String() != "" && tpe.IsFormatType()
+	sg.GenSchema.HasContextValidations = sg.GenSchema.HasContextValidations || hasContextValidations(&sg.Schema) && !tpe.IsInterface && !tpe.IsStream && !tpe.SkipExternalValidation && !refersToFormat
 
 	// usage of a polymorphic base type is rendered with getter funcs on private properties.
 	// In the case of aliased types, the value expression remains unchanged to the receiver.
-	if tpe.IsArray && tpe.ElemType != nil && tpe.ElemType.IsBaseType && sg.GenSchema.ValueExpression != sg.GenSchema.ReceiverName {
+	// Only an array that is a property of its owner has an accessor: an array in a map or in another array has none,
+	// nor has a $ref to a named array, which is a public field.
+	if tpe.IsArray && tpe.ElemType != nil && tpe.ElemType.IsBaseType && sg.GenSchema.ValueExpression != sg.GenSchema.ReceiverName &&
+		sg.IsProperty && !sg.IsElem && sg.Schema.Ref.String() == "" {
 		sg.GenSchema.ValueExpression += asMethod
 	}
 
@@ -1881,13 +2386,12 @@ func (sg *schemaGenContext) makeGenSchema() error {
 			sg.GenSchema.Required = sg.Required
 			// assume we validate everything but interface and io.Reader - validation may be disabled by using the noValidation hint
 			sg.GenSchema.HasValidations = !tpe.IsInterface && !tpe.IsStream && !tpe.SkipExternalValidation
-			sg.GenSchema.IsAliased = sg.GenSchema.HasValidations
+			sg.GenSchema.IsAliased = sg.GenSchema.HasValidations && !tpe.isFormatType(extType)
 
 			sg.diagnostics.reportf(SeverityHint, CodeExternalType, "",
 				"type %s is external, with inferred spec type %s, referred to as %s", sg.GenSchema.Name, sg.GenSchema.GoType, extType)
 			sg.GenSchema.GoType = extType
 			sg.GenSchema.AliasedType = extType
-			sg.assignOwnValidationConstants()
 
 			// short circuit schema building for external types
 			return nil
@@ -1898,6 +2402,18 @@ func (sg *schemaGenContext) makeGenSchema() error {
 
 	if e := sg.buildAdditionalProperties(); e != nil {
 		return e
+	}
+	if sg.GenSchema.MapField == "" && sg.GenSchema.AdditionalProperties != nil {
+		// a map type, e.g. an allOf member with only additionalProperties: the field takes the name of its values
+		sg.GenSchema.MapField = sg.GenSchema.AdditionalProperties.GoName
+	}
+	if keys := sg.GenSchema.UndeclaredKeys; keys != nil && !keys.Reject && sg.GenSchema.AdditionalProperties != nil {
+		// an allOf with a map of its own (see [schemaGenContext.markMemberKeys]): the map keeps the undeclared keys
+		keys.Field = sg.GenSchema.MapField
+		if !sg.GenSchema.IsExported {
+			keys.Field += "Field" // as schemaBody names it
+		}
+		keys.Value = sg.GenSchema.AdditionalProperties
 	}
 
 	// rewrite value expression from top-down
@@ -1924,12 +2440,6 @@ func (sg *schemaGenContext) makeGenSchema() error {
 	sg.GenSchema.IsBaseType = sg.GenSchema.HasDiscriminator
 	sg.GenSchema.IsElem = prev.IsElem
 	sg.GenSchema.IsProperty = prev.IsProperty
-	sg.assignOwnValidationConstants()
-	// Children are prefixed with this type so a nested "name" does not collide
-	// with a "name" on the parent schema.
-	if sg.Named && sg.GenSchema.GoName != "" {
-		sg.constParent = sg.GenSchema.GoName
-	}
 
 	if err := sg.buildProperties(); err != nil {
 		return err
@@ -1964,9 +2474,11 @@ func (sg *schemaGenContext) makeGenSchema() error {
 	// but not for:
 	// - any
 	// - io.Reader
+	//
+	// When this changes, check the names reserved for the properties in [schemaGenContext.typeMethods].
 	gs := sg.GenSchema
 	sg.GenSchema.WantsMarshalBinary = !gs.IsInterface && !gs.IsStream && !gs.IsBaseType &&
-		(gs.IsTuple || gs.IsComplexObject || gs.IsAdditionalProperties || (gs.IsPrimitive && gs.IsAliased && gs.IsCustomFormatter && !strings.Contains(gs.Zero(), `("`)))
+		(gs.IsTuple || gs.IsComplexObject || gs.IsAdditionalProperties || (gs.IsPrimitive && gs.IsAliased && gs.IsCustomFormatter && !gs.IsStringFormat()))
 
 	// generate a fmt.Stringer String() method when the --with-stringer option is set.
 	// This opt-in renders the model field values (as JSON) rather than the Go syntax
@@ -1982,6 +2494,13 @@ func (sg *schemaGenContext) makeGenSchema() error {
 	// they already expose getters via the polymorphic path.
 	sg.GenSchema.WantsGetters = sg.WantsGetters && !gs.IsInterface && !gs.IsStream && !gs.IsBaseType &&
 		(gs.IsTuple || gs.IsComplexObject || gs.IsAdditionalProperties)
+
+	// generate the DeepCopy and DeepCopyInto methods when the --with-deep-copy option is set: on structs, tuples, named
+	// slices and maps, and on the private struct of a base type. Primitives and enums copy by assignment.
+	//
+	// When this changes, check the names reserved for the properties in [schemaGenContext.typeMethods].
+	sg.GenSchema.WantsDeepCopy = sg.WantsDeepCopy && !gs.IsInterface && !gs.IsStream && !gs.IsSuperAlias && !gs.IsEmbedded &&
+		(gs.IsTuple || gs.IsComplexObject || gs.IsAdditionalProperties || gs.IsArray || gs.IsMap || gs.IsBaseType || gs.isBytes())
 
 	sg.GenSchema.IsEnumCI = (sg.WantsEnumCI && sg.Schema.Validations().HasEnum()) || tpe.IsEnumCI
 
@@ -2055,4 +2574,43 @@ func mergeValidation(other *schemaGenContext) bool {
 		}
 	}
 	return other.GenSchema.HasValidations
+}
+
+// hasUntypedEnum tells if gs is an interface (any) with an enum: the only validation that applies to a value of any
+// type. Its other validations depend on the type of the value, and are dropped.
+func hasUntypedEnum(gs *GenSchema) bool {
+	return gs.IsInterface && !gs.IsStream && (len(gs.Enum) > 0 || gs.UntypedEnumValidator != "")
+}
+
+// refUntypedEnumValidator returns the function that checks the values of a $ref to a definition that is an interface
+// (any) with an enum, or empty when the schema is no such $ref. tpe is the type the $ref resolves to.
+func (sg *schemaGenContext) refUntypedEnumValidator(tpe resolvedType) string {
+	if sg.Schema.Ref.String() == "" || !tpe.IsInterface || tpe.IsStream || tpe.IsExternal {
+		return ""
+	}
+
+	target, err := spec.ResolveRef(sg.TypeResolver.Doc.Spec(), &sg.Schema.Ref)
+	if err != nil || target == nil || len(target.Enum) == 0 {
+		return ""
+	}
+
+	return untypedEnumValidator(tpe.GoType)
+}
+
+// withItems returns a copy of items with schema as its single schema. The schema being built shares its Items with the
+// spec: writing through the pointer would change the spec for every other definition that builds the same schema, so
+// that the first one to build it would hide its anonymous items from the others.
+func withItems(items *spec.SchemaOrArray, schema *spec.Schema) *spec.SchemaOrArray {
+	replaced := *items
+	replaced.Schema = schema
+
+	return &replaced
+}
+
+// withAdditional returns a copy of additional with schema, for the same reason as [withItems].
+func withAdditional(additional *spec.SchemaOrBool, schema *spec.Schema) *spec.SchemaOrBool {
+	replaced := *additional
+	replaced.Schema = schema
+
+	return &replaced
 }

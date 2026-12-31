@@ -93,10 +93,9 @@ func EachEntryOwnFirst(n *ast.MappingNode, fn func(value ast.Node, merged bool) 
 // EntriesOf returns the entries of n, in order.
 //
 // The codec ranges over this slice instead of n's iterators. Called through the [ast.MapNode] interface, an iterator
-// cannot be inlined, so the loop body moves to the heap with every variable it captures. In [EachMergedEntry] that
-// would put the map setToMapValue fills on the heap for each mapping of every document, merge or not. A
-// [ast.MappingNode] hands over its Values, and only a merge sequence builds a slice. The ast package keeps the same
-// function, unexported, for its own loops.
+// cannot be inlined, so the loop body moves to the heap with every variable it captures, for each mapping of every
+// document. A [ast.MappingNode] hands over its Values, and only a merge sequence builds a slice. The ast package keeps
+// the same function, unexported, for its own loops.
 func EntriesOf(n ast.MapNode) []*ast.MappingValueNode {
 	switch n := n.(type) {
 	case *ast.MappingNode:
@@ -130,27 +129,6 @@ func MapEntriesOwnFirst(n ast.MapNode) []MapEntry {
 	}
 
 	return append(own, merged...)
-}
-
-// EachMergedEntry calls fn for the entries a "<<" brings in.
-//
-// A mapping contributes its keys in the order it would read in on its own --
-// its own before the ones it merges itself -- so "<<: *b" where b is
-// "<<: *a" over "y: 2" brings y before a's x, which is the order ToJSON writes
-// and the order b reads as. A "<<" naming a sequence is folded into one MapNode
-// before it gets here and is read through in the order the fold made.
-func EachMergedEntry(value ast.MapNode, fn func(ast.Node) error) error {
-	if n, ok := value.(*ast.MappingNode); ok {
-		return EachEntryOwnFirst(n, func(v ast.Node, _ bool) error { return fn(v) })
-	}
-
-	for _, entry := range EntriesOf(value) {
-		if err := fn(entry); err != nil {
-			return err
-		}
-	}
-
-	return nil
 }
 
 // mergeEntry reports whether a mapping's entry is a "<<".

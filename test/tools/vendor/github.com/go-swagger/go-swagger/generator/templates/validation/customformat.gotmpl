@@ -1,5 +1,5 @@
 {{- if not .SkipExternalValidation }}{{/* an external type with the noValidation hint skips the format check too */}}
-if err := validate.FormatOf({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ printf "%q" .SwaggerFormat }}, {{ .ToString }}, formats); err != nil {
+if err := validate.FormatOf({{ .ErrPath }}, {{ printf "%q" .Location }}, {{ printf "%q" .RegistryFormat }}, {{ .ToString }}, formats); err != nil {
   return err
 }
 {{- end }}

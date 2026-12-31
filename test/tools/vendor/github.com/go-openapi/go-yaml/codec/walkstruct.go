@@ -21,6 +21,7 @@ import (
 	"github.com/go-openapi/go-yaml/ast"
 	yamlerrors "github.com/go-openapi/go-yaml/errors"
 	"github.com/go-openapi/go-yaml/internal/limits"
+	"github.com/go-openapi/go-yaml/internal/merges"
 	"github.com/go-openapi/go-yaml/parser"
 	"github.com/go-openapi/go-yaml/token"
 )
@@ -861,6 +862,8 @@ type heldMerge struct {
 	// alias is a copy of the token of the alias naming node, for limits.Values to count, and nil for a mapping
 	// written in place. The walk recycles the alias before the mapping closes.
 	alias *token.Token
+	// element marks an element of a merge sequence, which must be a mapping.
+	element bool
 }
 
 func (b *typedBuilder) holdMerge(top *typedFrame, node ast.Node, alias *token.Token) {
@@ -877,7 +880,7 @@ func (b *typedBuilder) applyMerges(top *typedFrame) error {
 	if len(top.merges) == 0 {
 		return nil
 	}
-	merges := top.merges
+	held := top.merges
 	top.merges = nil
 	b.pending--
 
@@ -886,73 +889,50 @@ func (b *typedBuilder) applyMerges(top *typedFrame) error {
 	at := len(b.stack) - 1
 	b.expanding++
 	defer func() { b.expanding-- }()
-	for _, held := range merges {
-		if err := b.mergeFrom(at, held.node, held.alias); err != nil {
-			return err
-		}
-	}
 
-	return nil
+	return merges.Fold(held, func(src heldMerge) ([]heldMerge, error) { return b.mergeFrom(at, src) })
 }
 
-// mergeFrom writes the entries of node, a mapping, into the frame at index i.
-// It writes the node's own entries first, then the entries merged by its own
-// "<<", in the order used by rangeMergedEntries on the tree. alias is the token
-// of the alias through which node was reached, for limits.Values to count, and
-// nil for a mapping written in place.
-func (b *typedBuilder) mergeFrom(i int, node ast.Node, alias *token.Token) error {
+// mergeFrom writes the entries of src, a mapping, into the frame at index i, and returns the sources of its own "<<"
+// keys. A sequence of mappings writes nothing, and returns its elements.
+//
+// src.alias is the token of the alias through which the node was reached, for limits.Values to count, and nil for a
+// mapping written in place.
+func (b *typedBuilder) mergeFrom(i int, src heldMerge) ([]heldMerge, error) {
+	node, alias := src.node, src.alias
+	if n, isAlias := node.(*ast.AliasNode); isAlias {
+		anchored, known := b.named(astutils.AnchorName(n.Value))
+		if _, isMapping := anchored.node.(*ast.MappingNode); !known || !isMapping {
+			return nil, b.fail(errNeedsTheTree)
+		}
+		node, alias = anchored.node, n.GetToken()
+	}
+
+	var nested []heldMerge
 	switch n := node.(type) {
+	case *ast.SequenceNode:
+		if src.element {
+			return nil, b.fail(errNeedsTheTree)
+		}
+		for _, one := range n.Values {
+			nested = append(nested, heldMerge{node: one, alias: alias, element: true})
+		}
 	case *ast.MappingNode:
-		var nested []ast.Node
 		for _, entry := range n.Values {
 			if entry.Key != nil && entry.Key.IsMergeKey() {
-				nested = append(nested, entry.Value)
+				nested = append(nested, heldMerge{node: entry.Value, alias: alias})
 
 				continue
 			}
 			if err := b.mergeEntry(i, entry.Key, entry.Value, alias); err != nil {
-				return err
+				return nil, err
 			}
 		}
-		for _, value := range nested {
-			if err := b.mergeNested(i, value, alias); err != nil {
-				return err
-			}
-		}
-
-		return nil
-	case *ast.AliasNode:
-		anchored, known := b.named(astutils.AnchorName(n.Value))
-		if !known {
-			return b.fail(errNeedsTheTree)
-		}
-		if _, isMapping := anchored.node.(*ast.MappingNode); !isMapping {
-			return b.fail(errNeedsTheTree)
-		}
-
-		return b.mergeFrom(i, anchored.node, n.GetToken())
 	default:
-		return b.fail(errNeedsTheTree)
-	}
-}
-
-// mergeNested writes the node named by a "<<" inside a merged mapping: a mapping,
-// an alias of one, or a sequence of either.
-func (b *typedBuilder) mergeNested(i int, value ast.Node, alias *token.Token) error {
-	seq, isSeq := value.(*ast.SequenceNode)
-	if !isSeq {
-		return b.mergeFrom(i, value, alias)
-	}
-	for _, one := range seq.Values {
-		if _, isSeq := one.(*ast.SequenceNode); isSeq {
-			return b.fail(errNeedsTheTree)
-		}
-		if err := b.mergeFrom(i, one, alias); err != nil {
-			return err
-		}
+		return nil, b.fail(errNeedsTheTree)
 	}
 
-	return nil
+	return nested, nil
 }
 
 // namedKind records the kind of a key that is not a string, written by a struct or a map frame. See mergeOver.

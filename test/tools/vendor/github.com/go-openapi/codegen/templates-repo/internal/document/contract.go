@@ -147,7 +147,7 @@ func (w *walker) rangeBranch(node *parse.RangeNode, item string, vars scope) {
 		switch declarations := node.Pipe.Decl; len(declarations) {
 		case 1:
 			inner[declarations[0].Ident[0]] = item
-		case 2: //nolint:mnd // an index and an element
+		case 2: // an index and an element
 			inner[declarations[0].Ident[0]] = ""
 			inner[declarations[1].Ident[0]] = item
 		}
@@ -245,7 +245,7 @@ func (w *walker) chain(node *parse.ChainNode, dot string, vars scope) {
 // "$" stands for the data the template was executed on, wherever it is read from: a range or a
 // with rebinds the dot, never "$". Any other variable stands for the path it was declared with.
 func (w *walker) variable(node *parse.VariableNode, vars scope) {
-	if len(node.Ident) < 2 { //nolint:mnd // a lone variable reads no path of its own
+	if len(node.Ident) < 2 { // a lone variable reads no path of its own
 		return
 	}
 

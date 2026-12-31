@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"github.com/go-openapi/analysis"
 	"github.com/go-openapi/loads"
 	"github.com/go-openapi/spec"
+	"github.com/go-swagger/go-swagger/generator/internal/extensions"
 	"github.com/go-swagger/go-swagger/generator/internal/naming"
 	"github.com/go-swagger/go-swagger/generator/internal/pkgnames"
 	"github.com/go-swagger/go-swagger/generator/internal/specs"
@@ -34,7 +36,7 @@ func GenerateServer(name string, modelNames, operationIDs []string, opts *GenOpt
 	if err := generator.checkServerRoutes(operationIDs); err != nil {
 		return err
 	}
-	return opts.summarize(generator.Generate())
+	return opts.finish(generator.Generate())
 }
 
 // GenerateSupport generates the supporting files for an API.
@@ -48,7 +50,7 @@ func GenerateSupport(name string, modelNames, operationIDs []string, opts *GenOp
 	if err := generator.checkServerRoutes(operationIDs); err != nil {
 		return err
 	}
-	return opts.summarize(generator.GenerateSupport(nil))
+	return opts.finish(generator.GenerateSupport(nil))
 }
 
 type appGenerator struct {
@@ -94,6 +96,7 @@ func newAppGenerator(name string, modelNames, operationIDs []string, opts *GenOp
 	if err != nil {
 		return nil, err
 	}
+	analyzed = prepareHierarchies(specDoc, analyzed, opts) // the served spec stays as written
 
 	models, err := specs.GatherModels(specDoc, modelNames)
 	if err != nil {
@@ -229,7 +232,7 @@ func (a *appGenerator) GenerateSupport(ap *GenApp) error {
 		app = &ca
 	}
 
-	baseImport, err := a.GenOpts.LanguageOpts.BaseImport(a.Target)
+	baseImport, err := a.GenOpts.targetImport()
 	if err != nil {
 		return errTarget(a.Target, err)
 	}
@@ -268,7 +271,13 @@ func (a *appGenerator) makeSecuritySchemes() (GenSecuritySchemes, error) {
 			requiredSecuritySchemes[scheme] = *req
 		}
 	}
-	return gatherSecuritySchemes(requiredSecuritySchemes, a.Name, a.Principal, a.Receiver, pkgnames.PrincipalIsNullable(a.GenOpts.Principal, a.GenOpts.PrincipalCustomIface))
+
+	goNames, err := securitySchemeNames(a.GenOpts, a.Analyzed, a.SpecDoc.Spec().SecurityDefinitions)
+	if err != nil {
+		return nil, err
+	}
+
+	return gatherSecuritySchemes(requiredSecuritySchemes, goNames, a.Name, a.Principal, a.Receiver, pkgnames.PrincipalIsNullable(a.GenOpts.Principal, a.GenOpts.PrincipalCustomIface))
 }
 
 //nolint:gocognit,gocyclo,cyclop,maintidx // maintainers: refactor
@@ -292,7 +301,7 @@ func (a *appGenerator) makeCodegenApp() (GenApp, error) {
 		// on non-go target, we skip this check on imports
 		var err error
 
-		baseImport, err = a.GenOpts.LanguageOpts.BaseImport(a.Target)
+		baseImport, err = a.GenOpts.targetImport()
 		if err != nil {
 			return GenApp{}, errTarget(a.Target, err)
 		}
@@ -321,10 +330,12 @@ func (a *appGenerator) makeCodegenApp() (GenApp, error) {
 		imports[implAlias] = a.GenOpts.ImplementationPackage
 	}
 
-	sharedAnalysis := newModelAnalysis(a.SpecDoc, a.Analyzed, a.GenOpts)
+	sharedAnalysis := newModelAnalysis(a.SpecDoc, a.GenOpts)
 
 	genModels := make(GenDefinitions, 0, len(a.Models))
-	for mn, m := range a.Models {
+	// in a stable order: the types hoisted from anonymous schemas get unique names in this order
+	for _, mn := range slices.Sorted(maps.Keys(a.Models)) {
+		m := a.Models[mn]
 		model, errDef := makeGenDefinitionWithAnalysis(
 			mn,
 			a.ModelsPackage,
@@ -351,12 +362,21 @@ func (a *appGenerator) makeCodegenApp() (GenApp, error) {
 		}
 	}
 
+	a.GenOpts.importCustomFormats(imports)
+
 	if err := pkgnames.EnsureDedupedImports(defaultImports, imports); err != nil {
-		// guard against internal dev errors
 		return GenApp{}, err
 	}
 
 	sort.Sort(genModels)
+
+	modelPtrs := make([]*GenDefinition, len(genModels))
+	for i := range genModels {
+		modelPtrs[i] = &genModels[i]
+	}
+	if err := checkModelNames(a.GenOpts.StopOnNameConflict, a.GenOpts.diagnostics, a.GenOpts.ModelPackage, modelPtrs); err != nil {
+		return GenApp{}, err
+	}
 
 	genOps := make(GenOperations, 0, len(a.Operations))
 	consumesIndex := make(map[string][]string)
@@ -415,6 +435,9 @@ func (a *appGenerator) makeCodegenApp() (GenApp, error) {
 
 		op.ReceiverName = receiver
 		op.Tags = tags // ordered tags for this operation, possibly filtered by CLI params
+		if _, overridden := o.Extensions[extensions.GoOperationTag]; !overridden && !a.GenOpts.SkipTagPackages && len(tags) > 0 {
+			op.specTag = tags[0] // analyzeTags names the package after this tag
+		}
 
 		allConsumes := pruneEmpty(op.ConsumesMediaTypes)
 		if bldr.DefaultConsumes != "" {
@@ -507,6 +530,7 @@ func (a *appGenerator) makeCodegenApp() (GenApp, error) {
 			Imports:        imports,
 			RootPackage:    a.APIPackage,
 			GenOpts:        a.GenOpts,
+			Extensions:     tagExtensions(sw.Tags, vv),
 		}
 
 		if a.GenOpts.IsClient {
@@ -522,6 +546,13 @@ func (a *appGenerator) makeCodegenApp() (GenApp, error) {
 		opGroups = append(opGroups, opGroup)
 	}
 	sort.Sort(opGroups)
+
+	for _, opGroup := range opGroups {
+		if err := checkOperationNames(a.GenOpts.StopOnNameConflict, a.GenOpts.diagnostics, a.GenOpts.LanguageOpts.Mangler,
+			opGroup.Name, opGroup.Operations); err != nil {
+			return GenApp{}, err
+		}
+	}
 
 	var collectedSchemes, extraSchemes []string
 	for _, op := range genOps {
@@ -576,9 +607,26 @@ func (a *appGenerator) makeCodegenApp() (GenApp, error) {
 		SwaggerJSON:                string(a.flatSpec),
 		ExcludeSpec:                a.GenOpts.ExcludeSpec,
 		GenOpts:                    a.GenOpts,
+		Extensions:                 maps.Clone(sw.Extensions),
 
 		PrincipalIsNullable: pkgnames.PrincipalIsNullable(a.GenOpts.Principal, a.GenOpts.PrincipalCustomIface),
 	}, nil
+}
+
+// tagExtensions returns a copy of the vendor extensions of the spec tag that names a group of operations.
+// When several tags lead to the same package, the first operation of the group decides.
+func tagExtensions(tags []spec.Tag, ops GenOperations) map[string]any {
+	if len(ops) == 0 || ops[0].specTag == "" {
+		return nil
+	}
+
+	for _, tag := range tags {
+		if tag.Name == ops[0].specTag {
+			return maps.Clone(tag.Extensions)
+		}
+	}
+
+	return nil
 }
 
 func trimExternalDoc(in *spec.ExternalDocumentation) *spec.ExternalDocumentation {

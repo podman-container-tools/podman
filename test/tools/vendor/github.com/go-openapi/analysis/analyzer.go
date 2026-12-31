@@ -6,14 +6,15 @@ package analysis
 import (
 	"fmt"
 	"maps"
+	"net/http"
 	slashpath "path"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/go-openapi/analysis/internal/flatten/normalize"
 	"github.com/go-openapi/jsonpointer"
 	"github.com/go-openapi/spec"
-	"github.com/go-openapi/swag/mangling"
 )
 
 const (
@@ -147,6 +148,36 @@ func (p *enumAnalysis) addSchemaEnum(key string, enum []any) {
 	p.addEnum(key, enum)
 }
 
+// TypedFormat represents a Swagger format validation, together with the type declared next to it.
+type TypedFormat struct {
+	// Type is the declared type. It is empty when the spec declares none.
+	//
+	// Parameters, headers and their items declare at most one type. A schema may declare several.
+	Type   spec.StringOrArray
+	Format string
+}
+
+type formatAnalysis struct {
+	allFormats map[string]TypedFormat
+}
+
+func (f *formatAnalysis) addFormat(key string, types spec.StringOrArray, format string) {
+	f.allFormats["#"+key] = TypedFormat{Type: types, Format: format}
+}
+
+func (f *formatAnalysis) addSimpleFormat(key string, simple *spec.SimpleSchema) {
+	if simple.Format == "" {
+		return
+	}
+
+	var types spec.StringOrArray
+	if simple.Type != "" {
+		types = spec.StringOrArray{simple.Type}
+	}
+
+	f.addFormat(key, types, simple.Format)
+}
+
 // Spec is an analyzed specification object. It takes a swagger spec object and turns it into a registry
 // with a bunch of utility methods to act on the information in the spec.
 type Spec struct {
@@ -158,27 +189,22 @@ type Spec struct {
 	references  referenceAnalysis
 	patterns    patternAnalysis
 	enums       enumAnalysis
+	formats     formatAnalysis
 	allSchemas  map[string]SchemaRef
 	allOfs      map[string]SchemaRef
-	mangler     mangling.NameMangler
 }
 
 // New takes a swagger spec object and returns an analyzed spec document.
 // The analyzed document contains a number of indices that make it easier to
 // reason about semantics of a swagger specification for use in code generation
 // or validation etc.
-func New(doc *spec.Swagger, opts ...Option) *Spec {
-	o := &analyzerOptions{}
-	for _, opt := range opts {
-		opt(o)
-	}
-
+func New(doc *spec.Swagger, _ ...Option) *Spec {
 	a := &Spec{
 		spec:       doc,
 		references: referenceAnalysis{},
 		patterns:   patternAnalysis{},
 		enums:      enumAnalysis{},
-		mangler:    mangling.NewNameMangler(o.manglerOpts...),
+		formats:    formatAnalysis{},
 	}
 
 	a.reset()
@@ -384,6 +410,10 @@ func (s *Spec) SafeParametersFor(operationID string, callmeOnError ErrorOnParamF
 // ParamsFor the specified method and path. Aggregates them with the defaults etc, so it's all the params that
 // apply for the method and path.
 //
+// The keys of the map are made of the location and the name of the parameter, e.g. "query#my-key". The name of a header
+// is in canonical form, e.g. "header#X-Request-Id" for x-request-id: see [http.CanonicalHeaderKey]. The parameter itself
+// keeps its name. A parameter of the operation replaces the one of the path item with the same key.
+//
 // Assumes parameters properly resolve references if any and that
 // such references actually resolve to a parameter object.
 // Otherwise, panics.
@@ -393,6 +423,8 @@ func (s *Spec) ParamsFor(method, path string) map[string]spec.Parameter {
 
 // SafeParamsFor the specified method and path. Aggregates them with the defaults etc, so it's all the params that
 // apply for the method and path.
+//
+// The keys of the map are the same as for [Spec.ParamsFor].
 //
 // Does not assume parameters properly resolve references or that
 // such references actually resolve to a parameter object.
@@ -684,17 +716,32 @@ func (s *Spec) AllEnums() map[string][]any {
 	return cloneEnumMap(s.enums.allEnums)
 }
 
-func (s *Spec) mapKeyFromParam(param *spec.Parameter) string {
-	return fmt.Sprintf("%s#%s", param.In, s.fieldNameFromParam(param))
-}
-
-func (s *Spec) fieldNameFromParam(param *spec.Parameter) string {
-	// TODO: this should be x-go-name
-	if nm, ok := param.Extensions.GetString("go-name"); ok {
-		return nm
+// AllFormats returns the formats found in parameters, headers, their items and schemas.
+//
+// Keys are JSON pointers to the object that declares the format, e.g. "#/definitions/pet/properties/born".
+// A format reached through a $ref is listed once, where the spec declares it.
+//
+// The map is cloned to avoid accidental changes.
+func (s *Spec) AllFormats() map[string]TypedFormat {
+	res := make(map[string]TypedFormat, len(s.formats.allFormats))
+	for k, v := range s.formats.allFormats {
+		v.Type = slices.Clone(v.Type)
+		res[k] = v
 	}
 
-	return s.mangler.ToGoName(param.Name)
+	return res
+}
+
+// mapKeyFromParam returns the location and the name of a parameter, which identify it in an operation.
+//
+// HTTP header names are not case-sensitive: X-Request-ID and x-request-id are the same parameter.
+func mapKeyFromParam(param *spec.Parameter) string {
+	name := param.Name
+	if param.In == "header" {
+		name = http.CanonicalHeaderKey(name)
+	}
+
+	return param.In + "#" + name
 }
 
 func (s *Spec) structMapKeys(mp map[string]struct{}) []string {
@@ -714,7 +761,7 @@ func (s *Spec) paramsAsMap(parameters []spec.Parameter, res map[string]spec.Para
 	for _, param := range parameters {
 		pr := param
 		if pr.Ref.String() == "" {
-			res[s.mapKeyFromParam(&pr)] = pr
+			res[mapKeyFromParam(&pr)] = pr
 
 			continue
 		}
@@ -745,7 +792,7 @@ func (s *Spec) paramsAsMap(parameters []spec.Parameter, res map[string]spec.Para
 		}
 
 		pr = objAsParam
-		res[s.mapKeyFromParam(&pr)] = pr
+		res[mapKeyFromParam(&pr)] = pr
 	}
 }
 
@@ -775,6 +822,7 @@ func (s *Spec) reset() {
 	s.enums.items = make(map[string][]any, allocLargeMap)
 	s.enums.schemas = make(map[string][]any, allocLargeMap)
 	s.enums.allEnums = make(map[string][]any, allocLargeMap)
+	s.formats.allFormats = make(map[string]TypedFormat, allocLargeMap)
 }
 
 func (s *Spec) reload() {
@@ -800,6 +848,7 @@ func (s *Spec) initialize() {
 
 	for name, parameter := range s.spec.Parameters {
 		refPref := slashpath.Join("/parameters", jsonpointer.Escape(name))
+		s.formats.addSimpleFormat(refPref, &parameter.SimpleSchema)
 		if parameter.Items != nil {
 			s.analyzeItems("items", parameter.Items, refPref, "parameter")
 		}
@@ -817,7 +866,8 @@ func (s *Spec) initialize() {
 	for name, response := range s.spec.Responses {
 		refPref := slashpath.Join("/responses", jsonpointer.Escape(name))
 		for k, v := range response.Headers {
-			hRefPref := slashpath.Join(refPref, "headers", k)
+			hRefPref := slashpath.Join(refPref, "headers", jsonpointer.Escape(k))
+			s.formats.addSimpleFormat(hRefPref, &v.SimpleSchema)
 			if v.Items != nil {
 				s.analyzeItems("items", v.Items, hRefPref, "header")
 			}
@@ -859,6 +909,7 @@ func (s *Spec) analyzeOperations(path string, pi *spec.PathItem) {
 	s.analyzeOperation("OPTIONS", path, op.Options)
 	for i, param := range op.Parameters {
 		refPref := slashpath.Join("/paths", jsonpointer.Escape(path), "parameters", strconv.Itoa(i))
+		s.formats.addSimpleFormat(refPref, &param.SimpleSchema)
 		if param.Ref.String() != "" {
 			s.references.addParamRef(refPref, &param) //#nosec
 		}
@@ -883,6 +934,7 @@ func (s *Spec) analyzeItems(name string, items *spec.Items, prefix, location str
 	}
 	refPref := slashpath.Join(prefix, name)
 	s.analyzeItems(name, items.Items, refPref, location)
+	s.formats.addSimpleFormat(refPref, &items.SimpleSchema)
 	if items.Ref.String() != "" {
 		s.references.addItemsRef(refPref, items, location)
 	}
@@ -896,6 +948,7 @@ func (s *Spec) analyzeItems(name string, items *spec.Items, prefix, location str
 
 func (s *Spec) analyzeParameter(prefix string, i int, param spec.Parameter) {
 	refPref := slashpath.Join(prefix, "parameters", strconv.Itoa(i))
+	s.formats.addSimpleFormat(refPref, &param.SimpleSchema)
 	if param.Ref.String() != "" {
 		s.references.addParamRef(refPref, &param) //#nosec
 	}
@@ -963,10 +1016,15 @@ func (s *Spec) analyzeDefaultResponse(prefix string, res *spec.Response) {
 	}
 
 	for k, v := range res.Headers {
-		hRefPref := slashpath.Join(refPref, "headers", k)
+		hRefPref := slashpath.Join(refPref, "headers", jsonpointer.Escape(k))
+		s.formats.addSimpleFormat(hRefPref, &v.SimpleSchema)
 		s.analyzeItems("items", v.Items, hRefPref, "header")
 		if v.Pattern != "" {
 			s.patterns.addHeaderPattern(hRefPref, v.Pattern)
+		}
+
+		if len(v.Enum) > 0 {
+			s.enums.addHeaderEnum(hRefPref, v.Enum)
 		}
 	}
 
@@ -982,7 +1040,8 @@ func (s *Spec) analyzeResponse(prefix string, k int, res spec.Response) {
 	}
 
 	for k, v := range res.Headers {
-		hRefPref := slashpath.Join(refPref, "headers", k)
+		hRefPref := slashpath.Join(refPref, "headers", jsonpointer.Escape(k))
+		s.formats.addSimpleFormat(hRefPref, &v.SimpleSchema)
 		s.analyzeItems("items", v.Items, hRefPref, "header")
 		if v.Pattern != "" {
 			s.patterns.addHeaderPattern(hRefPref, v.Pattern)
@@ -1055,6 +1114,10 @@ func (s *Spec) analyzeSchema(name string, schema *spec.Schema, prefix string) {
 
 	if len(schema.Enum) > 0 {
 		s.enums.addSchemaEnum(refURI, schema.Enum)
+	}
+
+	if schema.Format != "" {
+		s.formats.addFormat(refURI, schema.Type, schema.Format)
 	}
 
 	s.analyzeUnmapped(refURI, schema.ExtraProps)

@@ -1,0 +1,224 @@
+{{- /*
+  DeepCopy and DeepCopyInto methods, with --with-deep-copy.
+
+  DeepCopyInto assigns the receiver to out, then copies again each field that holds a reference.
+  GenSchema.DeepCopyPlan decides how, from the Go type of the field: see generator/deep_copy.go.
+
+  The walk over the fields in "deepCopyStructFields" follows the field names of "schemaBody"
+  (schemabody.gotmpl): keep both in sync.
+
+  A base type gets the methods on its private struct, and the function deepCopy<Base>.
+*/ -}}
+{{- if and .IsBaseType (not .PolyKind.IsContainer) }}
+  {{- template "deepCopyBaseType" . }}
+{{- else }}
+  {{- template "deepCopyMethods" . }}
+{{- end }}
+
+{{- define "deepCopyMethods" }}
+  {{- if or .IsComplexObject .IsTuple .IsAdditionalProperties }}
+    {{- template "deepCopyStructMethods" (dict "Ctx" . "Type" .GoName) }}
+  {{- else }}{{/* a named slice or map */}}
+
+// DeepCopyInto copies the receiver into out.
+func ({{ .ReceiverName }} {{ .GoName }}) DeepCopyInto(out *{{ .GoName }}) {
+  *out = {{ .ReceiverName }}
+    {{- template "deepCopyPlanned" (dict "P" .DeepCopyUnderlying "S" . "In" .ReceiverName "Out" "(*out)" "Sfx" "") }}
+}
+
+// DeepCopy returns a deep copy of the receiver.
+func ({{ .ReceiverName }} {{ .GoName }}) DeepCopy() {{ .GoName }} {
+  if {{ .ReceiverName }} == nil {
+    return nil
+  }
+  var out {{ .GoName }}
+  {{ .ReceiverName }}.DeepCopyInto(&out)
+  return out
+}
+  {{- end }}
+{{- end }}
+
+{{- define "deepCopyBaseType" }}
+  {{- template "deepCopyStructMethods" (dict "Ctx" . "Type" (camelize .Name)) }}
+
+// deepCopy{{ pascalize .GoName }} returns a deep copy of a {{ .GoName }}, with the DeepCopy method of its subtypes.
+// It returns other implementations of {{ .GoName }} as they are.
+func deepCopy{{ pascalize .GoName }}(in {{ .GoName }}) {{ .GoName }} {
+  {{- if .PolyStructs }}{{/* the structs, not the interfaces: two interfaces of a hierarchy may have the same methods */}}
+  switch v := in.(type) {
+    {{- range .PolyStructs }}
+  case *{{ . }}:
+    return v.DeepCopy()
+    {{- end }}
+  }
+  {{- else if .DiscriminatedTypes }}{{/* a type out of the role analysis (e.g. a cycle) */}}
+  switch v := in.(type) {
+    {{- range .DiscriminatedTypes }}
+  case *{{ if eq (upper $.GoName) (upper .) }}{{ camelize $.Name }}{{ else }}{{ . }}{{ end }}:
+    return v.DeepCopy()
+    {{- end }}
+  }
+  {{- end }}
+
+  return in
+}
+{{- end }}
+
+{{- define "deepCopyStructMethods" }}
+
+// DeepCopyInto copies the receiver into out. The receiver must not be nil.
+func ({{ .Ctx.ReceiverName }} *{{ .Type }}) DeepCopyInto(out *{{ .Type }}) {
+  *out = *{{ .Ctx.ReceiverName }}
+  {{- template "deepCopyStructFields" (dict "Ctx" .Ctx "In" .Ctx.ReceiverName "Out" "out" "Sfx" "") }}
+}
+
+// DeepCopy returns a deep copy of the receiver, or nil.
+func ({{ .Ctx.ReceiverName }} *{{ .Type }}) DeepCopy() *{{ .Type }} {
+  if {{ .Ctx.ReceiverName }} == nil {
+    return nil
+  }
+  out := new({{ .Type }})
+  {{ .Ctx.ReceiverName }}.DeepCopyInto(out)
+  return out
+}
+{{- end }}
+
+{{- /* deepCopyStructFields copies the fields of the struct Ctx, from In to Out. Field names follow "schemaBody". */}}
+{{- define "deepCopyStructFields" }}
+  {{- $c := .Ctx }}
+  {{- $in := .In }}
+  {{- $out := .Out }}
+  {{- $sfx := .Sfx }}
+  {{- range $c.AllOf }}
+    {{- if or (and $c.IsSubType .IsBaseType .IsExported) .IsAnonymous .IsFlatMember }}
+      {{- range .Properties }}
+        {{- if not ($c.IsDiscriminator .OriginalName) }}
+          {{- $name := .GoName }}
+          {{- if or (not $c.IsExported) (and $c.IsSubType .IsBaseType) .IsBaseType $c.PolyRole.IsPolymorphic }}
+            {{- $name = printf "%sField" (camelize .Name) }}
+          {{- end }}
+          {{- template "deepCopyPlanned" (dict "P" (.DeepCopyPlan "") "S" . "In" (printf "%s.%s" $in $name) "Out" (printf "%s.%s" $out $name) "Sfx" $sfx) }}
+        {{- end }}
+      {{- end }}
+      {{- if and .HasAdditionalProperties .AdditionalProperties }}
+        {{- $name := .MapField }}
+        {{- if and .IsExported (not .IsSubType) }}
+          {{- $name = .MapField }}
+        {{- else if or (not .AdditionalProperties.IsExported) .AdditionalProperties.IsBaseType }}
+          {{- $name = printf "%sField" (camelize .MapField) }}
+        {{- end }}
+        {{- template "deepCopyPlanned" (dict "P" .DeepCopyAdditionalProperties "S" . "In" (printf "%s.%s" $in $name) "Out" (printf "%s.%s" $out $name) "Sfx" $sfx) }}
+      {{- end }}
+      {{- if .AdditionalItems }}
+        {{- $name := .AdditionalItems.Name }}
+        {{- if and .IsExported (not $c.IsSubType) }}
+          {{- $name = .AdditionalItems.GoName }}
+        {{- end }}
+        {{- template "deepCopyPlanned" (dict "P" .DeepCopyAdditionalItems "S" . "In" (printf "%s.%s" $in $name) "Out" (printf "%s.%s" $out $name) "Sfx" $sfx) }}
+      {{- end }}
+    {{- else if not (and $c.IsBaseType .IsExported) }}{{/* an embedded named type: a value */}}
+      {{- $name := dropPackage .GoType }}
+      {{- template "deepCopyPlanned" (dict "P" (.DeepCopyPlan .GoType) "S" . "In" (printf "%s.%s" $in $name) "Out" (printf "%s.%s" $out $name) "Sfx" $sfx) }}
+    {{- end }}
+  {{- end }}
+  {{- range $c.Properties }}
+    {{- $name := .GoName }}
+    {{- if and (not $c.IsTuple) (or (not $c.IsExported) $c.IsBaseType .IsBaseType) }}
+      {{- $name = printf "%sField" (camelize .Name) }}
+    {{- end }}
+    {{- template "deepCopyPlanned" (dict "P" (.DeepCopyPlan "") "S" . "In" (printf "%s.%s" $in $name) "Out" (printf "%s.%s" $out $name) "Sfx" $sfx) }}
+  {{- end }}
+  {{- if and $c.HasAdditionalProperties $c.AdditionalProperties }}
+    {{- $name := $c.MapField }}
+    {{- if not $c.IsExported }}
+      {{- $name = printf "%sField" $c.MapField }}
+    {{- end }}
+    {{- template "deepCopyPlanned" (dict "P" $c.DeepCopyAdditionalProperties "S" $c "In" (printf "%s.%s" $in $name) "Out" (printf "%s.%s" $out $name) "Sfx" $sfx) }}
+  {{- end }}
+  {{- if $c.AdditionalItems }}
+    {{- $name := $c.AdditionalItems.GoName }}
+    {{- if not (and $c.IsExported (not $c.IsSubType)) }}
+      {{- $name = printf "%sField" $c.AdditionalItems.GoName }}
+    {{- end }}
+    {{- template "deepCopyPlanned" (dict "P" $c.DeepCopyAdditionalItems "S" $c "In" (printf "%s.%s" $in $name) "Out" (printf "%s.%s" $out $name) "Sfx" $sfx) }}
+  {{- end }}
+{{- end }}
+
+{{- /*
+  deepCopyPlanned copies In to Out, two addressable expressions, as the plan P says. S is the schema of the value.
+  Out holds already a shallow copy of In: a value with no reference needs nothing more.
+*/}}
+{{- define "deepCopyPlanned" }}
+  {{- $p := .P }}
+  {{- $sfx := printf "%s1" .Sfx }}
+  {{- if eq $p.Kind "polymorphic" }}
+  {{ .Out }} = deepCopy{{ pascalize $p.Base }}({{ .In }})
+  {{- else if eq $p.Kind "json" }}
+  if {{ .In }} != nil {
+    var c{{ $sfx }} {{ $p.Type }}
+    if err := jsonutils.FromDynamicJSON({{ .In }}, &c{{ $sfx }}); err == nil {
+      {{ .Out }} = c{{ $sfx }}
+    }
+  }
+  {{- else if eq $p.Kind "struct" }}
+    {{- template "deepCopyStructFields" (dict "Ctx" .S "In" .In "Out" .Out "Sfx" $sfx) }}
+  {{- else if eq $p.Kind "pointer-method" }}
+  {{ .Out }} = {{ .In }}.DeepCopy()
+  {{- else if eq $p.Kind "pointer-value" }}
+  if {{ .In }} != nil {
+    c{{ $sfx }} := *{{ .In }}
+    {{ .Out }} = &c{{ $sfx }}
+  }
+  {{- else if eq $p.Kind "pointer-items" }}
+  if {{ .In }} != nil {
+    c{{ $sfx }} := *{{ .In }}
+    {{- template "deepCopyPlanned" (dict "P" (.S.DeepCopyPlan $p.Base) "S" .S "In" (printf "(*%s)" .In) "Out" (printf "c%s" $sfx) "Sfx" $sfx) }}
+    {{ .Out }} = &c{{ $sfx }}
+  }
+  {{- else if eq $p.Kind "pointer-external" }}
+  if {{ .In }} != nil {
+    c{{ $sfx }} := *{{ .In }}
+    {{- template "deepCopyExternal" (dict "Type" $p.Base "In" .In "Out" (printf "c%s" $sfx) "Sfx" $sfx) }}
+    {{ .Out }} = &c{{ $sfx }}
+  }
+  {{- else if eq $p.Kind "external" }}
+    {{- template "deepCopyExternal" (dict "Type" $p.Base "In" (printf "&%s" .In) "Out" .Out "Sfx" $sfx) }}
+  {{- else if eq $p.Kind "method" }}
+  {{ .In }}.DeepCopyInto(&{{ .Out }})
+  {{- else if eq $p.Kind "slice" }}
+  if {{ .In }} != nil {
+    {{ .Out }} = make({{ $p.Type }}, len({{ .In }}))
+    copy({{ .Out }}, {{ .In }})
+    {{- if $p.ElemKind }}
+    for i{{ $sfx }} := range {{ .In }} {
+      {{- template "deepCopyPlanned" (dict "P" $p.ElemPlan "S" $p.Elem "In" (printf "%s[i%s]" .In $sfx) "Out" (printf "%s[i%s]" .Out $sfx) "Sfx" $sfx) }}
+    }
+    {{- end }}
+  }
+  {{- else if eq $p.Kind "map" }}
+  if {{ .In }} != nil {
+    {{ .Out }} = make({{ $p.Type }}, len({{ .In }}))
+    for k{{ $sfx }}, v{{ $sfx }} := range {{ .In }} {
+    {{- if $p.ElemKind }}
+      c{{ $sfx }} := v{{ $sfx }}
+      {{- template "deepCopyPlanned" (dict "P" $p.ElemPlan "S" $p.Elem "In" (printf "v%s" $sfx) "Out" (printf "c%s" $sfx) "Sfx" $sfx) }}
+      {{ .Out }}[k{{ $sfx }}] = c{{ $sfx }}
+    {{- else }}
+      {{ .Out }}[k{{ $sfx }}] = v{{ $sfx }}
+    {{- end }}
+    }
+  }
+  {{- end }}
+{{- end }}
+
+{{- /* deepCopyExternal copies with the DeepCopyInto or DeepCopy method of an external type, if it has one. In is a pointer. */}}
+{{- define "deepCopyExternal" }}
+  switch dc{{ .Sfx }} := any({{ .In }}).(type) {
+  case interface{ DeepCopyInto(*{{ .Type }}) }:
+    dc{{ .Sfx }}.DeepCopyInto(&{{ .Out }})
+  case interface{ DeepCopy() *{{ .Type }} }:
+    if cp{{ .Sfx }} := dc{{ .Sfx }}.DeepCopy(); cp{{ .Sfx }} != nil {
+      {{ .Out }} = *cp{{ .Sfx }}
+    }
+  }
+{{- end }}

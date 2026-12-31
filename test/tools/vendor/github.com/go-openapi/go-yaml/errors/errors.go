@@ -99,6 +99,9 @@ var (
 	// ErrExceededMaxDepth reports a document holding more collections, anchors,
 	// tags and "?" keys inside one another than the parser reads: 10,000.
 	ErrExceededMaxDepth = stderrors.New("exceeded max depth")
+	// ErrDocumentTooLarge reports a document of a stream longer than
+	// [github.com/go-openapi/go-yaml/codec.MaxDocumentSize] allows.
+	ErrDocumentTooLarge = stderrors.New("document too large")
 	// ErrValidation reports a struct that the validator passed to
 	// [github.com/go-openapi/go-yaml/codec.Validator] returned an error for.
 	// The validator's own error stays reachable with [errors.Is] and [errors.As].

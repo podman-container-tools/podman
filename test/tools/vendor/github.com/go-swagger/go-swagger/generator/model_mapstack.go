@@ -38,7 +38,7 @@ func newMapStack(context *schemaGenContext) (first, last *mapStack, err error) {
 				sch := spec.RefProperty("#/definitions/" + nw.Name)
 				l.NewObj = nw
 
-				l.Type.AdditionalProperties.Schema = sch
+				l.replaceValue(sch)
 				l.ValueRef = l.Context.NewAdditionalProperty(*sch)
 			}
 
@@ -64,58 +64,11 @@ func newMapStack(context *schemaGenContext) (first, last *mapStack, err error) {
 //nolint:gocognit // maintainers: should be refactored.
 func (mt *mapStack) Build() error {
 	if mt.NewObj == nil && mt.ValueRef == nil && mt.Next == nil && mt.Previous == nil {
-		csch := mt.Type.AdditionalProperties.Schema
-		cp := mt.Context.NewAdditionalProperty(*csch)
-		d := mt.Context.TypeResolver.Doc
-
-		asch, err := analysis.Schema(analysis.SchemaOpts{
-			Root:     d.Spec(),
-			BasePath: d.SpecFilePath(),
-			Schema:   csch,
-		})
-		if err != nil {
-			return err
-		}
-		cp.Required = !asch.IsSimpleSchema && !asch.IsMap
-
-		// when the schema is an array or an alias, this may result in inconsistent
-		// nullable status between the map element and the array element (resp. the aliased type).
-		//
-		// Example: when an object has no property and only additionalProperties,
-		// which turn out to be arrays of some other object.
-
-		// save the initial override
-		hadOverride := cp.GenSchema.IsMapNullOverride
-		if err := cp.makeGenSchema(); err != nil {
-			return err
-		}
-
-		// if we have an override at the top of stack, propagates it down nested arrays
-		if hadOverride && cp.GenSchema.IsArray {
-			// do it for nested arrays: override is also about map[string][][]... constructs
-			it := &cp.GenSchema
-			for it.Items != nil && it.IsArray {
-				it.Items.IsMapNullOverride = hadOverride
-				it = it.Items
-			}
-		}
-		// cover other cases than arrays (aliased types)
-		cp.GenSchema.IsMapNullOverride = hadOverride
-
-		mt.Context.MergeResult(cp, false)
-		mt.Context.GenSchema.AdditionalProperties = &cp.GenSchema
-
-		// lift validations
-		if (csch.Ref.String() != "" || cp.GenSchema.IsAliased) && !cp.GenSchema.IsInterface && !cp.GenSchema.IsStream {
-			// - we stopped on a ref, or anything else that require we call its Validate() method
-			// - if the alias / ref is on an interface (or stream) type: no validation
-			mt.Context.GenSchema.HasValidations = true
-			mt.Context.GenSchema.AdditionalProperties.HasValidations = true
-		}
-
-		return nil
+		return mt.buildSingle()
 	}
+
 	cur := mt
+	top := mt
 	for cur != nil {
 		if cur.NewObj != nil {
 			// a new model has been created during the stack construction (new ref on anonymous object)
@@ -164,9 +117,15 @@ func (mt *mapStack) Build() error {
 
 			// lift validations
 			c := &cur.Next.Context.GenSchema
-			if (cur.Next.Context.Schema.Ref.String() != "" || c.IsAliased) && !c.IsInterface && !c.IsStream {
-				// - we stopped on a ref, or anything else that require we call its Validate()
-				// - if the alias / ref is on an interface (or stream) type: no validation
+			if delegatesValidation(&cur.Next.Context.Schema, c) {
+				// we stopped on a ref, or anything else that require we call its Validate()
+				cur.Context.GenSchema.HasValidations = true
+				cur.Context.GenSchema.AdditionalProperties.HasValidations = true
+				if err := cur.Context.aliasExternalPrimitive(&cur.Next.Context.Schema, c); err != nil {
+					return err
+				}
+			}
+			if hasUntypedEnum(c) {
 				cur.Context.GenSchema.HasValidations = true
 				cur.Context.GenSchema.AdditionalProperties.HasValidations = true
 			}
@@ -180,8 +139,34 @@ func (mt *mapStack) Build() error {
 			// propagate overrides up the resolved schemas, but leaves any ExtraSchema untouched
 			cur.Context.GenSchema.AdditionalProperties.IsMapNullOverride = cur.Context.GenSchema.IsMapNullOverride
 		}
+		top = cur
 		cur = cur.Previous
 	}
+
+	if top.Next != nil && top.Next.Context.Schema.AdditionalProperties != top.Next.Type.AdditionalProperties {
+		// a nested map rebuilt its value in its own copy of the schema, because array items became a new type. The
+		// type of the top map, resolved before, still names the anonymous items: rebuild it with that copy.
+		top.Type.AdditionalProperties = withAdditional(top.Type.AdditionalProperties, &top.Next.Context.Schema)
+
+		return top.Context.makeGenSchema()
+	}
+
+	return nil
+}
+
+// aliasExternalPrimitive marks the values of a map as aliased when they are a $ref to an external type with the kind hint
+// "primitive", as they are when x-go-type is inline: the map then calls their Validate method. The Go type of a format has
+// none: the map checks the format.
+func (sg *schemaGenContext) aliasExternalPrimitive(schema *spec.Schema, values *GenSchema) error {
+	if !values.IsPrimitive || values.IsAliased || values.SkipExternalValidation || values.IsFormatType() {
+		return nil
+	}
+
+	externalRef, err := classifyExternalRef(sg.TypeResolver.Doc.Spec(), schema)
+	if err != nil {
+		return err
+	}
+	values.IsAliased = externalRef != notExternalRef
 
 	return nil
 }
@@ -206,3 +191,89 @@ func (mt *mapStack) Dict() map[string]any {
 	return res
 }
 */
+
+// buildSingle builds a map with one level of additional properties.
+func (mt *mapStack) buildSingle() error {
+	csch := mt.Type.AdditionalProperties.Schema
+	cp := mt.Context.NewAdditionalProperty(*csch)
+	d := mt.Context.TypeResolver.Doc
+
+	asch, err := analysis.Schema(analysis.SchemaOpts{
+		Root:     d.Spec(),
+		BasePath: d.SpecFilePath(),
+		Schema:   csch,
+	})
+	if err != nil {
+		return err
+	}
+	cp.Required = !asch.IsSimpleSchema && !asch.IsMap
+
+	// when the schema is an array or an alias, this may result in inconsistent
+	// nullable status between the map element and the array element (resp. the aliased type).
+	//
+	// Example: when an object has no property and only additionalProperties,
+	// which turn out to be arrays of some other object.
+
+	// save the initial override
+	hadOverride := cp.GenSchema.IsMapNullOverride
+	if err := cp.makeGenSchema(); err != nil {
+		return err
+	}
+
+	if cp.Schema.Items != csch.Items {
+		// the value is an array whose items became a new type: the type of the map, resolved before, names the
+		// anonymous items after the model. Rebuild the map with the $ref to the new type, in its own copy of the
+		// schema: the spec keeps the anonymous items for any other definition that builds them.
+		mt.Type.AdditionalProperties = withAdditional(mt.Type.AdditionalProperties, &cp.Schema)
+
+		return mt.Context.makeGenSchema()
+	}
+
+	// if we have an override at the top of stack, propagates it down nested arrays
+	if hadOverride && cp.GenSchema.IsArray {
+		// do it for nested arrays: override is also about map[string][][]... constructs
+		it := &cp.GenSchema
+		for it.Items != nil && it.IsArray {
+			it.Items.IsMapNullOverride = hadOverride
+			it = it.Items
+		}
+	}
+	// cover other cases than arrays (aliased types)
+	cp.GenSchema.IsMapNullOverride = hadOverride
+
+	mt.Context.MergeResult(cp, false)
+	mt.Context.GenSchema.AdditionalProperties = &cp.GenSchema
+
+	// lift validations
+	if delegatesValidation(csch, &cp.GenSchema) {
+		// we stopped on a ref, or anything else that require we call its Validate() method
+		mt.Context.GenSchema.HasValidations = true
+		mt.Context.GenSchema.AdditionalProperties.HasValidations = true
+		if err := mt.Context.aliasExternalPrimitive(csch, &cp.GenSchema); err != nil {
+			return err
+		}
+	}
+	if hasUntypedEnum(&cp.GenSchema) {
+		// an interface with an enum: the values are compared without a type
+		mt.Context.GenSchema.HasValidations = true
+		mt.Context.GenSchema.AdditionalProperties.HasValidations = true
+	}
+
+	return nil
+}
+
+// replaceValue replaces the schema of the map values. The schemas of the nested levels are shared with the spec, which
+// other definitions build too: replaceValue writes to copies of them, up to the top level, which is a copy already.
+func (mt *mapStack) replaceValue(value *spec.Schema) {
+	level := mt
+	for level.Previous != nil {
+		replaced := *level.Type
+		replaced.AdditionalProperties = withAdditional(replaced.AdditionalProperties, value)
+		level.Type = &replaced
+		level.Context.Schema.AdditionalProperties = replaced.AdditionalProperties
+		value = &replaced
+		level = level.Previous
+	}
+
+	level.Type.AdditionalProperties = withAdditional(level.Type.AdditionalProperties, value)
+}

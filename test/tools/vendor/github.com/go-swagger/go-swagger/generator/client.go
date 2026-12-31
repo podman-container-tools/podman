@@ -27,6 +27,7 @@ func GenerateClient(name string, modelNames, operationIDs []string, opts *GenOpt
 	if err != nil {
 		return err
 	}
+	analyzed = prepareHierarchies(specDoc, analyzed, opts)
 
 	models, err := specs.GatherModels(specDoc, modelNames)
 	if err != nil {
@@ -62,7 +63,7 @@ func GenerateClient(name string, modelNames, operationIDs []string, opts *GenOpt
 		mangler:           mangler,
 	}
 	generator.Receiver = "o"
-	return opts.summarize((&clientGenerator{generator}).Generate())
+	return opts.finish((&clientGenerator{generator}).Generate())
 }
 
 type clientGenerator struct {
@@ -71,7 +72,7 @@ type clientGenerator struct {
 
 //nolint:gocognit // maintainers: indeed, may have to be refactored
 func (c *clientGenerator) Generate() error {
-	importTarget, err := c.GenOpts.LanguageOpts.BaseImport(c.Target)
+	importTarget, err := c.GenOpts.targetImport()
 	if err != nil {
 		return errTarget(c.Target, err)
 	}
@@ -118,10 +119,6 @@ func (c *clientGenerator) Generate() error {
 		genGroup.SetLimit(limit)
 
 		for _, mod := range app.Models {
-			if mod.IsStream {
-				continue
-			}
-
 			genGroup.Go(func() error {
 				if err := newRenderer(c.GenOpts).renderDefinition(&mod); err != nil {
 					return err

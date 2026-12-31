@@ -89,13 +89,23 @@ const (
         padding: 0;
       }
     </style>
+    {{- if .SpecURLs }}{{ template "specSelectorStyle" }}
+    <style>
+      /* Redoc v3 has no documented setting to keep its sidebar under a header: these are its internal variables. */
+      :root {
+        --navbar-height: var(--docui-bar-height) !important;
+        --navbar-stack-height: var(--docui-bar-height) !important;
+      }
+    </style>{{ end }}
   </head>
   <body>
-    <redoc spec-url='{{ .SpecURL }}'></redoc>
+    {{- if .SpecURLs }}{{ template "specSelector" . }}{{ end }}
+    <redoc spec-url='{{ .SpecURL }}'{{ if not .Telemetry }} disable-telemetry="true"{{ end }}{{ if .SpecURLs }} scroll-y-offset="44"{{ end }}></redoc>
+    {{- if .SpecURLs }}{{ template "specSelectorScript" }}{{ end }}
     <script type="module" src="{{ .AssetsURL }}"> </script>
   </body>
 </html>
-`
+` + specSelectorTemplates
 
 	// redocV2Template loads the Redoc v2 bundle, which is a classic UMD script.
 	//
@@ -119,11 +129,14 @@ const (
         padding: 0;
       }
     </style>
+    {{- if .SpecURLs }}{{ template "specSelectorStyle" }}{{ end }}
   </head>
   <body>
-    <redoc spec-url='{{ .SpecURL }}'></redoc>
+    {{- if .SpecURLs }}{{ template "specSelector" . }}{{ end }}
+    <redoc spec-url='{{ .SpecURL }}'{{ if .SpecURLs }} scroll-y-offset="44"{{ end }}></redoc>
+    {{- if .SpecURLs }}{{ template "specSelectorScript" }}{{ end }}
     <script src="{{ .AssetsURL }}"> </script>
   </body>
 </html>
-`
+` + specSelectorTemplates
 )

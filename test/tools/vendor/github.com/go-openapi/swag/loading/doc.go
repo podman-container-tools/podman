@@ -3,6 +3,24 @@
 
 // Package loading provides tools to load a file from http or from a local file system.
 //
+// # Loading
+//
+// [LoadFromFileOrHTTP] reads a whole document in memory. [ReaderFromFileOrHTTP] opens it as a
+// stream instead, e.g. for a [encoding/json.Decoder].
+//
+// [JSONDoc] and [YAMLDoc] load a document as JSON, converting YAML. [JSONReader] does the same as a stream.
+//
+// # Chains of loaders
+//
+// [LoaderChain] tries a list of [DocLoader], each selected by a [DocMatcher] such as [YAMLMatcher].
+// [LoaderWithOptions] binds options to a loader.
+//
+// # Formats
+//
+// By default, the format of a document (JSON or YAML) comes from its file extension.
+// Use [WithContentNegotiation] to ask a remote server for JSON or YAML, and to take the format
+// from the Content-Type header of its response.
+//
 // # Security
 //
 // By default, the local loader reads any path the process can access, including absolute

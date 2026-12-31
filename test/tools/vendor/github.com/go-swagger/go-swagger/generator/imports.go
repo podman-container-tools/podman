@@ -23,7 +23,7 @@ func newImportsBuilder(g *GenOpts) *importsBuilder {
 
 // defaultImports produces a default map for imports with models.
 func (g *importsBuilder) defaultImports() (map[string]string, error) {
-	baseImport, err := g.LanguageOpts.BaseImport(g.Target)
+	baseImport, err := g.targetImport()
 	if err != nil {
 		return nil, errTarget(g.Target, err)
 	}
@@ -64,7 +64,7 @@ func (g *importsBuilder) defaultImports() (map[string]string, error) {
 
 // initImports produces a default map for import with the specified root for operations.
 func (g *importsBuilder) initImports(operationsPackage string) (map[string]string, error) {
-	baseImport, err := g.LanguageOpts.BaseImport(g.Target)
+	baseImport, err := g.targetImport()
 	if err != nil {
 		return nil, errTarget(g.Target, err)
 	}
@@ -75,6 +75,32 @@ func (g *importsBuilder) initImports(operationsPackage string) (map[string]strin
 		g.LanguageOpts.ManglePackagePath(operationsPackage, defaultOperationsTarget))
 
 	return imports, nil
+}
+
+// modelDefaultImports returns the go-openapi packages that every generated model imports, keyed by import name.
+func modelDefaultImports() map[string]string {
+	return map[string]string{
+		"errors":      "github.com/go-openapi/errors",
+		"runtime":     "github.com/go-openapi/runtime",
+		"strfmt":      strfmtPkgPath,
+		"conv":        "github.com/go-openapi/swag/conv",
+		"jsonutils":   "github.com/go-openapi/swag/jsonutils",
+		"netutils":    "github.com/go-openapi/swag/netutils",
+		"stringutils": "github.com/go-openapi/swag/stringutils",
+		"typeutils":   "github.com/go-openapi/swag/typeutils",
+		"validate":    "github.com/go-openapi/validate",
+	}
+}
+
+// isModelDefaultImport tells if every generated model imports the package pkg.
+func isModelDefaultImport(pkg string) bool {
+	for _, defaultPkg := range modelDefaultImports() {
+		if pkg == defaultPkg {
+			return true
+		}
+	}
+
+	return false
 }
 
 func errTarget(target string, err error) error {

@@ -9,7 +9,9 @@ import (
 	"github.com/spf13/viper"
 
 	"github.com/go-openapi/analysis"
+	"github.com/go-openapi/codegen/genapp"
 	templatesrepo "github.com/go-openapi/codegen/templates-repo"
+	"github.com/go-openapi/strfmt"
 	"github.com/go-swagger/go-swagger/generator/internal/funcmaps"
 	"github.com/go-swagger/go-swagger/generator/internal/language"
 )
@@ -75,7 +77,7 @@ type GenOpts struct {
 	WithXML                bool
 	TemplateDir            string
 	Template               string // use registered contrib template
-	TemplatePlugin         string // TemplatePlugin names an optional Go plugin contributing template functions (not available on windows).
+	TemplatePlugin         string // TemplatePlugin names an optional Go plugin contributing template functions or formats (not available on windows).
 	RegenerateConfigureAPI bool
 	Operations             []string
 	Models                 []string
@@ -90,13 +92,17 @@ type GenOpts struct {
 	MainPackage            string
 	IgnoreOperations       bool
 	AllowEnumCI            bool
+	WantsEnumTypes         bool // give every inline enum a defined type (--with-enum-types)
 	StrictResponders       bool
 	AcceptDefinitionsOnly  bool
 	WantsRootedErrorPath   bool
 	WantsStringer          bool
 	WantsGetters           bool // generate a Get<Field> method for each field on models (--generate-getters)
-	ValidationConstants    bool // generate exported constants for validation parameters (--validation-constants)
+	WantsDeepCopy          bool // generate DeepCopy and DeepCopyInto methods on models (--with-deep-copy)
+	WantsObjectAsMap       bool // render an object without properties as map[string]any (--with-object-as-map)
+	ValidationConstants    bool // generate unexported constants for validation parameters (--validation-constants)
 	ReturnErrors           bool
+	StopOnNameConflict     bool // fail when a name from the spec takes the name of a generated method or field (--stop-on-name-conflict)
 	WithExtraInitialisms   []string
 	Restricted             bool
 	Rooted                 string
@@ -110,7 +116,12 @@ type GenOpts struct {
 
 	// ModulePath names the module that [GenOpts.InitModule] declares (--module-path).
 	// It defaults to the name of the target directory.
-	ModulePath     string
+	ModulePath string
+
+	// Tidy runs "go mod tidy" in the module of the target once the files are written (--tidy). It
+	// needs a Go toolchain, and the network for any module missing from the module cache.
+	Tidy bool
+
 	MarkdownOutput string
 
 	// MarkdownAnchors sets how generate markdown declares link targets (--markdown-anchors, or
@@ -141,7 +152,8 @@ type GenOpts struct {
 	// Viper carries an optional configuration (typically a `.swagger.{yml,json}` file).
 	// Its `layout:` sections are applied as overrides on top of the default render plan during Prepare,
 	// its `formatting:` section replaces [GenOpts.Formatting], and its `naming:` and `templates:` sections may turn
-	// on [GenOpts.LegacyNaming], [GenOpts.TitleCaseCapsRuns] and [GenOpts.WithSprig].
+	// on [GenOpts.LegacyNaming], [GenOpts.TitleCaseCapsRuns] and [GenOpts.WithSprig]. Its `formats:` section adds formats, or
+	// replaces the Go type of a known one: see [FormatOpts].
 	Viper *viper.Viper
 
 	// OnDiagnostic receives the diagnostics of the generator: warnings about the spec, the summary of a run.
@@ -153,6 +165,15 @@ type GenOpts struct {
 	funcMap     template.FuncMap
 	novalidate  bool
 	skipImports bool
+	formats     strfmt.ExtendedRegistry // nil for strfmt.Default, see formatRegistry
+
+	registerFormats []func(strfmt.ExtendedRegistry) error // see WithFormats
+	addFuncs        []func(template.FuncMap)              // see WithTemplateFuncs
+
+	app           *genapp.GoGenApp  // renders and writes every file, see buildApp
+	imports       *genapp.ImportSet // imports of the formatted files, see ImportedPackages
+	importPath    string            // import path of Target, see resolveImportPath
+	importPathErr error
 }
 
 // NewGenOpts builds a [GenOpts] and applies the given options.
@@ -218,11 +239,38 @@ func WithViper(cfg *viper.Viper) Option {
 	return func(g *GenOpts) { g.Viper = cfg }
 }
 
-// WithTemplatePlugin sets a Go plugin providing extra template functions.
+// WithTemplatePlugin sets a Go plugin providing extra template functions, formats, or both.
 //
+// A plugin registers formats by exporting RegisterFormats. See [RegistryWithPlugin].
 // Go plugins are not supported on Windows, where the option is ignored.
 func WithTemplatePlugin(pluginPath string) Option {
 	return func(g *GenOpts) { g.TemplatePlugin = pluginPath }
+}
+
+// WithFormats adds the formats that each function registers to the ones of [strfmt.Default].
+//
+// Generated code uses their Go types, and validation checks the default values and the examples of these formats.
+// The formats of a plugin replace them, and the formats section of the configuration file comes on top.
+func WithFormats(register ...func(strfmt.ExtendedRegistry) error) Option {
+	return func(g *GenOpts) { g.registerFormats = append(g.registerFormats, register...) }
+}
+
+// WithTemplateFuncs adds the functions that each argument puts in a map to the functions of the templates.
+//
+// They replace the ones of the same name. The functions of a plugin replace them.
+func WithTemplateFuncs(add ...func(template.FuncMap)) Option {
+	return func(g *GenOpts) { g.addFuncs = append(g.addFuncs, add...) }
+}
+
+// formatRegistry returns the registry of a run: it describes the Go type of each format, and validates the spec.
+//
+// Everything that depends on a format gets the registry from here.
+func (g *GenOpts) formatRegistry() strfmt.ExtendedRegistry { //nolint:ireturn // the registry is an interface by design
+	if g.formats != nil {
+		return g.formats
+	}
+
+	return strfmt.Default.(strfmt.ExtendedRegistry) //nolint:forcetypeassert // every registry built by strfmt implements it
 }
 
 // applyStandardLayout sets the conventional package names shared by the presets.

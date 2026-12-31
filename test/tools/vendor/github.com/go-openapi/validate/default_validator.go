@@ -10,9 +10,8 @@ import (
 // defaultValidator validates default values in a spec.
 // According to Swagger spec, default values MUST validate their schema.
 type defaultValidator struct {
-	SpecValidator  *SpecValidator
-	visitedSchemas map[string]struct{}
-	schemaOptions  *SchemaValidatorOptions
+	SpecValidator *SpecValidator
+	schemaOptions *SchemaValidatorOptions
 }
 
 // Validate validates the default values declared in the swagger spec.
@@ -22,50 +21,8 @@ func (d *defaultValidator) Validate() *Result {
 	if d == nil || d.SpecValidator == nil {
 		return errs
 	}
-	d.resetVisited()
 	errs.Merge(d.validateDefaultValueValidAgainstSchema()) // error -
 	return errs
-}
-
-// resetVisited resets the internal state of visited schemas.
-func (d *defaultValidator) resetVisited() {
-	if d.visitedSchemas == nil {
-		d.visitedSchemas = make(map[string]struct{})
-
-		return
-	}
-
-	// NOTE(go1.21): clear(ex.visitedSchemas)
-	for k := range d.visitedSchemas {
-		delete(d.visitedSchemas, k)
-	}
-}
-
-func isVisited(path pathSegments, visitedSchemas map[string]struct{}) bool {
-	_, found := visitedSchemas[path.pointer()]
-	if found {
-		return true
-	}
-
-	// search for overlapping paths: a trailing run of tokens that already
-	// appears at the end of what leads to it means we are going in circles.
-	for i := 1; i < len(path); i++ {
-		if path[:i].hasSuffix(path[i:]) {
-			return true
-		}
-	}
-
-	return false
-}
-
-// beingVisited asserts a schema is being visited.
-func (d *defaultValidator) beingVisited(path pathSegments) {
-	d.visitedSchemas[path.pointer()] = struct{}{}
-}
-
-// isVisited tells if a path has already been visited.
-func (d *defaultValidator) isVisited(path pathSegments) bool {
-	return isVisited(path, d.visitedSchemas)
 }
 
 //nolint:gocognit // refactor in a forthcoming PR
@@ -86,9 +43,6 @@ func (d *defaultValidator) validateDefaultValueValidAgainstSchema() *Result {
 				if param.Default != nil && param.Required {
 					res.addWarningsAt(s.parameterPath(path, method, param.In, param.Name), requiredHasDefaultMsg(param.Name, param.In))
 				}
-
-				// reset explored schemas to get depth-first recursive-proof exploration
-				d.resetVisited()
 
 				// Check simple parameters first
 				// default values provided must validate against their inline definition (no explicit schema)
@@ -146,8 +100,6 @@ func (d *defaultValidator) validateDefaultValueValidAgainstSchema() *Result {
 		}
 	}
 	if s.spec.Spec().Definitions != nil { // Safeguard
-		// reset explored schemas to get depth-first recursive-proof exploration
-		d.resetVisited()
 		definitions := s.spec.Spec().Definitions
 		for _, nm := range sortedKeys(definitions) {
 			sch := definitions[nm]
@@ -157,7 +109,6 @@ func (d *defaultValidator) validateDefaultValueValidAgainstSchema() *Result {
 	return res
 }
 
-//nolint:dupl // maintainers: should refactor since default is almost a mirror of examples
 func (d *defaultValidator) validateDefaultInResponse(
 	resp *spec.Response, responseType, path, method string, responseCode int, operationID string,
 ) *Result {
@@ -172,9 +123,6 @@ func (d *defaultValidator) validateDefaultInResponse(
 	if response.Headers != nil { // Safeguard
 		for _, nm := range sortedKeys(response.Headers) {
 			h := response.Headers[nm]
-			// reset explored schemas to get depth-first recursive-proof exploration
-			d.resetVisited()
-
 			if h.Default != nil {
 				red := newHeaderValidator(nm, &h, s.KnownFormats, d.schemaOptions).Validate(h.Default) //#nosec
 				red.relocate(responseHeaderPath(path, method, responseCodeAsStr, nm).child(jsonDefault))
@@ -205,9 +153,6 @@ func (d *defaultValidator) validateDefaultInResponse(
 		}
 	}
 	if response.Schema != nil {
-		// reset explored schemas to get depth-first recursive-proof exploration
-		d.resetVisited()
-
 		red := d.validateDefaultValueSchemaAgainstSchema(
 			responsePath(path, method, responseCodeAsStr).structuralChild(jsonSchema), "response", response.Schema)
 		if red.HasErrorsOrWarnings() {
@@ -221,18 +166,17 @@ func (d *defaultValidator) validateDefaultInResponse(
 	return res
 }
 
+// validateDefaultValueSchemaAgainstSchema validates the defaults declared by a schema and by its nested schemas.
+//
+// Nested schemas come first. They hold an unexpanded $ref wherever a definition refers to itself,
+// so the walk stops there without tracking the schemas it has visited.
 func (d *defaultValidator) validateDefaultValueSchemaAgainstSchema(path pathSegments, in string, schema *spec.Schema) *Result {
-	if schema == nil || d.isVisited(path) {
-		// Avoids recursing if we are already done with that check
+	if schema == nil {
 		return nil
 	}
-	d.beingVisited(path)
 	res := validatorPools.results.Borrow()
 	s := d.SpecValidator
 
-	if schema.Default != nil {
-		res.Merge(s.validateValueAgainstSchema(schema, path.child(jsonDefault), schema.Default, d.schemaOptions))
-	}
 	if schema.Items != nil {
 		if schema.Items.Schema != nil {
 			res.Merge(d.validateDefaultValueSchemaAgainstSchema(path.child(jsonItems), in, schema.Items.Schema))
@@ -266,6 +210,11 @@ func (d *defaultValidator) validateDefaultValueSchemaAgainstSchema(path pathSegm
 		for i, aoSch := range schema.AllOf {
 			res.Merge(d.validateDefaultValueSchemaAgainstSchema(path.child(jsonAllOf).item(i), in, &aoSch)) //#nosec
 		}
+	}
+	// Keep this last: validating the default expands the $ref found in schema in place.
+	// On a recursive schema, a walk entering what was just expanded would never end.
+	if schema.Default != nil {
+		res.Merge(s.validateValueAgainstSchema(schema, path.child(jsonDefault), schema.Default, d.schemaOptions))
 	}
 	return res
 }

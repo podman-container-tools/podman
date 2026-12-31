@@ -63,23 +63,23 @@ type Config struct {
 	{{- range .SecurityDefinitions }}
 	{{- if .IsBasicAuth }}
 
-	// Auth{{ pascalize .ID }} for basic authentication
-  Auth{{ pascalize .ID }} func(user string, password string) ({{ if .PrincipalIsNullable }}*{{ end }}{{ .Principal }}, error)
+	// Auth{{ .GoName }} for basic authentication
+  Auth{{ .GoName }} func(user string, password string) ({{ if .PrincipalIsNullable }}*{{ end }}{{ .Principal }}, error)
 	{{- end }}
 	{{- if .IsAPIKeyAuth }}
 
-	// Auth{{ pascalize .ID }} Applies when the "{{ escapeDoubleQuoted .Name }}" {{ escapeDoubleQuoted .Source }} is set
-  Auth{{ pascalize .ID }} func(token string) ({{ if .PrincipalIsNullable }}*{{ end }}{{ .Principal }}, error)
+	// Auth{{ .GoName }} Applies when the "{{ escapeDoubleQuoted .Name }}" {{ escapeDoubleQuoted .Source }} is set
+  Auth{{ .GoName }} func(token string) ({{ if .PrincipalIsNullable }}*{{ end }}{{ .Principal }}, error)
 	{{- end }}
 	{{- if .IsClientCert }}
 
-	// Auth{{ pascalize .ID }} applies when the client has a TLS certificate. See ClientCertOptions.
-  Auth{{ pascalize .ID }} func(cert *x509.Certificate) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error)
+	// Auth{{ .GoName }} applies when the client has a TLS certificate. See ClientCertOptions.
+  Auth{{ .GoName }} func(cert *x509.Certificate) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error)
 	{{- end }}
 	{{- if .IsOAuth2 }}
 
-	// Auth{{ pascalize .ID }} for OAuth2 authentication
-  Auth{{ pascalize .ID }} func(token string, scopes []string) ({{ if .PrincipalIsNullable }}*{{ end }}{{ .Principal }}, error)
+	// Auth{{ .GoName }} for OAuth2 authentication
+  Auth{{ .GoName }} func(token string, scopes []string) ({{ if .PrincipalIsNullable }}*{{ end }}{{ .Principal }}, error)
 	{{- end }}
 	{{- end }}
 
@@ -168,8 +168,8 @@ func HandlerAPI(c Config) (http.Handler, *{{.Package}}.{{ pascalize .Name }}API,
 	{{- range .SecurityDefinitions }}
 	  {{- if .IsBasicAuth }}
 
-	api.{{ pascalize .ID }}Auth = func(user string, password string) ({{if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
-    if c.Auth{{ pascalize .ID }} == nil {
+	api.{{ .GoName }}Auth = func(user string, password string) ({{if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+    if c.Auth{{ .GoName }} == nil {
       {{- if eq .Principal "any" }}
         return "", nil
       {{- else }}
@@ -177,13 +177,13 @@ func HandlerAPI(c Config) (http.Handler, *{{.Package}}.{{ pascalize .Name }}API,
       {{- end }}
     }
 
-		return c.Auth{{ pascalize .ID }}(user, password)
+		return c.Auth{{ .GoName }}(user, password)
 	}
 	  {{- end }}
 	  {{- if .IsAPIKeyAuth }}
 
-	api.{{ pascalize .ID }}Auth = func(token string) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
-	  if c.Auth{{ pascalize .ID }} == nil {
+	api.{{ .GoName }}Auth = func(token string) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+	  if c.Auth{{ .GoName }} == nil {
       {{- if eq .Principal "any" }}
 	      return token, nil
       {{- else }}
@@ -191,13 +191,13 @@ func HandlerAPI(c Config) (http.Handler, *{{.Package}}.{{ pascalize .Name }}API,
       {{- end }}
 	  }
 
-		return c.Auth{{ pascalize .ID }}(token)
+		return c.Auth{{ .GoName }}(token)
 	}
 	  {{- end }}
 	  {{- if .IsClientCert }}
 
-	api.{{ pascalize .ID }}Auth = func(cert *x509.Certificate) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
-	  if c.Auth{{ pascalize .ID }} == nil {
+	api.{{ .GoName }}Auth = func(cert *x509.Certificate) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+	  if c.Auth{{ .GoName }} == nil {
       {{- if eq .Principal "any" }}
 	      return cert, nil
       {{- else }}
@@ -205,13 +205,13 @@ func HandlerAPI(c Config) (http.Handler, *{{.Package}}.{{ pascalize .Name }}API,
       {{- end }}
 	  }
 
-		return c.Auth{{ pascalize .ID }}(cert)
+		return c.Auth{{ .GoName }}(cert)
 	}
 	  {{- end }}
 	  {{- if .IsOAuth2 }}
 
-	api.{{ pascalize .ID }}Auth = func(token string, scopes []string) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
-    if c.Auth{{ pascalize .ID }} == nil {
+	api.{{ .GoName }}Auth = func(token string, scopes []string) ({{ if .PrincipalIsNullable }}*{{ end }}{{.Principal}}, error) {
+    if c.Auth{{ .GoName }} == nil {
       {{- if eq .Principal "any" }}
         return token, nil
       {{- else }}
@@ -219,7 +219,7 @@ func HandlerAPI(c Config) (http.Handler, *{{.Package}}.{{ pascalize .Name }}API,
       {{- end }}
     }
 
-		return c.Auth{{ pascalize .ID }}(token, scopes)
+		return c.Auth{{ .GoName }}(token, scopes)
 	}
 	  {{- end }}
 	{{- end }}

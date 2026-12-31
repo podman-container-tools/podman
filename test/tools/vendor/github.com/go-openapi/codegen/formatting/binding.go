@@ -183,6 +183,9 @@ func (b binding) status(used map[string]bool) ImportStatus {
 	case kindDot:
 		return ImportDot
 	case kindNamed:
+	default:
+		// safeguard
+		panic("internal error: invalid binding kind")
 	}
 
 	if b.pruned {

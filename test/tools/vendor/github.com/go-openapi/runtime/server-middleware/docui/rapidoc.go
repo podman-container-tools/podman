@@ -58,10 +58,22 @@ const (
   <title>{{ .Title }}</title>
   <meta charset="utf-8"> <!-- Important: rapi-doc uses utf8 characters -->
   <script type="module" src="{{ .AssetsURL }}"></script>
+  {{- if .SpecURLs }}{{ template "specSelectorStyle" }}
+    <style>
+      body {
+        margin: 0;
+      }
+
+      rapi-doc {
+        height: calc(100vh - var(--docui-bar-height));
+      }
+    </style>{{ end }}
 </head>
 <body>
+  {{- if .SpecURLs }}{{ template "specSelector" . }}{{ end }}
   <rapi-doc spec-url="{{ .SpecURL }}"></rapi-doc>
+  {{- if .SpecURLs }}{{ template "specSelectorScript" }}{{ end }}
 </body>
 </html>
-`
+` + specSelectorTemplates
 )

@@ -39,8 +39,10 @@ const (
 	// arenaBig sets the length above which a string gets an allocation of its own: 2 KB.
 	// A longer string would leave little of a chunk free.
 	arenaBig = arenaChunk / 4
-	// arenaSlab sets the number of string headers boxed by one allocation.
-	arenaSlab = 256
+	// arenaSlab caps the number of string headers boxed by one allocation, and arenaFirstSlab sets the number the first
+	// one boxes. Each slab holds twice as many as the one before.
+	arenaSlab      = 256
+	arenaFirstSlab = 16
 	// arenaShared sets the length from which a string is shared. A map lookup costs more than copying a shorter one.
 	arenaShared = 64
 )
@@ -57,6 +59,14 @@ func (a *Arena) Share(on bool) {
 	case a.shared == nil:
 		a.shared = make(map[*byte]string)
 	}
+}
+
+// NextDocument prepares a for the strings of another document. It stops sharing, and drops the slab of headers.
+//
+// The documents share the text chunk only: a string the caller keeps then holds at most 8 KB of text from others.
+// A header slab would hold every string it points to, long ones included.
+func (a *Arena) NextDocument() {
+	a.strs, a.shared = nil, nil
 }
 
 // ShareWith makes a share the copies of b, or stops a sharing when b does not share.
@@ -93,14 +103,14 @@ type eface struct {
 // Writing "any(s)" calls runtime.convTstring, which allocates 16 bytes for the
 // string header every time -- 31,458 of them for citm_catalog. This appends to
 // a slab of headers instead and points the interface at the one just written,
-// so 256 strings are boxed by one allocation. The result is an ordinary
+// so one allocation boxes up to 256 strings. The result is an ordinary
 // interface value: it type-asserts, compares and reflects like any other.
 //
 // The slab is kept alive by the interfaces pointing into it, so a slab whose
 // strings are all dropped is collected like anything else.
 func (a *Arena) Box(s string) any {
 	if len(a.strs) == cap(a.strs) {
-		a.strs = make([]string, 0, arenaSlab)
+		a.strs = make([]string, 0, min(max(2*cap(a.strs), arenaFirstSlab), arenaSlab))
 	}
 	a.strs = append(a.strs, s)
 

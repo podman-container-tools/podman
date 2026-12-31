@@ -4,6 +4,7 @@
 package validate
 
 import (
+	"encoding/json"
 	"reflect"
 
 	"github.com/go-openapi/errors"
@@ -81,7 +82,7 @@ func (i *itemsValidator) Validate(index int, data any) *Result {
 	path := i.path.item(index)
 
 	for idx, validator := range i.validators {
-		if !validator.Applies(i.root, kind) {
+		if !validator.Applies(i.items, kind) {
 			if i.Options.recycleValidators {
 				// Validate won't be called, so relinquish this validator
 				if redeemableChildren, ok := validator.(interface{ redeemChildren() }); ok {
@@ -123,13 +124,14 @@ func (i *itemsValidator) typeValidator() valueValidator {
 		spec.StringOrArray([]string{i.items.Type}),
 		i.items.Nullable,
 		i.items.Format,
+		i.KnownFormats,
 		i.Options,
 	)
 }
 
 func (i *itemsValidator) commonValidator() valueValidator {
 	return newBasicCommonValidator(
-		nil, // located by the item index, set on each Validate call
+		rootPath(), // located by the item index, set on each Validate call
 		i.in,
 		i.items.Default,
 		i.items.Enum,
@@ -139,7 +141,7 @@ func (i *itemsValidator) commonValidator() valueValidator {
 
 func (i *itemsValidator) sliceValidator() valueValidator {
 	return newBasicSliceValidator(
-		nil, // located by the item index, set on each Validate call
+		rootPath(), // located by the item index, set on each Validate call
 		i.in,
 		i.items.Default,
 		i.items.MaxItems,
@@ -154,7 +156,7 @@ func (i *itemsValidator) sliceValidator() valueValidator {
 
 func (i *itemsValidator) numberValidator() valueValidator {
 	return newNumberValidator(
-		nil, // located by the item index, set on each Validate call
+		rootPath(), // located by the item index, set on each Validate call
 		i.in,
 		i.items.Default,
 		i.items.MultipleOf,
@@ -164,13 +166,14 @@ func (i *itemsValidator) numberValidator() valueValidator {
 		i.items.ExclusiveMinimum,
 		i.items.Type,
 		i.items.Format,
+		i.KnownFormats,
 		i.Options,
 	)
 }
 
 func (i *itemsValidator) stringValidator() valueValidator {
 	return newStringValidator(
-		nil, // located by the item index, set on each Validate call
+		rootPath(), // located by the item index, set on each Validate call
 		i.in,
 		i.items.Default,
 		false, // Required
@@ -184,7 +187,7 @@ func (i *itemsValidator) stringValidator() valueValidator {
 
 func (i *itemsValidator) formatValidator() valueValidator {
 	return newFormatValidator(
-		nil, // located by the item index, set on each Validate call
+		rootPath(), // located by the item index, set on each Validate call
 		i.in,
 		i.items.Format,
 		i.KnownFormats,
@@ -242,7 +245,7 @@ func newBasicCommonValidator(path pathSegments, in string, def any, enum []any, 
 
 func (b *basicCommonValidator) Applies(source any, _ reflect.Kind) bool {
 	switch source.(type) {
-	case *spec.Parameter, *spec.Schema, *spec.Header:
+	case *spec.Parameter, *spec.Schema, *spec.Items, *spec.Header:
 		return true
 	default:
 		return false
@@ -327,6 +330,7 @@ func newHeaderValidator(name string, header *spec.Header, formats strfmt.Registr
 			spec.StringOrArray([]string{header.Type}),
 			header.Nullable,
 			header.Format,
+			p.KnownFormats,
 			p.Options,
 		),
 		p.stringValidator(),
@@ -431,6 +435,7 @@ func (p *HeaderValidator) numberValidator() valueValidator {
 		p.header.ExclusiveMinimum,
 		p.header.Type,
 		p.header.Format,
+		p.KnownFormats,
 		p.Options,
 	)
 }
@@ -518,6 +523,7 @@ func newParamValidator(param *spec.Parameter, formats strfmt.Registry, opts *Sch
 			spec.StringOrArray([]string{param.Type}),
 			param.Nullable,
 			param.Format,
+			p.KnownFormats,
 			p.Options,
 		),
 		p.stringValidator(),
@@ -623,6 +629,7 @@ func (p *ParamValidator) numberValidator() valueValidator {
 		p.param.ExclusiveMinimum,
 		p.param.Type,
 		p.param.Format,
+		p.KnownFormats,
 		p.Options,
 	)
 }
@@ -733,19 +740,25 @@ func (s *basicSliceValidator) Validate(data any) *Result {
 
 	size := int64(val.Len())
 	if s.MinItems != nil {
-		if err := MinItems(s.Path.dotted(), s.In, size, *s.MinItems); err != nil {
+		if err := checkAt(s.Path, func(path string) *errors.Validation {
+			return MinItems(path, s.In, size, *s.MinItems)
+		}); err != nil {
 			return errorHelp.sErrAt(s.Path, err, s.Options.recycleResult)
 		}
 	}
 
 	if s.MaxItems != nil {
-		if err := MaxItems(s.Path.dotted(), s.In, size, *s.MaxItems); err != nil {
+		if err := checkAt(s.Path, func(path string) *errors.Validation {
+			return MaxItems(path, s.In, size, *s.MaxItems)
+		}); err != nil {
 			return errorHelp.sErrAt(s.Path, err, s.Options.recycleResult)
 		}
 	}
 
 	if s.UniqueItems {
-		if err := UniqueItems(s.Path.dotted(), s.In, data); err != nil {
+		if err := checkAt(s.Path, func(path string) *errors.Validation {
+			return UniqueItems(path, s.In, data)
+		}); err != nil {
 			return errorHelp.sErrAt(s.Path, err, s.Options.recycleResult)
 		}
 	}
@@ -788,15 +801,16 @@ type numberValidator struct {
 	Minimum          *float64
 	ExclusiveMinimum bool
 	// Allows for more accurate behavior regarding integers
-	Type    string
-	Format  string
-	Options *SchemaValidatorOptions
+	Type         string
+	Format       string
+	KnownFormats strfmt.Registry
+	Options      *SchemaValidatorOptions
 }
 
 func newNumberValidator(
 	path pathSegments, in string, def any,
 	multipleOf, maximum *float64, exclusiveMaximum bool, minimum *float64, exclusiveMinimum bool,
-	typ, format string,
+	typ, format string, formats strfmt.Registry,
 	opts *SchemaValidatorOptions,
 ) *numberValidator {
 	if opts == nil {
@@ -820,6 +834,7 @@ func newNumberValidator(
 	n.ExclusiveMinimum = exclusiveMinimum
 	n.Type = typ
 	n.Format = format
+	n.KnownFormats = formats
 	n.Options = opts
 
 	return n
@@ -828,9 +843,7 @@ func newNumberValidator(
 func (n *numberValidator) Applies(source any, kind reflect.Kind) bool {
 	switch source.(type) {
 	case *spec.Parameter, *spec.Schema, *spec.Items, *spec.Header:
-		isInt := kind >= reflect.Int && kind <= reflect.Uint64
-		isFloat := kind == reflect.Float32 || kind == reflect.Float64
-		return isInt || isFloat
+		return isNumberKind(kind)
 	default:
 		return false
 	}
@@ -876,21 +889,25 @@ func (n *numberValidator) Validate(val any) *Result {
 	data := valueHelp.asFloat64(val)
 
 	// Is the provided value within the range of the specified numeric type and format?
-	res.addErrorsAt(n.Path, IsValueValidAgainstRange(val, n.Type, n.Format, "Checked", n.Path.dotted()))
+	res.addErrorsAt(n.Path, n.checkRange(val, "Checked"))
 
 	if n.MultipleOf != nil {
 		resMultiple = validatorPools.results.Borrow()
 
 		// Is the constraint specifier within the range of the specific numeric type and format?
-		resMultiple.addErrorsAt(n.Path, IsValueValidAgainstRange(*n.MultipleOf, n.Type, n.Format, "MultipleOf", n.Path.dotted()))
+		resMultiple.addErrorsAt(n.Path, n.checkRange(*n.MultipleOf, "MultipleOf"))
 		if resMultiple.IsValid() {
 			// Constraint validated with compatible types
-			if err := MultipleOfNativeType(n.Path.dotted(), n.In, val, *n.MultipleOf); err != nil {
+			if err := checkAt(n.Path, func(path string) *errors.Validation {
+				return MultipleOfNativeType(path, n.In, val, *n.MultipleOf)
+			}); err != nil {
 				resMultiple.Merge(errorHelp.sErrAt(n.Path, err, n.Options.recycleResult))
 			}
 		} else {
 			// Constraint nevertheless validated, converted as general number
-			if err := MultipleOf(n.Path.dotted(), n.In, data, *n.MultipleOf); err != nil {
+			if err := checkAt(n.Path, func(path string) *errors.Validation {
+				return MultipleOf(path, n.In, data, *n.MultipleOf)
+			}); err != nil {
 				resMultiple.Merge(errorHelp.sErrAt(n.Path, err, n.Options.recycleResult))
 			}
 		}
@@ -900,15 +917,19 @@ func (n *numberValidator) Validate(val any) *Result {
 		resMaximum = validatorPools.results.Borrow()
 
 		// Is the constraint specifier within the range of the specific numeric type and format?
-		resMaximum.addErrorsAt(n.Path, IsValueValidAgainstRange(*n.Maximum, n.Type, n.Format, "Maximum boundary", n.Path.dotted()))
+		resMaximum.addErrorsAt(n.Path, n.checkRange(*n.Maximum, "Maximum boundary"))
 		if resMaximum.IsValid() {
 			// Constraint validated with compatible types
-			if err := MaximumNativeType(n.Path.dotted(), n.In, val, *n.Maximum, n.ExclusiveMaximum); err != nil {
+			if err := checkAt(n.Path, func(path string) *errors.Validation {
+				return MaximumNativeType(path, n.In, val, *n.Maximum, n.ExclusiveMaximum)
+			}); err != nil {
 				resMaximum.Merge(errorHelp.sErrAt(n.Path, err, n.Options.recycleResult))
 			}
 		} else {
 			// Constraint nevertheless validated, converted as general number
-			if err := Maximum(n.Path.dotted(), n.In, data, *n.Maximum, n.ExclusiveMaximum); err != nil {
+			if err := checkAt(n.Path, func(path string) *errors.Validation {
+				return Maximum(path, n.In, data, *n.Maximum, n.ExclusiveMaximum)
+			}); err != nil {
 				resMaximum.Merge(errorHelp.sErrAt(n.Path, err, n.Options.recycleResult))
 			}
 		}
@@ -918,15 +939,19 @@ func (n *numberValidator) Validate(val any) *Result {
 		resMinimum = validatorPools.results.Borrow()
 
 		// Is the constraint specifier within the range of the specific numeric type and format?
-		resMinimum.addErrorsAt(n.Path, IsValueValidAgainstRange(*n.Minimum, n.Type, n.Format, "Minimum boundary", n.Path.dotted()))
+		resMinimum.addErrorsAt(n.Path, n.checkRange(*n.Minimum, "Minimum boundary"))
 		if resMinimum.IsValid() {
 			// Constraint validated with compatible types
-			if err := MinimumNativeType(n.Path.dotted(), n.In, val, *n.Minimum, n.ExclusiveMinimum); err != nil {
+			if err := checkAt(n.Path, func(path string) *errors.Validation {
+				return MinimumNativeType(path, n.In, val, *n.Minimum, n.ExclusiveMinimum)
+			}); err != nil {
 				resMinimum.Merge(errorHelp.sErrAt(n.Path, err, n.Options.recycleResult))
 			}
 		} else {
 			// Constraint nevertheless validated, converted as general number
-			if err := Minimum(n.Path.dotted(), n.In, data, *n.Minimum, n.ExclusiveMinimum); err != nil {
+			if err := checkAt(n.Path, func(path string) *errors.Validation {
+				return Minimum(path, n.In, data, *n.Minimum, n.ExclusiveMinimum)
+			}); err != nil {
 				resMinimum.Merge(errorHelp.sErrAt(n.Path, err, n.Options.recycleResult))
 			}
 		}
@@ -935,6 +960,23 @@ func (n *numberValidator) Validate(val any) *Result {
 	res.Inc()
 
 	return res
+}
+
+// checkRange checks that val fits the type and format of n.
+//
+// The path is rendered only when there is an error to report.
+//
+// A number format of the registry checks its own range.
+func (n *numberValidator) checkRange(val any, prefix string) error {
+	if knowsNumberFormat(n.KnownFormats, simpleType(n.Type), n.Format) {
+		return nil
+	}
+
+	if IsValueValidAgainstRange(val, n.Type, n.Format, prefix, "") == nil {
+		return nil
+	}
+
+	return IsValueValidAgainstRange(val, n.Type, n.Format, prefix, n.Path.dotted())
 }
 
 func (n *numberValidator) setPath(path pathSegments) {
@@ -1002,35 +1044,63 @@ func (s *stringValidator) Validate(val any) *Result {
 		}()
 	}
 
-	data, ok := val.(string)
+	data, ok := stringValue(val)
 	if !ok {
 		return errorHelp.sErrAt(s.Path, errors.InvalidType(s.Path.dotted(), s.In, stringType, val), s.Options.recycleResult)
 	}
 
 	if s.Required && !s.AllowEmptyValue && (s.Default == nil || s.Default == "") {
-		if err := RequiredString(s.Path.dotted(), s.In, data); err != nil {
+		if err := checkAt(s.Path, func(path string) *errors.Validation {
+			return RequiredString(path, s.In, data)
+		}); err != nil {
 			return errorHelp.sErrAt(s.Path, err, s.Options.recycleResult)
 		}
 	}
 
 	if s.MaxLength != nil {
-		if err := MaxLength(s.Path.dotted(), s.In, data, *s.MaxLength); err != nil {
+		if err := checkAt(s.Path, func(path string) *errors.Validation {
+			return MaxLength(path, s.In, data, *s.MaxLength)
+		}); err != nil {
 			return errorHelp.sErrAt(s.Path, err, s.Options.recycleResult)
 		}
 	}
 
 	if s.MinLength != nil {
-		if err := MinLength(s.Path.dotted(), s.In, data, *s.MinLength); err != nil {
+		if err := checkAt(s.Path, func(path string) *errors.Validation {
+			return MinLength(path, s.In, data, *s.MinLength)
+		}); err != nil {
 			return errorHelp.sErrAt(s.Path, err, s.Options.recycleResult)
 		}
 	}
 
 	if s.Pattern != "" {
-		if err := Pattern(s.Path.dotted(), s.In, data, s.Pattern); err != nil {
+		if err := checkAt(s.Path, func(path string) *errors.Validation {
+			return Pattern(path, s.In, data, s.Pattern)
+		}); err != nil {
 			return errorHelp.sErrAt(s.Path, err, s.Options.recycleResult)
 		}
 	}
 	return nil
+}
+
+// stringValue returns the string held by val, which may be a Go type based on string, e.g. [strfmt.UUID],
+// or a pointer to it.
+//
+// A [json.Number] is based on string too, but it holds a number.
+func stringValue(val any) (string, bool) {
+	if str, ok := val.(string); ok {
+		return str, true
+	}
+
+	v := reflect.ValueOf(val)
+	for v.Kind() == reflect.Pointer {
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.String || v.Type() == reflect.TypeFor[json.Number]() {
+		return "", false
+	}
+
+	return v.String(), true
 }
 
 func (s *stringValidator) setPath(path pathSegments) {

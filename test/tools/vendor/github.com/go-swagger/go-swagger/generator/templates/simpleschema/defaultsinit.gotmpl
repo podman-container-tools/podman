@@ -1,5 +1,5 @@
-{{- if and .IsPrimitive .IsCustomFormatter (not (stringContains .Zero "(\"")) }}
-  if err := {{ varname .ID}}Default.UnmarshalText([]byte({{ printf "%q" .Default }})) ; err != nil {
+{{- if and .IsPrimitive .IsCustomFormatter (not .IsStringFormat) }}
+  if err := {{ varname .ID}}Default.{{ if .IsNumberFormat }}UnmarshalJSON([]byte({{ printf "%q" (.NumberText .Default) }})){{ else }}UnmarshalText([]byte({{ printf "%q" .Default }})){{ end }} ; err != nil {
     msg := fmt.Sprintf("invalid default value for {{ varname .ID }}: %v",err)
     panic(msg) // panics if the specification is invalid
   }

@@ -113,8 +113,14 @@ const (
       // Begin Swagger UI call region
       const ui = SwaggerUIBundle({
         url: '{{ .SpecURL }}',
+        {{- if .SpecURLs }}
+        urls: {{ .SpecURLs }},
+        {{- end }}
         dom_id: '#swagger-ui',
         deepLinking: true,
+        {{- if not .SpecValidator }}
+        validatorUrl: null,
+        {{- end }}
         presets: [
           SwaggerUIBundle.presets.apis,
           SwaggerUIStandalonePreset

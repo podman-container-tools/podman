@@ -3,10 +3,16 @@
 
 package generator
 
-// Proposal for enhancement(fredbi): we should probably find a way to register most of this dynamically from strfmt.
+import (
+	"strings"
 
-// map of function calls to be generated to get the zero value of a given type.
-var zeroes = map[string]string{ //nolint:gosec // G101 false positive: not credentials, these are zero-value literals for code generation
+	"github.com/go-openapi/strfmt"
+)
+
+const strfmtPkgPath = "github.com/go-openapi/strfmt"
+
+// zeroes maps a builtin Go type to its zero value. The zero value of a format comes from [strfmt.GoFormat].
+var zeroes = map[string]string{
 	"bool":    "false",
 	"float32": "0",
 	"float64": "0",
@@ -21,33 +27,6 @@ var zeroes = map[string]string{ //nolint:gosec // G101 false positive: not crede
 	"uint16":  "0",
 	"uint32":  "0",
 	"uint64":  "0",
-	// Extended formats (23 formats corresponding to the Default registry
-	// provided by go-openapi/strfmt)
-	"strfmt.Base64":     "strfmt.Base64([]byte(nil))",
-	"strfmt.CreditCard": "strfmt.CreditCard(\"\")",
-	"strfmt.Date":       "strfmt.Date{}",
-	"strfmt.DateTime":   "strfmt.DateTime{}",
-	"strfmt.Duration":   "strfmt.Duration(0)",
-	"strfmt.Email":      "strfmt.Email(\"\")",
-	"strfmt.HexColor":   "strfmt.HexColor(\"#000000\")",
-	"strfmt.Hostname":   "strfmt.Hostname(\"\")",
-	"strfmt.IPv4":       "strfmt.IPv4(\"\")",
-	"strfmt.IPv6":       "strfmt.IPv6(\"\")",
-	"strfmt.ISBN":       "strfmt.ISBN(\"\")",
-	"strfmt.ISBN10":     "strfmt.ISBN10(\"\")",
-	"strfmt.ISBN13":     "strfmt.ISBN13(\"\")",
-	"strfmt.MAC":        "strfmt.MAC(\"\")",
-	"strfmt.ObjectId":   "strfmt.ObjectId{}",
-	"strfmt.Password":   "strfmt.Password(\"\")",
-	"strfmt.RGBColor":   "strfmt.RGBColor(\"rgb(0,0,0)\")",
-	"strfmt.SSN":        "strfmt.SSN(\"\")",
-	"strfmt.URI":        "strfmt.URI(\"\")",
-	"strfmt.UUID":       "strfmt.UUID(\"\")",
-	"strfmt.UUID3":      "strfmt.UUID3(\"\")",
-	"strfmt.UUID4":      "strfmt.UUID4(\"\")",
-	"strfmt.UUID5":      "strfmt.UUID5(\"\")",
-	"strfmt.ULID":       "strfmt.ULID(\"\")",
-	// "file":       "runtime.File",
 }
 
 // conversion functions from string representation to a numerical or boolean
@@ -111,8 +90,10 @@ func init() {
 	}
 }
 
-// formatMapping contains a type-specific version of mapping of format to go type.
-var formatMapping = map[string]map[string]string{
+// nativeFormats maps the formats of a swagger type to a builtin Go type, or to runtime.File.
+//
+// Any other format comes from the registry of [GenOpts]: see [goFormats]. Keys have no dashes.
+var nativeFormats = map[string]map[string]string{
 	"number": {
 		"double": "float64",
 		"float":  "float32",
@@ -139,41 +120,8 @@ var formatMapping = map[string]map[string]string{
 		"uint32": "uint32",
 		"uint64": "uint64",
 	},
-	"string": { //nolint:gosec // G101 false positive: not credentials, this maps OpenAPI string formats to Go types
+	"string": {
 		"char": "rune",
-		// Extended format registry from go-openapi/strfmt.
-		// Currently, 23 such formats are supported (default strftm registry),
-		// plus the following aliases:
-		//  - "datetime" alias for the more official "date-time"
-		//  - "objectid" and "ObjectId" aliases for "bsonobjectid"
-		"binary":       "strfmt.Binary",
-		"byte":         "strfmt.Base64",
-		"creditcard":   "strfmt.CreditCard",
-		"date":         "strfmt.Date",
-		"date-time":    "strfmt.DateTime",
-		"datetime":     "strfmt.DateTime",
-		"duration":     "strfmt.Duration",
-		"email":        "strfmt.Email",
-		"hexcolor":     "strfmt.HexColor",
-		"hostname":     "strfmt.Hostname",
-		"ipv4":         "strfmt.IPv4",
-		"ipv6":         "strfmt.IPv6",
-		"isbn":         "strfmt.ISBN",
-		"isbn10":       "strfmt.ISBN10",
-		"isbn13":       "strfmt.ISBN13",
-		"mac":          "strfmt.MAC",
-		"bsonobjectid": "strfmt.ObjectId",
-		"objectid":     "strfmt.ObjectId",
-		"ObjectId":     "strfmt.ObjectId", // NOTE: does it work with uppercase?
-		"password":     "strfmt.Password",
-		"rgbcolor":     "strfmt.RGBColor",
-		"ssn":          "strfmt.SSN",
-		"uri":          "strfmt.URI",
-		"uuid":         "strfmt.UUID",
-		"uuid3":        "strfmt.UUID3",
-		"uuid4":        "strfmt.UUID4",
-		"uuid5":        "strfmt.UUID5",
-		"ulid":         "strfmt.ULID",
 		// For file producers
 		"file": "runtime.File",
 	},
@@ -202,35 +150,52 @@ var primitives = map[string]struct{}{
 	"uint64":     {},
 }
 
-// Formats with a custom formatter.
-// Currently, 23 such formats are supported.
-var customFormatters = map[string]struct{}{
-	"strfmt.Base64":     {},
-	"strfmt.CreditCard": {},
-	"strfmt.Date":       {},
-	"strfmt.DateTime":   {},
-	"strfmt.Duration":   {},
-	"strfmt.Email":      {},
-	"strfmt.HexColor":   {},
-	"strfmt.Hostname":   {},
-	"strfmt.IPv4":       {},
-	"strfmt.IPv6":       {},
-	"strfmt.ISBN":       {},
-	"strfmt.ISBN10":     {},
-	"strfmt.ISBN13":     {},
-	"strfmt.MAC":        {},
-	"strfmt.ObjectId":   {},
-	"strfmt.Password":   {},
-	"strfmt.RGBColor":   {},
-	"strfmt.SSN":        {},
-	"strfmt.URI":        {},
-	"strfmt.UUID":       {},
-	"strfmt.UUID3":      {},
-	"strfmt.UUID4":      {},
-	"strfmt.UUID5":      {},
-	// the following interfaces do not generate validations
-	"strfmt.Binary": {},
-	"io.ReadCloser": {}, // for a streamed body or response, or "type": "file" (server side)
-	"io.Writer":     {}, // for a streamed response (client side)
-	// NOTE: runtime.File is not a customFormatter
+// goFormats resolves a swagger format to a Go type.
+//
+// The registry describes every format that has its own Go type, such as strfmt.DateTime.
+type goFormats struct {
+	registry strfmt.CodegenRegistry
+}
+
+// resolve returns the Go type of a format, for a swagger type.
+//
+// The description is nil when the Go type is builtin: no function of the generated code parses it with the registry.
+// The registry goes first, so it may replace a native format such as "double".
+func (f goFormats) resolve(swaggerType, format string) (goType string, described *strfmt.GoFormat, ok bool) {
+	goFormat, ok := f.registry.GoFormat(swaggerType, format)
+	if ok {
+		if goFormat.PkgPath == "" {
+			return goFormat.GoType, nil, true
+		}
+
+		return qualifiedGoType(goFormat), &goFormat, true
+	}
+
+	goType, ok = nativeFormats[swaggerType][strings.ReplaceAll(format, "-", "")]
+
+	return goType, nil, ok
+}
+
+// qualifiedGoType returns the Go type of a format with its package, e.g. "strfmt.DateTime".
+func qualifiedGoType(goFormat strfmt.GoFormat) string {
+	return goFormat.PkgName + "." + goFormat.GoType
+}
+
+// importFormat adds the package of the Go type of a format to imports. The templates already import strfmt.
+func importFormat(imports map[string]string, goFormat *strfmt.GoFormat) {
+	if goFormat != nil && goFormat.PkgPath != strfmtPkgPath {
+		imports[goFormat.PkgName] = goFormat.PkgPath
+	}
+}
+
+// isScalarGoType tells if a builtin goType satisfies validate.Scalar: a Go string, boolean or number.
+func isScalarGoType(goType string) bool {
+	switch goType {
+	case "[]byte", "complex64", "complex128":
+		return false
+	}
+
+	_, ok := primitives[goType]
+
+	return ok
 }

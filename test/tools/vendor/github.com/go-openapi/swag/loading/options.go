@@ -4,12 +4,8 @@
 package loading
 
 import (
-	"errors"
 	"io/fs"
 	"net/http"
-	"os"
-	"path/filepath"
-	"runtime"
 	"time"
 
 	"github.com/go-openapi/swag/yamlutils"
@@ -25,6 +21,7 @@ type (
 		basicAuthPassword string
 		customHeaders     map[string]string
 		client            *http.Client
+		negotiate         bool // when true, ask for JSON or YAML and trust the Content-Type of the response
 	}
 
 	fileOptions struct {
@@ -39,91 +36,6 @@ type (
 		yamlOptions []yamlutils.Option
 	}
 )
-
-func (fo fileOptions) ReadFileFunc() func(string) ([]byte, error) {
-	if fo.root != "" {
-		root := fo.root
-
-		return func(name string) ([]byte, error) {
-			// os.Root only accepts paths relative to the root, but callers (and this package's
-			// own file:// handling) routinely produce absolute paths. Rebase an absolute path
-			// onto the root before handing it to os.Root.
-			rel, err := rootRelative(root, name)
-			if err != nil {
-				return nil, errors.Join(err, ErrLoader)
-			}
-
-			r, err := os.OpenRoot(root)
-			if err != nil {
-				return nil, errors.Join(err, ErrLoader)
-			}
-			defer func() { _ = r.Close() }()
-
-			return r.ReadFile(rel)
-		}
-	}
-
-	if fo.fs == nil {
-		return os.ReadFile
-	}
-
-	return fo.fs.ReadFile
-}
-
-// rootRelative expresses name as a path relative to root, so that it can be resolved by os.Root.
-//
-// A relative name is returned unchanged: os.Root confines it directly (including "../" traversal
-// and symlink escapes, which it rejects at open time).
-//
-// An absolute name is rebased onto root. If it cannot be expressed relative to root — for
-// example because it lives on a different volume on Windows — filepath.Rel returns an error,
-// which is propagated so the read is rejected rather than silently escaping the root. An
-// absolute path that lexically escapes root yields a "../" prefix here and is then rejected by
-// os.Root.
-func rootRelative(root, name string) (string, error) {
-	osName := toOSPath(name)
-	if !filepath.IsAbs(osName) {
-		return name, nil
-	}
-
-	absRoot, err := filepath.Abs(toOSPath(root))
-	if err != nil {
-		return "", err
-	}
-
-	return filepath.Rel(absRoot, osName)
-}
-
-// toOSPath converts a slash-separated path to an OS-native path.
-//
-// On Windows it additionally normalizes the "/C:/dir" form — a leading separator before a drive
-// letter — that file URIs and URL-style path normalization (as performed by
-// github.com/go-openapi/spec) produce. Without this, filepath.IsAbs does not recognize such a
-// path as absolute and os.Root rejects an otherwise in-root target. This mirrors the file://
-// drive-letter handling in LoadStrategy, which the os.Root loader bypasses.
-func toOSPath(p string) string {
-	p = filepath.FromSlash(p)
-	if runtime.GOOS == "windows" {
-		p = stripLeadingDriveSlash(p)
-	}
-
-	return p
-}
-
-// stripLeadingDriveSlash removes a leading separator that precedes a Windows drive letter,
-// turning "\C:\dir" (from a "/C:/dir" URL path) into "C:\dir". Any other path is returned
-// unchanged. It is pure (no OS dependency) so that its logic can be tested on any platform.
-func stripLeadingDriveSlash(p string) string {
-	if len(p) >= 3 && (p[0] == '/' || p[0] == '\\') && p[2] == ':' && isASCIILetter(p[1]) {
-		return p[1:]
-	}
-
-	return p
-}
-
-func isASCIILetter(b byte) bool {
-	return ('a' <= b && b <= 'z') || ('A' <= b && b <= 'Z')
-}
 
 // WithTimeout sets a timeout for the remote file loader.
 //
@@ -214,20 +126,31 @@ func WithRoot(dir string) Option {
 	}
 }
 
-type readFileFS struct {
-	fs.FS
-}
-
-func (r readFileFS) ReadFile(name string) ([]byte, error) {
-	return fs.ReadFile(r.FS, name)
-}
-
 // WithYAMLOptions sets how [YAMLDoc] reads a YAML document, for example with [yamlutils.WithStrict].
 //
 // The options add to the ones of an earlier WithYAMLOptions. Other loaders ignore them.
 func WithYAMLOptions(opts ...yamlutils.Option) Option {
 	return func(o *options) {
 		o.yamlOptions = append(o.yamlOptions, opts...)
+	}
+}
+
+// WithContentNegotiation makes the remote loader negotiate the format of the document with the server.
+//
+// The request then sends an Accept header that asks for JSON first, then YAML (see [AcceptHeader]),
+// unless [WithCustomHeaders] already sets one. The format of the document is taken from the
+// Content-Type header of the response. The file extension of the URL path is only used when the
+// response has no Content-Type, or a generic one such as "text/plain" or "application/octet-stream".
+//
+// This option changes [JSONDoc], [YAMLDoc] and [JSONReader]: they all return JSON, converting
+// the document when it turns out to be YAML, whatever the loader called.
+// When neither the header nor the extension tell the format, each loader falls back on its own
+// format: JSON for [JSONDoc] and [JSONReader], YAML for [YAMLDoc].
+//
+// Without this option, the format comes from the file extension only, and local files always do so.
+func WithContentNegotiation() Option {
+	return func(o *options) {
+		o.negotiate = true
 	}
 }
 

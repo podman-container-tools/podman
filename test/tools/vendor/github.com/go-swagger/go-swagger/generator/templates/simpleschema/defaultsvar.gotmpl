@@ -2,7 +2,7 @@
 {{- if .IsPrimitive }}
   {{- print " " }}={{ print " " }}
   {{- if .IsCustomFormatter }}
-    {{- if stringContains .Zero "(\"" }}
+    {{- if .IsStringFormat }}
       {{- .GoType }}({{ printGoLiteral .Default }}){{/* strfmt type initializer that takes string */}}
     {{- else }}
       {{- .Zero }}{{/* strfmt type initializer that requires UnmarshalText(), e.g. Date, Datetime, Duration */}}

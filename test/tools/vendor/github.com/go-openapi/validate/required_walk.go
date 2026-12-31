@@ -27,7 +27,7 @@ func identify(at pathSegments) schemaIdentity {
 
 	return schemaIdentity{
 		name:   strings.TrimPrefix(at.dotted(), swaggerDefinitions+"."),
-		nested: len(at) > definitionDepth,
+		nested: at.len() > definitionDepth,
 	}
 }
 

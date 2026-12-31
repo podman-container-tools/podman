@@ -8,14 +8,12 @@ import "github.com/go-openapi/swag/mangling"
 // Option configures the behavior of a new [Spec] analyzer.
 type Option func(*analyzerOptions)
 
-type analyzerOptions struct {
-	manglerOpts []mangling.Option
-}
+type analyzerOptions struct{}
 
-// WithManglerOptions sets the name mangler options used when building
-// Go identifiers from specification names (e.g. parameter names).
-func WithManglerOptions(opts ...mangling.Option) Option {
-	return func(o *analyzerOptions) {
-		o.manglerOpts = append(o.manglerOpts, opts...)
-	}
+// WithManglerOptions has no effect.
+//
+// Deprecated: [Spec] no longer builds Go identifiers. It identifies a parameter by its location and its name in the
+// specification.
+func WithManglerOptions(_ ...mangling.Option) Option {
+	return func(_ *analyzerOptions) {}
 }

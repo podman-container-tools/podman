@@ -6,6 +6,7 @@ package validate
 import (
 	stderrors "errors"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/go-openapi/errors"
@@ -372,12 +373,25 @@ func (r *Result) Reset() {
 
 // addErrorsAt adds errors located at the given path.
 func (r *Result) addErrorsAt(at pathSegments, errors ...error) {
+	if !hasError(errors) {
+		return
+	}
+
 	r.addLocatedErrors(at.pointer(), errors...)
 }
 
 // addWarningsAt adds warnings located at the given path.
 func (r *Result) addWarningsAt(at pathSegments, warnings ...error) {
+	if !hasError(warnings) {
+		return
+	}
+
 	r.addLocatedWarnings(at.pointer(), warnings...)
+}
+
+// hasError returns true if errs holds at least one non-nil error.
+func hasError(errs []error) bool {
+	return slices.ContainsFunc(errs, func(err error) bool { return err != nil })
 }
 
 func (r *Result) addLocatedErrors(pointer string, errors ...error) {

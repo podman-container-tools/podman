@@ -22,6 +22,7 @@ type LanguageDefinition struct {
 	Naming     NamingOpts     `mapstructure:"naming"`
 	Templates  TemplatesOpts  `mapstructure:"templates"`
 	Markdown   MarkdownOpts   `mapstructure:"markdown"`
+	Formats    []FormatOpts   `mapstructure:"formats"`
 }
 
 // MarkdownOpts configures generate markdown.
@@ -113,6 +114,7 @@ func DefaultConfig() map[string]any {
 		"markdown": map[string]any{
 			"anchors": "",
 		},
+		"formats": []any{},
 	}
 }
 

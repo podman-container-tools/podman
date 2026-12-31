@@ -69,7 +69,7 @@ func (w *rewriter) nodes(list *parse.ListNode) []parse.Node {
 		return nil
 	}
 
-	rewritten := make([]parse.Node, 0, 2*len(list.Nodes)) //nolint:mnd // a counter before each node
+	rewritten := make([]parse.Node, 0, 2*len(list.Nodes)) // a counter before each node
 	counted := 0
 
 	for _, node := range list.Nodes {

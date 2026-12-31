@@ -12,6 +12,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"text/template"
+
+	"github.com/go-viper/mapstructure/v2"
 
 	"github.com/go-openapi/analysis"
 	templatesrepo "github.com/go-openapi/codegen/templates-repo"
@@ -68,6 +71,10 @@ func (g *GenOpts) Prepare() error {
 
 	g.buildMachinery()
 
+	if err := g.resolveFormats(); err != nil {
+		return err
+	}
+
 	if err := g.resolveSections(); err != nil {
 		return err
 	}
@@ -86,14 +93,20 @@ func (g *GenOpts) Prepare() error {
 		return err
 	}
 
-	// the go.mod must be there before any import path is computed from the target.
+	if err := g.buildTemplates(g.scope()...); err != nil {
+		return err
+	}
+
+	if err := g.buildApp(); err != nil {
+		return err
+	}
+
+	// the go.mod must be there before the import path is computed from the target.
 	if err := g.initModule(); err != nil {
 		return err
 	}
 
-	if err := g.buildTemplates(g.scope()...); err != nil {
-		return err
-	}
+	g.resolveImportPath()
 
 	g.warnIdleTemplateFiles()
 
@@ -245,7 +258,8 @@ func (g *GenOpts) resolveSections() error {
 //
 // A `formatting:` section replaces [GenOpts.Formatting]. A `naming:` or `templates:` section may turn on
 // [GenOpts.LegacyNaming], [GenOpts.TitleCaseCapsRuns] or [GenOpts.WithSprig]; it never turns off what a flag turned
-// on. A `markdown:` section sets [GenOpts.MarkdownAnchors] when no flag did.
+// on. A `markdown:` section sets [GenOpts.MarkdownAnchors] when no flag did. [GenOpts.resolveFormats] checks the `formats:`
+// section.
 func (g *GenOpts) readConfig() error {
 	if g.Viper == nil {
 		return nil
@@ -253,6 +267,13 @@ func (g *GenOpts) readConfig() error {
 
 	if err := g.Viper.Unmarshal(&g.config); err != nil {
 		return err
+	}
+
+	// a typo in an optional key would otherwise go unnoticed
+	var formats []FormatOpts
+	strict := func(c *mapstructure.DecoderConfig) { c.ErrorUnused = true }
+	if err := g.Viper.UnmarshalKey("formats", &formats, strict); err != nil {
+		return fmt.Errorf("%w: %w", errFormatConfig, err)
 	}
 
 	if g.Viper.IsSet("formatting") {
@@ -367,8 +388,13 @@ func (g *GenOpts) buildTemplates(extra ...templatesrepo.Option) error {
 
 // templateSources declares the sources templates are collected from, by order of precedence (last wins).
 func (g *GenOpts) templateSources() ([]templatesrepo.Option, error) {
-	// a plugin contributes functions, and functions are bound when templates are parsed, so they
-	// are gathered before anything is read.
+	// functions are bound when templates are parsed, so they are gathered before anything is read.
+	for _, add := range g.addFuncs {
+		funcs := make(template.FuncMap)
+		add(funcs)
+		codegenfuncs.Merge(g.funcMap, funcs)
+	}
+
 	if g.TemplatePlugin != "" {
 		funcs, err := plugins.LoadFuncMap(g.TemplatePlugin)
 		if err != nil {

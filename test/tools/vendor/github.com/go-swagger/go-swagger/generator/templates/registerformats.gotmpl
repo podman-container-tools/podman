@@ -1,0 +1,31 @@
+{{- define "registerformats" }}
+{{- if and .GenOpts .GenOpts.CustomFormats }}
+
+// registerFormats adds the formats of the configuration file and of the plugin to a registry, then returns this registry.
+//
+// It keeps a format that the registry has with the same Go type, so its validator may be replaced before or after this call.
+func registerFormats(registry strfmt.Registry) strfmt.Registry {
+  if registry == nil {
+    registry = strfmt.Default
+  }
+  {{- range .GenOpts.CustomFormats }}
+
+  if known, ok := registry.GetType({{ printf "%q" .Name }}); !ok || known != reflect.TypeFor[{{ .GoType }}]() {
+    {{- if .IsNumber }}
+    if err := registry.(strfmt.ExtendedRegistry).AddNumber({{ printf "%q" .SwaggerType }}, {{ printf "%q" .Name }}, new({{ .GoType }}), {{ template "formatvalidator" . }}); err != nil {
+      panic(err)
+    }
+    {{- else }}
+    registry.Add({{ printf "%q" .Name }}, new({{ .GoType }}), {{ template "formatvalidator" . }})
+    {{- end }}
+  }
+  {{- end }}
+
+  return registry
+}
+{{- end }}
+{{- end }}
+
+{{- define "formatvalidator" }}
+  {{- if .Validator }}{{ .Validator }}{{ else }}func(string) bool { return true }{{ end }}
+{{- end }}

@@ -4,8 +4,10 @@ linters:
   disable:
     - depguard
     - funlen
+    - goconst # disabled: has become too noisy
     - godox
     - exhaustruct
+    - exhaustruct_v5
     - nlreturn
     - nonamedreturns
     - noinlineerr

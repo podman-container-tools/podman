@@ -19,10 +19,43 @@ func ({{.ReceiverName}} *{{ .GoName }}) UnmarshalJSON(raw []byte) error {
   }
   {{- end }}
 
+  {{- $filtering := false }}
+  {{- range .AllOf }}{{ if and (not .IsAnonymous) (not .IsBaseType) (or .CapturesKeys .OwnKeysOnly) }}{{ $filtering = true }}{{ end }}{{ end }}
+  {{- $reject := and .UndeclaredKeys .UndeclaredKeys.Reject }}
+  {{- if or $filtering $reject }}
+    {{- if $filtering }}
+  // each named member receives only the keys it takes
+    {{- end }}
+  var _keys map[string]json.RawMessage
+  if err := jsonutils.ReadJSON(raw, &_keys); err != nil {
+    return err
+  }
+  {{- end }}
+  {{- if $reject }}
+    {{- template "undeclaredKeysRejected" .UndeclaredKeys }}
+  {{- end }}
+  {{- range .AllOf }}
+    {{- if and (not .IsAnonymous) (not .IsBaseType) }}
+  // {{ .GoType }}
+      {{- if or .CapturesKeys .OwnKeysOnly }}
+  {{ template "allOfMemberKeys" . }}
+      {{- end }}
+  var {{ varname .Name }} {{ .GoType }}
+  if err := jsonutils.ReadJSON({{ if or .CapturesKeys .OwnKeysOnly }}{{ varname .Name }}JSON{{ else }}raw{{ end }}, &{{ varname .Name }}); err != nil {
+    return err
+  }
+    {{- end }}
+  {{- end }}
+
   {{ range .AllOf }}
     {{- if not .IsBaseType }}
       {{ range .Properties }}
-        {{- if or .IsBaseType (not .IsExported) }}
+        {{- if and .PolyKind.IsContainer (not .IsBaseType) .IsExported }}
+  allOf{{ .GoName }}, err := {{ template "polymorphicDecoder" . }}(data.{{ .GoName }})
+  if err != nil {
+    return err
+  }
+        {{- else if or .IsBaseType (not .IsExported) }}
           {{- if not .Required }}
   var allOf{{ .GoName }} {{ if .IsArray }}[]{{ .Items.GoType }}{{ else }}{{ .GoType }}{{ end }}
   if string(data.{{ .GoName }}) != "null" {
@@ -43,7 +76,12 @@ func ({{.ReceiverName}} *{{ .GoName }}) UnmarshalJSON(raw []byte) error {
     {{- end }}
   {{- end }}
   {{ range .Properties }}
-    {{- if or .IsBaseType (not .IsExported) }}
+    {{- if and .PolyKind.IsContainer (not .IsBaseType) .IsExported }}
+  prop{{ .GoName }}, err := {{ template "polymorphicDecoder" . }}(data.{{ .GoName }})
+  if err != nil {
+    return err
+  }
+    {{- else if or .IsBaseType (not .IsExported) }}
       {{- if not .Required }}
   var prop{{ .GoName }} {{ if .IsArray }}[]{{ .Items.GoType }}{{ else }}{{ .GoType }}{{ end }}
   if string(data.{{ .GoName }}) != "null" {
@@ -67,8 +105,17 @@ func ({{.ReceiverName}} *{{ .GoName }}) UnmarshalJSON(raw []byte) error {
     {{- if $parent.IsAnonymous }}
       {{- if $parent.IsBaseType }}
         {{ range $idx, $val := $parent.Properties }}
-          {{- if ne $parent.DiscriminatorField $val.Name }}
-            {{- if $val.IsExported }}
+          {{- if not ($parent.IsDiscriminator $val.OriginalName) }}
+            {{- if and $val.IsExported $val.PolyKind.HoldsPolymorphic }}
+  {
+    decode := {{ template "polymorphicDecoder" $val }}
+    decoded, err := decode(base.{{ $val.GoName }})
+    if err != nil {
+      return err
+    }
+    result.{{ camelize $val.Name }}Field = decoded
+  }
+            {{- else if $val.IsExported }}
   result.{{ camelize $val.Name }}Field = base.{{ $val.GoName }}
             {{- else }}
   result.{{ camelize $val.Name }}Field = allOf{{ $val.GoName }}
@@ -76,7 +123,7 @@ func ({{.ReceiverName}} *{{ .GoName }}) UnmarshalJSON(raw []byte) error {
           {{- else }}
   if base.{{ $val.GoName }} != result.{{ $val.GoName }}() {
     /* Not the type we're looking for. */
-    return errors.New(422, "invalid {{ escapeDoubleQuoted $val.Name }} value: %q", base.{{ $val.GoName }})
+    return errors.New(422, "invalid {{ escapeDoubleQuoted $val.OriginalName }} value: %q", base.{{ $val.GoName }})
   }
           {{- end }}
         {{- end }}
@@ -84,6 +131,8 @@ func ({{.ReceiverName}} *{{ .GoName }}) UnmarshalJSON(raw []byte) error {
         {{ range $idx, $val := $parent.Properties }}
           {{- if $val.IsBaseType }}
   result.{{ camelize $val.Name }}Field = allOf{{ $val.GoName }}
+          {{- else if $val.PolyKind.IsContainer }}
+  result.{{ $val.GoName }} = allOf{{ $val.GoName }}
           {{- else }}
   result.{{ $val.GoName }} = data.{{ $val.GoName }}
           {{- end }}
@@ -92,8 +141,17 @@ func ({{.ReceiverName}} *{{ .GoName }}) UnmarshalJSON(raw []byte) error {
     {{- else }}
       {{- if and $parent.IsBaseType $parent.IsExported }}
         {{ range $idx, $val := $parent.Properties }}
-          {{- if ne $parent.DiscriminatorField $val.Name }}
-            {{- if $val.IsExported }}
+          {{- if not ($parent.IsDiscriminator $val.OriginalName) }}
+            {{- if and $val.IsExported $val.PolyKind.HoldsPolymorphic }}
+  {
+    decode := {{ template "polymorphicDecoder" $val }}
+    decoded, err := decode(base.{{ $val.GoName }})
+    if err != nil {
+      return err
+    }
+    result.{{ camelize $val.Name }}Field = decoded
+  }
+            {{- else if $val.IsExported }}
   result.{{ camelize $val.Name }}Field = base.{{ $val.GoName }}
             {{ else }}
   result.{{ camelize $val.Name }}Field = allOf{{ $val.GoName }}
@@ -101,22 +159,24 @@ func ({{.ReceiverName}} *{{ .GoName }}) UnmarshalJSON(raw []byte) error {
           {{- else }}
   if base.{{ $val.GoName }} != result.{{ $val.GoName }}() {
     /* Not the type we're looking for. */
-    return errors.New(422, "invalid {{ escapeDoubleQuoted $val.Name }} value: %q", base.{{ $val.GoName }})
+    return errors.New(422, "invalid {{ escapeDoubleQuoted $val.OriginalName }} value: %q", base.{{ $val.GoName }})
   }
           {{- end }}
         {{- end }}
-      {{- else }}
+      {{- else if $parent.IsBaseType }}
   result.{{ $parent.GoType }} = data.{{ $parent.GoType }}
+      {{- else }}
+  result.{{ dropPackage $parent.GoType }} = {{ varname $parent.Name }}
       {{- end }}
     {{- end }}
   {{- end }}
   {{ range .Properties }}
   // {{ escapeDoubleQuoted .Name }}
-  result.{{ if .IsBaseType }}{{ camelize .Name }}Field{{ else }}{{ .GoName }}{{ end }} = {{ if .IsBaseType }}prop{{ .GoName }}{{ else }}data.{{ .GoName}}{{ end }}
+  result.{{ if .IsBaseType }}{{ camelize .Name }}Field{{ else }}{{ .GoName }}{{ end }} = {{ if or .IsBaseType .PolyKind.IsContainer }}prop{{ .GoName }}{{ else }}data.{{ .GoName}}{{ end }}
   {{ end }}
   *{{ .ReceiverName }} = result
 
-  {{ if .IsAdditionalProperties }}
+  {{- if and .IsAdditionalProperties (not .UndeclaredKeysMap) }}{{/* a type that is not a subtype, with polymorphic properties */}}
   // Additional Properties: read raw, remove named properties, and add to map
   rawProps := make(map[string]{{ if .AdditionalProperties }}json.RawMessage{{ else }}any{{ end }})
   if err := json.Unmarshal(raw, &rawProps); err != nil {
@@ -140,6 +200,29 @@ func ({{.ReceiverName}} *{{ .GoName }}) UnmarshalJSON(raw []byte) error {
       {{ .ValueExpression }} = rawProps
     {{- end }}
   {{- end }}
+  {{- with .UndeclaredKeysMap }}
+  // the keys that no type of the hierarchy declares
+  var rawProps map[string]json.RawMessage
+  if err := json.Unmarshal(raw, &rawProps); err != nil {
+    return err
+  }
+  for k, v := range rawProps {
+    {{- if .Declared }}
+    switch k {
+    case {{ range $i, $k := .Declared }}{{ if $i }}, {{ end }}{{ printf "%q" $k }}{{ end }}:
+      continue
+    }
+    {{- end }}
+    var value {{ template "schemaType" .Value }}
+    if err := json.Unmarshal(v, &value); err != nil {
+      return err
+    }
+    if {{ $.ReceiverName }}.{{ .Field }} == nil {
+      {{ $.ReceiverName }}.{{ .Field }} = make(map[string]{{ template "schemaType" .Value }})
+    }
+    {{ $.ReceiverName }}.{{ .Field }}[k] = value
+  }
+  {{- end }}
 
   return nil
 }
@@ -148,6 +231,13 @@ func ({{.ReceiverName}} *{{ .GoName }}) UnmarshalJSON(raw []byte) error {
 func ({{.ReceiverName}} {{ .GoName }}) MarshalJSON() ([]byte, error) { {{ $receiverName := .ReceiverName }}
 	var b1, b2, b3 []byte
 	var err error
+  {{- if .DiscriminatorUndeclared }}
+	// the discriminator is not a property
+	b0, err := json.Marshal(map[string]string{ {{ $value := .DiscriminatorValue }}{{ range .UndeclaredDiscriminators }}{{ printf "%q" . }}: {{ printf "%q" $value }}, {{ end }} })
+	if err != nil {
+		return nil, err
+	}
+  {{- end }}
 	b1, err = json.Marshal({{ template "withoutBaseTypeBodyOrNonExported" . }})
 	if err != nil {
 		return nil, err
@@ -156,7 +246,7 @@ func ({{.ReceiverName}} {{ .GoName }}) MarshalJSON() ([]byte, error) { {{ $recei
 	if err != nil {
 		return nil, err
 	}
-  {{ if .IsAdditionalProperties }}
+  {{- if and .IsAdditionalProperties (not .UndeclaredKeysMap) }}
   if len({{ .ValueExpression }}) > 0 {
     // make JSON object for the additional properties
     b3, err = json.Marshal({{ .ValueExpression }})
@@ -165,6 +255,15 @@ func ({{.ReceiverName}} {{ .GoName }}) MarshalJSON() ([]byte, error) { {{ $recei
     }
   }
   {{- end }}
+  {{- with .UndeclaredKeysMap }}
+  if len({{ $receiverName }}.{{ .Field }}) > 0 {
+    // the keys that no type of the hierarchy declares
+    b3, err = json.Marshal({{ $receiverName }}.{{ .Field }})
+    if err != nil {
+      return nil, err
+    }
+  }
+  {{- end }}
 
-	return jsonutils.ConcatJSON(b1, b2, b3), nil
+	return jsonutils.ConcatJSON({{ if .DiscriminatorUndeclared }}b0, {{ end }}b1, b2, b3), nil
 }
