@@ -196,17 +196,7 @@ class ImageTestCase(APITestCase):
             self.assertEqual(len(results), 1)
 
         def do_search3():
-            # FIXME: Research if quay.io supports is-official and which image is "official"
-            return
-            payload = {"term": "thanos", "filters": '{"is-official":["true"]}'}
-            r = requests.get(url, params=payload, timeout=30)
-            self.assertEqual(r.status_code, 200, f"#3: {r.text}")
-
-            results = r.json()
-            self.assertIsInstance(results, list)
-
-            # There should be only one official image
-            self.assertEqual(len(results), 1)
+            self.skipTest("It has not yet been confirmed whether Quay.io supports the is-official filter.")
 
         def do_search4():
             headers = {"X-Registry-Auth": "null"}
