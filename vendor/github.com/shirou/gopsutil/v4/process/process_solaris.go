@@ -84,6 +84,12 @@ func (*Process) createTimeWithContext(_ context.Context) (int64, error) {
 	return 0, common.ErrNotImplementedError
 }
 
+// isSameProcessWithContext always returns true because the create time is not
+// implemented on Solaris.
+func (*Process) isSameProcessWithContext(_ context.Context) (bool, error) {
+	return true, nil
+}
+
 func (p *Process) CwdWithContext(ctx context.Context) (string, error) {
 	return p.fillFromPathCwdWithContext(ctx)
 }

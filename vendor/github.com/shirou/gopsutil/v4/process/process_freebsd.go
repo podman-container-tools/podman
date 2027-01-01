@@ -197,7 +197,9 @@ func (p *Process) GidsWithContext(_ context.Context) ([]uint32, error) {
 	}
 
 	gids := make([]uint32, 0, 3)
-	gids = append(gids, uint32(k.Rgid), uint32(k.Ngroups), uint32(k.Svgid))
+	// kinfo_proc has no ki_egid: the kernel stores the effective group id in
+	// ki_groups[0] and the supplementary groups after it.
+	gids = append(gids, uint32(k.Rgid), uint32(k.Groups[0]), uint32(k.Svgid))
 
 	return gids, nil
 }

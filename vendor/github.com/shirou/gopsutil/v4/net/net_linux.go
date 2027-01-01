@@ -414,7 +414,9 @@ func connectionsPidMaxWithoutUidsWithContext(ctx context.Context, kind string, p
 }
 
 // connectionDedupKey builds a key to deduplicate connections.
-// For inet sockets, the tuple (type, src, dst, status) is sufficient.
+// For inet sockets, the tuple (type, src, dst, status) plus the inode is
+// used: sockets bound with SO_REUSEPORT (or SO_REUSEADDR for UDP) share the
+// same tuple, and only the inode tells them apart.
 // For unix sockets, unnamed sockets share the same empty address,
 // so pid, fd, and inode must be included to avoid incorrect deduplication.
 // The inode is especially important when pid/fd are unavailable (e.g.,
@@ -423,7 +425,7 @@ func connectionDedupKey(family uint32, c connTmp) string {
 	if family == syscall.AF_UNIX {
 		return fmt.Sprintf("%d-%d-%s-%d-%s:%d-%s:%d-%s", c.pid, c.fd, c.inode, c.sockType, c.laddr.IP, c.laddr.Port, c.raddr.IP, c.raddr.Port, c.status)
 	}
-	return fmt.Sprintf("%d-%s:%d-%s:%d-%s", c.sockType, c.laddr.IP, c.laddr.Port, c.raddr.IP, c.raddr.Port, c.status)
+	return fmt.Sprintf("%s-%d-%s:%d-%s:%d-%s", c.inode, c.sockType, c.laddr.IP, c.laddr.Port, c.raddr.IP, c.raddr.Port, c.status)
 }
 
 func statsFromInodesWithContext(ctx context.Context, root string, pid int32, tmap []netConnectionKindType, inodes map[string][]inodeMap, skipUids bool) ([]ConnectionStat, error) {

@@ -116,6 +116,10 @@ type CounterInfo struct {
 // CreateQuery with a PdhOpenQuery call
 // copied from https://github.com/mackerelio/mackerel-agent/
 func CreateQuery() (windows.Handle, error) {
+	// LazyProc.Call panics if pdh.dll cannot be loaded.
+	if err := PdhOpenQuery.Find(); err != nil {
+		return 0, err
+	}
 	var query windows.Handle
 	r, _, err := PdhOpenQuery.Call(0, 0, uintptr(unsafe.Pointer(&query)))
 	if r != 0 {
@@ -177,9 +181,18 @@ func NewWin32PerformanceCounter(postName, counterName string) (*Win32Performance
 		uintptr(unsafe.Pointer(&counter.Counter)),
 	)
 	if r != 0 {
+		// The query was opened above. Leaving it open leaks a PDH handle
+		// on every SwapMemory call when the counter is missing.
+		closeQuery(counter.Query)
 		return nil, err
 	}
 	return &counter, nil
+}
+
+// closeQuery releases a query opened by CreateQuery.
+// It is a variable so that tests can see which query was closed.
+var closeQuery = func(query windows.Handle) {
+	PdhCloseQuery.Call(uintptr(query))
 }
 
 func (w *Win32PerformanceCounter) GetValue() (float64, error) {

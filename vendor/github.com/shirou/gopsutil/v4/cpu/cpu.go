@@ -109,6 +109,11 @@ func getAllBusy(t TimesStat) (float64, float64) {
 		tot -= t.Guest     // Linux 2.6.24+
 		tot -= t.GuestNice // Linux 3.2.0+
 	}
+	if runtime.GOOS == "windows" {
+		// System is kernel time minus idle, matching psutil, and that
+		// value already includes interrupt time. Total() adds Irq too.
+		tot -= t.Irq
+	}
 
 	busy := tot - t.Idle - t.Iowait
 
