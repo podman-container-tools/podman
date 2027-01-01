@@ -11,6 +11,7 @@ import (
 	imgspecv1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/spf13/cobra"
 	"go.podman.io/common/pkg/completion"
+	libartTypes "go.podman.io/common/pkg/libartifact/types"
 	"go.podman.io/common/pkg/report"
 	"go.podman.io/image/v5/docker/reference"
 	"go.podman.io/podman/v6/cmd/podman/common"
@@ -95,21 +96,32 @@ func list(cmd *cobra.Command, _ []string) error {
 
 	artifacts := make([]artifactListOutput, 0)
 	for _, lr := range reports {
-		var tag string
+		var (
+			repoName string
+			tag      string
+		)
 		artifactName, err := lr.Artifact.GetName()
 		if err != nil {
-			return err
-		}
-		repo, err := reference.Parse(artifactName)
-		if err != nil {
-			return err
-		}
-		named, ok := repo.(reference.Named)
-		if !ok {
-			return fmt.Errorf("%q is an invalid artifact name", artifactName)
-		}
-		if tagged, ok := named.(reference.Tagged); ok {
-			tag = tagged.Tag()
+			// Legacy unnamed entries have no reference name. Show them as
+			// <none> instead of failing the whole listing.
+			if !errors.Is(err, libartTypes.ErrArtifactUnnamed) {
+				return err
+			}
+			repoName = "<none>"
+			tag = "<none>"
+		} else {
+			repo, err := reference.Parse(artifactName)
+			if err != nil {
+				return err
+			}
+			named, ok := repo.(reference.Named)
+			if !ok {
+				return fmt.Errorf("%q is an invalid artifact name", artifactName)
+			}
+			repoName = named.Name()
+			if tagged, ok := named.(reference.Tagged); ok {
+				tag = tagged.Tag()
+			}
 		}
 
 		// Note: Right now we only support things that are single manifests
@@ -132,7 +144,7 @@ func list(cmd *cobra.Command, _ []string) error {
 
 		artifacts = append(artifacts, artifactListOutput{
 			Digest:       artifactHash,
-			Repository:   named.Name(),
+			Repository:   repoName,
 			Size:         units.HumanSize(float64(lr.Artifact.TotalSizeBytes())),
 			sizeBytes:    lr.Artifact.TotalSizeBytes(),
 			Tag:          tag,
