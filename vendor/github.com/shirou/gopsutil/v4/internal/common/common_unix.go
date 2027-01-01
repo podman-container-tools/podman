@@ -25,7 +25,8 @@ func CallLsofWithContext(ctx context.Context, invoke Invoker, pid int32, args ..
 			return []string{}, err
 		}
 		// if no pid found, lsof returns code 1.
-		if err.Error() == "exit status 1" && len(out) == 0 {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 && len(out) == 0 {
 			return []string{}, nil
 		}
 	}

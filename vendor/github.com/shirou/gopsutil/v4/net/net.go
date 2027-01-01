@@ -139,10 +139,12 @@ func (l *ConntrackStatList) Items() []ConntrackStat {
 }
 
 // Summary returns a single-element list with totals from all list items.
+// Entries is not summed: the kernel reports the table-wide count on every
+// per-CPU row, so it is taken as is.
 func (l *ConntrackStatList) Summary() []ConntrackStat {
 	summary := NewConntrackStat(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 	for _, cs := range l.items {
-		summary.Entries += cs.Entries
+		summary.Entries = cs.Entries
 		summary.Searched += cs.Searched
 		summary.Found += cs.Found
 		summary.New += cs.New

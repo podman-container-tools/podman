@@ -58,7 +58,7 @@ require (
 	github.com/opencontainers/selinux v1.15.1
 	github.com/openshift/imagebuilder v1.2.23-0.20261006193608-c8afb7645103
 	github.com/rootless-containers/rootlesskit/v3 v3.4.0
-	github.com/shirou/gopsutil/v4 v4.26.11
+	github.com/shirou/gopsutil/v4 v4.26.12
 	github.com/sirupsen/logrus v1.10.2
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0

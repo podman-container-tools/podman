@@ -60,3 +60,16 @@ func parseKinfoProc(buf []byte) (KinfoProc, error) {
 	err := binary.Read(br, binary.LittleEndian, &k)
 	return k, err
 }
+
+// isSameProcessWithContext reports whether the PID still belongs to the process
+// p was created for. It returns true when the create time of p is not known.
+func (p *Process) isSameProcessWithContext(ctx context.Context) (bool, error) {
+	if p.createTime == 0 {
+		return true, nil
+	}
+	createTime, err := p.createTimeWithContext(ctx)
+	if err != nil {
+		return false, err
+	}
+	return createTime == p.createTime, nil
+}

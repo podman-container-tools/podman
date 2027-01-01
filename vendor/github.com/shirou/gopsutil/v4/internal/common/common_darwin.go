@@ -335,9 +335,27 @@ func (s *SystemLib) MachHostSelf() uint32 {
 	return fn()
 }
 
+func (s *SystemLib) MachPortDeallocate(targetTask, port uint32) int32 {
+	fn := getFunc[MachPortDeallocateFunc](s.library, MachPortDeallocateSym)
+	return fn(targetTask, port)
+}
+
+var taskSelfFallback struct {
+	once sync.Once
+	port uint32
+}
+
 func (s *SystemLib) MachTaskSelf() uint32 {
-	fn := getFunc[MachTaskSelfFunc](s.library, "mach_task_self")
-	return fn()
+	// Match the C macro. The function acquires a new send right on each call.
+	if addr, err := s.Dlsym("mach_task_self_"); err == nil && addr != 0 {
+		return **(**uint32)(unsafe.Pointer(&addr))
+	}
+
+	// If the variable is unavailable, keep one right for the process lifetime.
+	taskSelfFallback.once.Do(func() {
+		taskSelfFallback.port = getFunc[MachTaskSelfFunc](s.library, MachTaskSelfSym)()
+	})
+	return taskSelfFallback.port
 }
 
 func (s *SystemLib) MachTimeBaseInfo(info unsafe.Pointer) int32 {
@@ -483,20 +501,22 @@ type MachTimeBaseInfo struct {
 type (
 	HostProcessorInfoFunc func(host uint32, flavor int32, outProcessorCount *uint32, outProcessorInfo unsafe.Pointer,
 		outProcessorInfoCnt *uint32) int32
-	HostStatisticsFunc   func(host uint32, flavor int32, hostInfoOut unsafe.Pointer, hostInfoOutCnt *uint32) int32
-	MachHostSelfFunc     func() uint32
-	MachTaskSelfFunc     func() uint32
-	MachTimeBaseInfoFunc func(info unsafe.Pointer) int32
-	VMDeallocateFunc     func(targetTask uint32, vmAddress, vmSize uintptr) int32
+	HostStatisticsFunc     func(host uint32, flavor int32, hostInfoOut unsafe.Pointer, hostInfoOutCnt *uint32) int32
+	MachHostSelfFunc       func() uint32
+	MachPortDeallocateFunc func(targetTask, port uint32) int32
+	MachTaskSelfFunc       func() uint32
+	MachTimeBaseInfoFunc   func(info unsafe.Pointer) int32
+	VMDeallocateFunc       func(targetTask uint32, vmAddress, vmSize uintptr) int32
 )
 
 const (
-	HostProcessorInfoSym = "host_processor_info"
-	HostStatisticsSym    = "host_statistics"
-	MachHostSelfSym      = "mach_host_self"
-	MachTaskSelfSym      = "mach_task_self"
-	MachTimeBaseInfoSym  = "mach_timebase_info"
-	VMDeallocateSym      = "vm_deallocate"
+	HostProcessorInfoSym  = "host_processor_info"
+	HostStatisticsSym     = "host_statistics"
+	MachHostSelfSym       = "mach_host_self"
+	MachPortDeallocateSym = "mach_port_deallocate"
+	MachTaskSelfSym       = "mach_task_self"
+	MachTimeBaseInfoSym   = "mach_timebase_info"
+	VMDeallocateSym       = "vm_deallocate"
 )
 
 const (
@@ -570,14 +590,18 @@ func NewSMC() (*SMC, error) {
 	if service == 0 {
 		return nil, fmt.Errorf("ERROR: %s NOT FOUND", ioServiceSMC)
 	}
+	defer iokit.IOObjectRelease(service)
 
+	sys, err := NewSystemLib()
+	if err != nil {
+		return nil, err
+	}
+	defer sys.Close()
 	var conn uint32
-	machTaskSelf := getFunc[MachTaskSelfFunc](iokit.library, "mach_task_self")
-	if result := iokit.IOServiceOpen(service, machTaskSelf(), 0, &conn); result != 0 {
+	if result := iokit.IOServiceOpen(service, sys.MachTaskSelf(), 0, &conn); result != 0 {
 		return nil, errors.New("ERROR: IOServiceOpen failed")
 	}
 
-	iokit.IOObjectRelease(service)
 	return &SMC{
 		lib:  iokit,
 		conn: conn,

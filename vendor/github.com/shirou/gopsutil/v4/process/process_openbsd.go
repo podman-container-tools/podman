@@ -214,7 +214,7 @@ func (p *Process) GidsWithContext(_ context.Context) ([]uint32, error) {
 	}
 
 	gids := make([]uint32, 0, 3)
-	gids = append(gids, uint32(k.Rgid), uint32(k.Ngroups), uint32(k.Svgid))
+	gids = append(gids, uint32(k.Rgid), uint32(k.Gid), uint32(k.Svgid))
 
 	return gids, nil
 }

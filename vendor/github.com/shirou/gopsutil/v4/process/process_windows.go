@@ -747,33 +747,34 @@ func (p *Process) OpenFilesWithContext(ctx context.Context) ([]OpenFilesStat, er
 			0, true, windows.DUPLICATE_SAME_ACCESS) != nil {
 			continue
 		}
-		// release the new handle
-		defer windows.CloseHandle(windows.Handle(file))
+		h := windows.Handle(file)
 
-		fileType, err := windows.GetFileType(windows.Handle(file))
+		fileType, err := windows.GetFileType(h)
 		if err != nil || fileType != windows.FILE_TYPE_DISK {
+			windows.CloseHandle(h)
 			continue
 		}
 
-		var fileName string
-		ch := make(chan struct{}, 1)
-
+		ch := make(chan string, 1)
 		go func() {
+			// Close the handle here, so it is also closed after a slow lookup.
+			defer windows.CloseHandle(h)
 			defer close(ch)
 			var buf [syscall.MAX_LONG_PATH]uint16
-			n, err := windows.GetFinalPathNameByHandle(windows.Handle(file), &buf[0], syscall.MAX_LONG_PATH, 0)
+			n, err := windows.GetFinalPathNameByHandle(h, &buf[0], syscall.MAX_LONG_PATH, 0)
 			if err != nil {
 				return
 			}
-
-			fileName = string(utf16.Decode(buf[:n]))
-			ch <- struct{}{}
+			ch <- string(utf16.Decode(buf[:n]))
 		}()
 
 		select {
-		case <-time.NewTimer(100 * time.Millisecond).C:
+		case <-time.After(100 * time.Millisecond):
 			continue
-		case <-ch:
+		case fileName, ok := <-ch:
+			if !ok {
+				continue
+			}
 			fileInfo, err := os.Stat(fileName)
 			if err != nil || fileInfo.IsDir() {
 				continue
@@ -782,7 +783,7 @@ func (p *Process) OpenFilesWithContext(ctx context.Context) ([]OpenFilesStat, er
 			if _, exists := fileExists[fileName]; !exists {
 				files = append(files, OpenFilesStat{
 					Path: fileName,
-					Fd:   uint64(file),
+					Fd:   uint64(handle.HandleValue),
 				})
 				fileExists[fileName] = true
 			}

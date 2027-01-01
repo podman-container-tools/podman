@@ -8,7 +8,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -114,8 +116,28 @@ func (p *Process) createTimeWithContext(ctx context.Context) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	// Keep the first value: it identifies the process p was created for.
+	// It is atomic because CPUPercent also calls this function, and it can run
+	// concurrently.
+	p.startTicks.CompareAndSwap(0, startTime)
 	bootTime, _ := common.BootTimeWithContext(ctx, enableBootTimeCache)
 	return int64((startTime * 1000 / uint64(clockTicks)) + uint64(bootTime*1000)), nil
+}
+
+// isSameProcessWithContext reports whether the PID still belongs to the process
+// p was created for. It compares the raw start time instead of createTime,
+// because createTime includes the boot time, which can change while the process
+// is running. It returns true when the start time of p is not known.
+func (p *Process) isSameProcessWithContext(ctx context.Context) (bool, error) {
+	startTicks := p.startTicks.Load()
+	if startTicks == 0 {
+		return true, nil
+	}
+	_, _, _, startTime, _, _, _, err := p.fillFromStatWithContext(ctx)
+	if err != nil {
+		return false, err
+	}
+	return startTime == startTicks, nil
 }
 
 func (p *Process) CwdWithContext(ctx context.Context) (string, error) {
@@ -123,11 +145,51 @@ func (p *Process) CwdWithContext(ctx context.Context) (string, error) {
 }
 
 func (p *Process) StatusWithContext(ctx context.Context) ([]string, error) {
-	err := p.fillFromStatusWithContext(ctx)
+	status, err := p.readStatusFromStatWithContext(ctx)
 	if err != nil {
 		return []string{""}, err
 	}
+	p.status = status
 	return []string{p.status}, nil
+}
+
+// readStatusFromStatWithContext reads the state from /proc/(pid)/stat. The
+// kernel prints the same state letter there as in the State field of
+// /proc/(pid)/status, but stat is much smaller and needs no line parsing,
+// which keeps Status cheap when it is called for every process.
+func (p *Process) readStatusFromStatWithContext(ctx context.Context) (string, error) {
+	statPath := common.HostProcWithContext(ctx, strconv.Itoa(int(p.Pid)), "stat")
+	f, err := os.Open(statPath)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	// The state is the field after comm, so it always sits near the start of
+	// the line: the pid has at most 7 digits and comm at most 64 bytes. One
+	// read into a fixed buffer is enough, and avoids os.ReadFile's Stat call
+	// and buffer growth for a file that procfs reports as empty-sized. The
+	// fields after the state are numbers, so the last ')' in this prefix is
+	// still the one that closes comm.
+	var buf [256]byte
+	n, err := f.Read(buf[:])
+	if n == 0 {
+		if err == nil || errors.Is(err, io.EOF) {
+			return "", fmt.Errorf("process %d: stat file is empty, process may have terminated", p.Pid)
+		}
+		return "", err
+	}
+	return parseStatState(buf[:n], statPath)
+}
+
+// parseStatState returns the state field of a /proc/(pid)/stat line. The
+// state follows the comm field, which is wrapped in parentheses and may itself
+// contain ") ", so it is found after the last ')'.
+func parseStatState(contents []byte, statPath string) (string, error) {
+	end := bytes.LastIndexByte(contents, ')')
+	if end < 0 || end+2 >= len(contents) || contents[end+1] != ' ' {
+		return "", fmt.Errorf("malformed stat file: %s", statPath)
+	}
+	return convertStatusChar(string(contents[end+2])), nil
 }
 
 func (p *Process) ForegroundWithContext(ctx context.Context) (bool, error) {
@@ -242,7 +304,10 @@ func (p *Process) RlimitUsageWithContext(ctx context.Context, gatherUsed bool) (
 		case RLIMIT_LOCKS:
 			// TODO we can get the used value from /proc/$pid/locks. But linux doesn't enforce it, so not a high priority.
 		case RLIMIT_SIGPENDING:
-			rs.Used = p.sigInfo.PendingProcess
+			// SigQ is "queued/limit". That queued count is what the soft
+			// and hard limits count. ShdPnd is a bitmask and stays on
+			// SignalInfoStat.PendingProcess.
+			rs.Used = p.queuedSignals
 		case RLIMIT_NICE:
 			// RLIMIT_NICE encodes the niceness the same way as the soft and hard
 			// limits do: the ceiling for the nice value is 20-rlim_cur (see man
@@ -498,6 +563,13 @@ func (p *Process) EnvironWithContext(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(environContent) == 0 {
+		return nil, nil
+	}
+
+	// Every entry ends with a NUL byte. Remove only the final terminator so
+	// the last entry is not followed by an empty string.
+	environContent = bytes.TrimSuffix(environContent, []byte{0})
 
 	return strings.Split(string(environContent), "\000"), nil
 }
@@ -834,6 +906,34 @@ func (p *Process) fillFromCommWithContext(ctx context.Context) error {
 	return nil
 }
 
+// unescapeStatusName undoes the escaping the kernel applies to the Name
+// field of /proc/(pid)/status: a backslash is written as "\\" and a
+// newline as "\n" (proc_task_name with escape=true). /proc/(pid)/comm
+// holds the raw name, so both sources must agree once decoded.
+func unescapeStatusName(name string) string {
+	if !strings.Contains(name, `\`) {
+		return name
+	}
+	var b strings.Builder
+	b.Grow(len(name))
+	for i := 0; i < len(name); i++ {
+		if name[i] == '\\' && i+1 < len(name) {
+			switch name[i+1] {
+			case '\\':
+				b.WriteByte('\\')
+				i++
+				continue
+			case 'n':
+				b.WriteByte('\n')
+				i++
+				continue
+			}
+		}
+		b.WriteByte(name[i])
+	}
+	return b.String()
+}
+
 // Get various status from /proc/(pid)/status
 func (p *Process) fillFromStatus() error {
 	return p.fillFromStatusWithContext(context.Background())
@@ -850,6 +950,7 @@ func (p *Process) fillFromStatusWithContext(ctx context.Context) error {
 	p.numCtxSwitches = &NumCtxSwitchesStat{}
 	p.memInfo = &MemoryInfoStat{}
 	p.sigInfo = &SignalInfoStat{}
+	p.queuedSignals = 0
 	for _, line := range lines {
 		tabParts := strings.SplitN(line, "\t", 2)
 		if len(tabParts) < 2 {
@@ -858,7 +959,7 @@ func (p *Process) fillFromStatusWithContext(ctx context.Context) error {
 		value := tabParts[1]
 		switch strings.TrimRight(tabParts[0], ":") {
 		case "Name":
-			p.name = strings.Trim(value, " \t")
+			p.name = unescapeStatusName(strings.Trim(value, " \t"))
 			if len(p.name) >= 15 {
 				cmdlineSlice, err := p.CmdlineSliceWithContext(ctx)
 				if err != nil {
@@ -999,6 +1100,18 @@ func (p *Process) fillFromStatusWithContext(ctx context.Context) error {
 				return err
 			}
 			p.sigInfo.PendingThread = v
+		case "SigQ":
+			// SigQ is "queued/limit". Keep the queued count for
+			// RLIMIT_SIGPENDING. It is a count, not a mask like ShdPnd.
+			queued, _, ok := strings.Cut(value, "/")
+			if !ok {
+				break
+			}
+			n, err := strconv.ParseUint(strings.TrimSpace(queued), 10, 64)
+			if err != nil {
+				break
+			}
+			p.queuedSignals = n
 		case "ShdPnd":
 			if len(value) > 16 {
 				value = value[len(value)-16:]
@@ -1202,7 +1315,9 @@ func readPidsFromDir(path string) ([]int32, error) {
 		return nil, err
 	}
 	for _, fname := range fnames {
-		if !strictIntPtrn.MatchString(fname) {
+		// ParseInt also accepts a leading sign, so require a digit first;
+		// together they match only names made entirely of digits.
+		if fname == "" || fname[0] < '0' || fname[0] > '9' {
 			continue
 		}
 		pid, err := strconv.ParseInt(fname, 10, 32)
