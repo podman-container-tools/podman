@@ -295,7 +295,7 @@ func loadToRemote(run remoteRunner, opts entities.ScpLoadToRemoteOptions) (*enti
 		stream = compressed
 	}
 
-	out, err := run.execWithInput(&ssh.ConnectionExecOptions{Host: opts.URL.String(), Identity: opts.Iden, Port: port, User: opts.URL.User, Args: []string{"podman", "image", "load"}}, opts.SSHMode, stream)
+	out, err := run.execWithInput(&ssh.ConnectionExecOptions{Host: opts.URL.String(), Identity: opts.Iden, Port: port, User: opts.URL.User, Args: remotePodmanArgs(opts.URL, "image", "load")}, opts.SSHMode, stream)
 	if err != nil {
 		return nil, err
 	}
@@ -306,12 +306,24 @@ func loadToRemote(run remoteRunner, opts entities.ScpLoadToRemoteOptions) (*enti
 	outArr := strings.Split(rep, " ")
 	id := outArr[len(outArr)-1]
 	if len(opts.Dest.Tag) > 0 { // tag the remote image using the output ID
-		_, err := run.exec(&ssh.ConnectionExecOptions{Host: opts.URL.String(), Identity: opts.Iden, Port: port, User: opts.URL.User, Args: []string{"podman", "image", "tag", id, opts.Dest.Tag}}, opts.SSHMode)
+		_, err := run.exec(&ssh.ConnectionExecOptions{Host: opts.URL.String(), Identity: opts.Iden, Port: port, User: opts.URL.User, Args: remotePodmanArgs(opts.URL, "image", "tag", id, opts.Dest.Tag)}, opts.SSHMode)
 		if err != nil {
 			return nil, err
 		}
 	}
 	return &entities.ScpLoadToRemoteReport{Response: rep, ID: id}, nil
+}
+
+// remotePodmanArgs builds the podman command to run on the remote host. When the
+// connection URI carries a socket path (ssh://user@host:port/run/podman/podman.sock),
+// podman is pointed at that socket so the remote command uses the endpoint
+// configured on the connection instead of the default one.
+func remotePodmanArgs(uri *url.URL, args ...string) []string {
+	cmd := []string{"podman"}
+	if uri != nil && uri.Path != "" && uri.Path != "/" {
+		cmd = append(cmd, "--url", "unix://"+uri.Path)
+	}
+	return append(cmd, args...)
 }
 
 // trimRemotePath drops the trailing newline ssh.Exec hands back with the rest of
@@ -377,7 +389,7 @@ func saveToRemote(run remoteRunner, opts entities.ScpSaveToRemoteOptions) (*enti
 	}
 	remoteFile = trimRemotePath(remoteFile)
 
-	saveArgs := []string{"podman", "image", "save", opts.Image}
+	saveArgs := remotePodmanArgs(opts.URL, "image", "save", opts.Image)
 	if opts.Format != "" {
 		saveArgs = append(saveArgs, "--format", opts.Format)
 	}
