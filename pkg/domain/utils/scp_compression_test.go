@@ -611,6 +611,41 @@ func TestLoadToRemoteCompressesTheStream(t *testing.T) {
 	}
 }
 
+// A system connection can carry a socket path (ssh://user@host:port/run/podman/podman.sock).
+// The remote podman commands must use that socket, not the default one.
+func TestRemotePodmanUsesConnectionSocketPath(t *testing.T) {
+	uri, err := url.Parse("ssh://root@example.test:2222/run/podman/podman.sock")
+	require.NoError(t, err)
+
+	archiveFile := filepath.Join(t.TempDir(), "archive")
+	require.NoError(t, os.WriteFile(archiveFile, []byte("archive"), 0o600))
+
+	remote := &fakeRemote{out: []string{"Loaded image: quay.io/libpod/alpine:latest"}}
+	_, err = loadToRemote(remote.runner(), entities.ScpLoadToRemoteOptions{
+		LocalFile: archiveFile,
+		URL:       uri,
+		SSHMode:   ssh.GolangMode,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, [][]string{
+		{"podman", "--url", "unix:///run/podman/podman.sock", "image", "load"},
+	}, remote.argv)
+
+	remote = &fakeRemote{out: []string{"/tmp/tmp.XXXX\n"}}
+	_, err = saveToRemote(remote.runner(), entities.ScpSaveToRemoteOptions{
+		Image:     "alpine",
+		LocalFile: "/local/archive",
+		URL:       uri,
+		SSHMode:   ssh.GolangMode,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, [][]string{
+		{"mktemp"},
+		{"podman", "--url", "unix:///run/podman/podman.sock", "image", "save", "alpine", "--output", "/tmp/tmp.XXXX"},
+		{"rm", "-f", "/tmp/tmp.XXXX"},
+	}, remote.argv)
+}
+
 var errRead = errors.New("read failed")
 
 type failingReader struct{}
